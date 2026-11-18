@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 2.6.5
+
+Keep deploy-key buttons content-sized in Git Access.
+
+- Preserve section spacing and existing disabled behavior for Generate and Regenerate Deploy Key.
+
 ## 2.6.4
 
 Restore Acknowledge and Retry after backup refusal for Home Assistant heap previews.

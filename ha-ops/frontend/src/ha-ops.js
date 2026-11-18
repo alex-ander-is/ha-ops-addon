@@ -1287,9 +1287,9 @@ class HaOpsApp extends LitElement {
       <h2>${t("heading.git_access")}</h2>
       <p>${t(status)}</p>
       ${hint ? html`<p>${t(hint)}</p>` : nothing}
-      <div class="actions">${this.actionButton("generate_key",
+      <div class="actions"><div class="action-row">${this.actionButton("generate_key",
         t(mode === "generated" ? "action.regenerate_deploy_key" : "action.generate_deploy_key"),
-        { disabled: this.gitAccessBlocked() })}</div>
+        { disabled: this.gitAccessBlocked() })}</div></div>
       ${mode === "generated" ? html`<p>${t("notice.git_auth_generated_hint")}</p>
         <pre>${access.public_key || ""}</pre>` : nothing}
     </section>`;
