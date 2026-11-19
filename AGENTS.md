@@ -4,6 +4,25 @@ Task backlog: `./Backlog.md`. Use it for HA Ops task discovery. Selecting an
 entry requires intention alignment under the global planning rules before
 implementation; preserve task text, order and status.
 
+## Prefer existing solutions before custom mechanisms
+
+For task 6.x, treat a custom conceptual mechanism as an explicit design
+decision. Before proposing one, inspect Git's documented commands and options,
+identify every part of the required behavior Git can handle, and use those parts
+even if Git cannot handle the whole feature. Then search for ready-made
+libraries and existing implementation examples, including relevant archived
+HA Ops code. Assess their fit rather than copying them blindly. A long period
+without commits is not by itself a reason to reject a mature library; relevant,
+valid bugs left unresolved for a long time are a reason for caution.
+
+Before writing a custom conceptual solution, tell the user what it would do,
+which native Git capabilities and existing solutions were considered, why they
+do not cover the remaining need, and the main cost or risk. Resolve material
+design choices with the user before implementation. This applies to mechanisms
+such as diff, merge, history or rollback, not to every line of glue code or
+individual class. In particular, do not implement a separate diff engine when
+Git's diff provides the required result.
+
 Before using or provisioning local HA Ops test environments, read
 `dev/virtualization/README.md`. Reuse the prepared Colima and UTM VMs; do not
 create replacement VMs for the native Git MVP.
