@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (983 total); remaining
+pytest items including the preview decision guards (1007 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (983 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native foundations | `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py` | 279 | Dormant repository/path framing, explicit scope persistence, numeric metadata manifests and read-only selected Git patches; no public activation or live HA |
+| Native workflow | `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 303 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation and read-only public Preview; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -42,8 +42,8 @@ python3 -m pytest ha-ops/tests/test_client_contract.py
 python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
-# Native foundations
-python3 -m pytest ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py
+# Native workflow
+python3 -m pytest -n auto ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -65,6 +65,10 @@ through Node. When Node is unavailable, they explicitly skip; those skips do
 not verify frontend behavior. `HA_OPS_FRONTEND_SOURCE` selects a disposable
 historical source for regression proof. Inert Lit/Vaadin imports test logic,
 so these items do not establish DOM continuity, native focus, or appearance.
+
+The native `ha-ops/tests/browser/native-preview.mjs` preflight covers real Git,
+API and WebSocket behavior only. Its actual rendered verification uses Shared
+Playwright MCP, following the browser README; the preflight itself opens no browser.
 
 Browser smoke tests are a separate visual layer and are not collected by
 pytest. `ha-ops/tests/browser/run.mjs` covers the local client/harness,

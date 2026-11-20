@@ -1,6 +1,60 @@
 # Native MVP implementation progress
 
-## Timebox result
+## Optimized pilot result
+
+Local product commit `02111f4` connects the actual App to recursive Vaadin folder
+selection, explicit scope confirmation, explicit Git source preparation, and a
+read-only native Git Preview with numeric ownership/modes. The accepted local
+scenario is complete; the full native MVP, Save/Apply, production SSH and current
+App image qualification remain pending. No release, push or live HA change was
+performed. The unrelated preexisting Backlog history deletion remains unstaged.
+
+The grant began at 21:53:58 UTC. All three final reviewers were clean by
+22:38:56 (44 min 58 s); code commit and audit closure completed about 22:44.
+Final comparison/documentation brings delivery to approximately 52 minutes.
+These are root wall times, not accumulated agent time or billing. Rounded
+baseline and delivery measurements should not be treated as stopwatch precision.
+
+The main reduction was preparation: about 15 to 6 minutes. Implementation stayed
+about 22 minutes, and review/correction about 17 versus 18. Final delivery and
+comparison took about 7 minutes, the largest remaining avoidable overhead.
+Consequently preparation plus delivery is about 26%, above the 25% trial target.
+The browser-runtime mismatch, Git check-ignore invocation and local fixture
+adaptations also consumed development time; no reporting framework or dependency
+installation was added. The report templates needed zero shape retries.
+
+One run retained six role agents and used two independent review rounds with one
+consolidated correction. Ten working assignments followed successful dispatches
+(architecture, risk, developer, three testers, developer correction, three
+retests); baseline estimates were 32 across four roots. This is activity volume,
+not an equivalent estimate of tokens, money or agent effort. Actual runtime model,
+token and billing metadata were unavailable; requested model settings were unchanged.
+
+Independent R1 ran the complete matrix: 1004 passed, zero skipped in 84.51 s
+with ten workers. After correction, 350 affected/adjacent tests passed in 28.84 s,
+including all 303 current native cases and 47 existing preview cases; reviewers
+explicitly reused the full result for unchanged contours. Current collection is
+1007 items, not a claimed fresh full 1007-pass run. Separate contract/failure
+proofs and actual Shared MCP desktop/mobile, dark theme, selection, deletion,
+reload/new-tab and API/WebSocket concurrency checks passed. Four correction
+classes were resolved: deletion-only parent metadata, provenance overflow,
+effective inherited/mixed selection and HA theme inheritance. No in-scope
+findings or mandatory-check skips remain. Early serial client/server checks
+(464 cases, 132.63 s) overlap the final matrix, but provided first-line feedback
+for public state/transport changes; narrower or parallel early checks are a
+concrete next improvement. Evidence and exact cleanup inventory are retained
+in the local audit artifacts, outside release inputs; owned harnesses/tabs and
+verified scratch were cleaned, unrelated fixtures preserved.
+
+Recommendation: retain coherent outcome/team/context reuse and independent
+gates; shorten final manual bookkeeping and early broad serial checks. Do not
+build report automation or change models from this single measurement. The
+roughly eleven-minute total difference is directional: different task complexity
+and reuse of prior foundations prevent attributing it solely to process. Passed
+gates support this delivery, not a claim about long-term defect rates. The trial
+has expired and has not become a permanent repository or global default.
+
+## First timebox result (historical)
 
 Four independently reviewed local code increments were completed in about
 63 minutes, including final bookkeeping. No new task started after the
@@ -14,8 +68,8 @@ user-authorized 90-minute ceiling. Full task 6 is still in progress.
 | `9ddb4cd` | M17 numeric UID/GID/full-mode capture and deterministic manifest | Metadata write policies and Git publication |
 | `e0f7a02` | M13-M14 exact selected raw Git patches, including new files without staging | Index preparation, public Preview/approval and workflow integration |
 
-These modules are dormant: current public UI/API operations have not switched
-to the native workflow. No release/version/tag, publication or live HA change
+At the end of that first timebox these modules were dormant: public UI/API
+operations had not yet connected them to the native workflow. No release/version/tag, publication or live HA change
 was performed. The preexisting unrelated Backlog history deletion was preserved.
 
 Final complete suite: **983 passed, zero skipped, 89.77 seconds, 10 workers**.
@@ -182,7 +236,7 @@ with an explicit cleanup-unverified diagnostic, closes pipes, attempts direct
 child termination and bounded reaping, and never reports cleanup denial as
 success. Injected denial tests cover already-exited and live direct children.
 
-## Next increment
+## Next increment recorded after the first timebox (historical)
 
 Qualify native Git ignore sources and ordinary-index preparation for the full
 M11 boundary before exposing selection as Git-approved scope. M08-M09 UI, M12
@@ -191,7 +245,8 @@ wiring remain pending.
 
 ## One-scenario process trial
 
-Status: armed for the next agreed implementation scenario; not yet executed.
+Status: completed by the local integration pilot below. The one-scenario trial
+is consumed; permanent adoption remains a user decision.
 The user authorized trying the proposed process changes and evaluating their
 effect. This is local to this repository and expires after one scenario; it
 does not start a new product run or extend the preceding time grant.
@@ -207,15 +262,15 @@ measure remaining manual report work before changing central audit tooling.
 
 | Measurement | Previous timebox baseline | Pilot result |
 | --- | --- | --- |
-| Root elapsed time | About 63 min | Pending |
-| Context, architecture, risks and handoffs | About 15 min | Pending |
-| Implementation and focused checks | About 22 min | Pending |
-| Independent review, correction and retest | About 18 min | Pending |
-| Cleanup, commits and documentation | About 8 min | Pending |
-| Preparation plus delivery share | About 37% (23/63) | Pending; target at most 25% |
-| Audit roots / role starts | 4 / 24 | Target 1 / 6 for one scenario, subject to runtime rules |
-| Completed user scenario | Four dormant backend increments; public workflow pending | Name the outcome and prove actual completion |
-| Quality evidence | 983 tests passed, no skips; three clean final testers per increment | Acceptance map, required checks, skips, open/escaped defects |
+| Root elapsed time | About 63 min | About 52 min, including final delivery |
+| Context, architecture, risks and handoffs | About 15 min | 6 min 8 s |
+| Implementation and focused checks | About 22 min | 21 min 41 s |
+| Independent review, correction and retest | About 18 min | 16 min 41 s |
+| Cleanup, commits and documentation | About 8 min | About 7 min, including the 28 s seal/dispatch |
+| Preparation plus delivery share | About 37% (23/63) | About 26%; target of at most 25% missed |
+| Audit roots / role starts | 4 / 24 | 1 / 6; 75% fewer fresh role starts |
+| Completed user scenario | Four dormant backend increments; public workflow pending | Actual local App folder selection, confirmation and read-only native Git Preview |
+| Quality evidence | 983 tests passed, no skips; three clean final testers per increment | Full R1: 1004 passed/0 skipped; final changed/adjacent: 350 passed; all three final reviewers clean |
 
 Also record report-shape retries, duplicate checks and their justifications,
 correction rounds, environment/fixture fixes and external waits. Count all
@@ -279,11 +334,9 @@ Local loopback binding required the supported elevated sandbox path.
 Timing checkpoint: shared grant began 21:53:58Z; registered development began
 about 22:00Z; first rendered real-Git flow passed at 22:07Z. Focused checks and
 failure/policy/lifecycle coverage followed within the same team/run. One root
-owner still owns the final complete matrix, and all three independent testers
-must pass the sealed snapshot before any commit. Final review/correction,
-cleanup/delivery timings, report retries and the retain/adjust/reject decision
-remain to be recorded by the foreman after those gates. The pilot's permanent
-adoption still requires the user's decision.
+owner was assigned the complete matrix; all three independent testers later
+passed the corrected sealed snapshot before commit. Final timings and the
+recommendation are recorded above. Permanent adoption remains a user decision.
 
 Before seal, the foreman identified one scope-isolation failure class: policy
 reads and name/count validation could include unrelated repository-only paths.

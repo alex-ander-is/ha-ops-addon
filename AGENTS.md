@@ -93,9 +93,12 @@ scope cannot be resolved from existing product requirements.
 
 ## One-scenario process trial
 
-The user authorized a local process experiment after the first native MVP
-timebox. Apply this section to the next agreed end-to-end implementation
-scenario only, then evaluate it using `docs/native-mvp-progress.md`. It does
+Status: the one-scenario experiment was completed by local product commit
+`02111f4`; results and the retain/adjust recommendation are recorded in
+`docs/native-mvp-progress.md`. The grant is consumed. Do not apply this trial
+again or make it a default without a new user decision.
+
+The following records the process tested after the first native MVP timebox. It does
 not change global rules, authorize product scope, renew an elapsed time grant,
 or start implementation by itself. Do not extend the experiment automatically.
 
