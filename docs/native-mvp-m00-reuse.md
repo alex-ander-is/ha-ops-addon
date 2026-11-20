@@ -14,8 +14,8 @@ The user approved this research scope separately from approving its decisions.
 
 The user agreed to the following behavior during the November 20 discussion
 and explicitly requested that it be recorded in the development plan. These
-amendments supersede conflicting original wording in `Backlog.md`, the
-requirements below, and earlier M00 recommendations. They do not approve the
+decisions are reflected directly in `Backlog.md` and its scheduled slices,
+the requirements below, and the revised M00 recommendations. They do not approve the
 entire reuse table, close M00, or authorize M01/product implementation.
 Rows affected by these amendments have been aligned with them; their remaining
 reuse/new-work recommendations still await the user's review.
@@ -32,7 +32,19 @@ reuse/new-work recommendations still await the user's review.
   recorded result and restore diagnostic UI state, but must not dispatch its
   mutation again. In particular, an uncertain push is inspected rather than
   automatically repeated; an interrupted Apply retains explicit recovery.
-- **Approved patch, with file checkboxes.** Selecting a file approves its
+- **One readable Git-tracked folder-selection authority.** The user chose an
+  explicit control document containing recursive inclusions/exclusions, not
+  reconstruction from the index or arbitrary `.gitignore` rules. Its confirmed
+  pending working version may persist under `/data`; publish it through reviewed
+  Save with matching ignore/index changes. Confirmation itself does not stage,
+  commit, push or write live HA files. Do not keep another authoritative copy in
+  options/state. Derive managed ignore rules from this document, preserving
+  unrelated rules and showing discrepancies for review. A fresh installation
+  remains unchecked until any existing Git selection is explicitly reviewed
+  and confirmed. Reloading confirmed configuration never restores operation
+  approval. M10 defines the document path/format and proves round trips before
+  M11-M12 use it; choosing the authority is no longer an open question.
+- **Ordinary Apply: approved patch, with file checkboxes.** Selecting a file approves its
   reviewed Git patch, not replacement of all its current bytes. Keep whole-file
   checkbox selection and raw Git diffs; do not add hunk/line-selection controls.
   Apply uses ordinary `git apply` applicability, without merge/rebase or live
@@ -42,6 +54,16 @@ reuse/new-work recommendations still await the user's review.
   not changed; show a fresh diff instead of inventing a matching algorithm.
   A changed source revision, scope, or approved patch still requires new review;
   path, metadata, authorization, and HA safety checks remain applicable.
+- **Exact historical Restore is a separate write policy.** The user chose exact
+  selected-file restoration, not ordinary Apply's compatible-edit preservation.
+  Its separate Preview/confirmation clearly explains that selected files and
+  their reviewed attributes will match the chosen reachable commit, including
+  reviewed deletions and required parent metadata. Newer edits inside selected
+  files are replaced; unselected live paths remain untouched. A change to a
+  selected live input after Restore Preview requires fresh review before writing.
+  Share authorization, backup, capacity, service, validation and local recovery
+  safeguards with Apply; do not build another recovery engine or route Restore
+  through ordinary patch applicability without enforcing the exact target.
 - **Native intraline highlighting.** Show changed fragments within changed
   lines, not just whole added/deleted lines. Use Git's `--word-diff=porcelain`
   and qualify `--word-diff-regex` (including `.` for character-level comparison)
@@ -99,6 +121,14 @@ reuse/new-work recommendations still await the user's review.
   private browser authorization and unresolved recovery snapshots. Inspect
   uncertain publication before clearing abandoned staging. Cleanup is not
   permission to repeat, roll back or discard an unresolved operation.
+- **Independent recovery access is conditional.** First check actual existing
+  App ingress/status/recovery availability during Core stop in an isolated HA
+  lab, including an open page, reload and reconnect. Add minimal authenticated
+  independent access only for a demonstrated loss of required access. If the
+  existing path suffices, retain it and add no listener, enrollment or second UI.
+  No production Core stop is authorized for this qualification. M00 has not
+  established whether this extra access is needed; R18 is a conditional reuse
+  candidate, not mandatory implementation work.
 
 The relevant native facilities are documented in [git apply](https://git-scm.com/docs/git-apply),
 [git stash](https://git-scm.com/docs/git-stash),
@@ -108,11 +138,14 @@ The relevant native facilities are documented in [git apply](https://git-scm.com
 | Scheduled slices | Required change to the development contract and future proof |
 | --- | --- |
 | M02, M15, M23, M25 | Prove applying the reviewed patch with compatible edits in the same file and changes in unselected files; prove refusal without live writes when the patch cannot apply. No blanket whole-file freshness refusal or merge-versus-replace choice for this Apply. |
+| M10-M12, M18-M19 | Prove the readable selection document is authoritative, confirmed working edits survive reload, fresh installation stays unchecked, and derived ignore/index changes publish together through reviewed Save. Index or ignore drift must not silently redefine selection. |
 | M13-M16, M33 | Obtain intraline fragments from Git and adapt the existing renderer. Verify several edits on one line, punctuation/numeric changes, whitespace and Unicode, correct escaping and unchanged Apply input. No custom intraline diff algorithm; rendered verification is required. |
 | M17, M24, M26 | Qualify Git recovery/stash primitives before custom work; prove current bytes, additions/deletions, UID/GID/full mode and required parents restore together, and index-only cleanup changes no live attributes. |
 | M22, M27, M28 | Reuse HA checks/services/recovery; prove postconditions and explicit Leave as Is / Roll Back, including failed validation, interrupted writes, retained recovery refs, and restart without replay. |
 | M21, M32, M33 | Reuse the existing lock across tabs and direct HTTP/WebSocket calls; preserve uncertainty before cleanup; prove selected intention clears while unrelated differences survive. Rendered UI proof remains required when controls change. |
 | M21, M28, M31 | Prove reconnect/restart replays results only; owned legacy cleanup preserves user state, authorization and unresolved recovery refs and does not erase uncertain-push evidence. |
+| M27-M28, R18 | Establish actual existing App access during Core stop in the isolated HA lab before committing to independent access. Existing access sufficient means no additional channel; preserve the conditional boundary in estimates and implementation. |
+| M29-M30 | Prove exact selected content and matching historical attributes, reviewed deletions, unchanged unselected paths, and stale selected-input refusal after Restore Preview. Distinguish this from ordinary Apply's compatible-edit preservation. |
 
 ### New integration code versus existing mechanisms
 
@@ -123,7 +156,7 @@ to replace existing Git algorithms or reuse components with new frameworks.
 | --- | --- |
 | Safe first initialization and live repository binding | Native Git init/fetch and focused archived repository framing |
 | Preview, confirmation, Save/Apply and postcondition orchestration | Native Git commands plus main's API, operation lock and HA safeguards |
-| Git history and selected restore API/UI wiring | Git log/show/object readers, existing diff view and the shared guarded Apply |
+| Git history and exact selected Restore API/UI wiring | Git log/show/object readers and existing diff view; shared HA safeguards/recovery with a distinct exact-target write policy |
 | Ownership-limited retired-workflow cleanup | Git resource/ref commands and archived ownership checks |
 | Intraline presentation adapter | Git word diff and main's existing rendering/styles |
 
@@ -167,13 +200,14 @@ lockfile inspection and published documentation are not a rendered UI proof.
 
 1. Bind persistent Git metadata to the real live filesystem without setup
    checking out, deleting, or overwriting live files.
-2. Select folders recursively, initially select nothing, and preview the
-   resulting scope and ignore/index changes before confirmation.
+2. Select folders recursively using one readable Git-tracked selection document,
+   initially select nothing, and preview its derived ignore/index changes.
 3. Let Git describe tracked and untracked changes, stage reviewed whole files,
    commit and publish them while preserving unrelated paths and refs.
-4. Apply the approved patch to selected paths, preserving unrelated live edits,
-   and explicitly restore selected historical content with matching metadata.
-   An inapplicable patch or changed reviewed source/scope requires a new decision.
+4. Ordinary Apply preserves compatible live edits using the approved patch;
+   explicit historical Restore exactly replaces selected content and attributes.
+   Inapplicable Apply patches or changed reviewed source/scope require review;
+   Restore additionally refuses selected live inputs changed after its Preview.
 5. Preserve the HA-specific authorization, secrets/path boundaries, backup
    warning, capacity, validation, service coordination, and recovery needed
    around those Git actions.
@@ -203,10 +237,10 @@ than import its framework. Neither means rewrite the mechanism from scratch.
 | R03 Persistent Git directory with actual live worktree; safe setup/fetch | `A25:app/native_git.py:NativeGit.__init__`, `A25:app/native_git.py:NativeGit._argv`; counterexample `B:app/git_ops.py:ensure_repo`; Git external git-dir/work-tree and index-only tree loading | Archive framing fits but assumes existing metadata. Main clones/checks out/resets; archive migration also writes policy and copies old state. Neither bootstrap fits. | **Adapt; write new small bootstrap glue.** Reuse explicit anchors and native init/fetch/read-tree capabilities, preserve repository-only index entries and show setup errors. Exact command proof belongs to M01. No second managed live copy. |
 | R04 Safe Git invocation and configured SSH/HTTPS access | `A25:app/native_git.py:NativeGit._environment`, `A25:app/native_git.py:NativeGit._argv`; `B:app/git_auth.py:git_env`, `B:app/git_auth.py:setup_git_ssh_env` | Argument lists, literal paths, environment/hook controls and bounded subprocess techniques fit. Archived local runner disables transports and strips auth environment; it cannot be copied unchanged for fetch/push. | **Adapt.** Extract one runner and explicitly compose validated transport/auth policy. Preserve deploy-key features; safely quote the SSH key-path argument. Bounded runner/auth integration work; no new Git library. |
 | R05 Managed roots, symlinks, special files, known secrets and private state | `A25:app/native_inventory.py:Policy.reason`, `A25:app/native_inventory.py:_directory_at`, `A25:app/native_inventory.py:path_bytes`; `B:app/manifest.py:validate_addon_live_path` | Archive no-follow traversal and byte-safe paths fit. Its migration exceptions and entire topology inventory are unnecessary for a directory listing. Resolve-only checks and a bare `--` separator are insufficient. | **Adapt focused policy/traversal.** Reuse known-secret/private-path exclusions; validate new/deleted paths and required parents again at effects. Separate directory metadata listing from selected content capture. Moderate extraction; no arbitrary mixed-content secret scanner. |
-| R06 Expandable recursive folder checkboxes and confirmed scope | `A0:ui/sections/folder-scope.js:HaOpsFolderScope`; `A25:ui/ha-ops.js:HaOpsFolderScope`; `A25:app/native_scope.py:NativeScope.folders`; Vaadin Details/Checkbox | Existing component already expands, checks descendants and shows partial selection. Obsolete Calculate/Compact/discovery controls and its policy-confirmation transaction do not fit. | **Adapt A0 component.** Keep Vaadin controls and existing byte-component identities. Add a local draft, initially empty confirmed selection and included/excluded review; persist only confirmation. A selected folder includes future new descendants. Use a read-only directory-metadata endpoint without content reads. Several narrow UI/state slices; no Grid dependency. |
-| R07 Reviewed ignore rules and index-only exclusions; current recapture on reinclusion | `A25:app/native_inventory.py:_literal`, `A25:app/native_inventory.py:render_ignore`, `A25:app/native_inventory.py:audit_index_output`; `A25:app/native_scope.py:rules_bytes`; Git ignore/rm-cached | Literal escaping and index validation fit. Archived ignore generation enumerates known files, missing future descendants; its whole-index policy rejects repository-only files that MVP must preserve. | **Adapt focused helpers.** Generate folder rules and reviewed tracked removals; inspect changed/staged paths without rejecting unrelated retained entries. Reinclude through fresh content/metadata capture and separately reviewed Save. Focused scope/index projection, never live deletion. |
+| R06 Expandable recursive folder checkboxes and one confirmed-scope authority | `A0:ui/sections/folder-scope.js:HaOpsFolderScope`; `A25:ui/ha-ops.js:HaOpsFolderScope`; `A25:app/native_scope.py:NativeScope.folders`; Vaadin Details/Checkbox | Existing expansion, recursive checks and partial state fit; obsolete Calculate/Compact/discovery controls and archived policy transactions do not. The user chose a readable Git-tracked selection document as the sole authority. | **Adapt A0 component.** Keep local drafts, initial empty scope and read-only directory metadata. Persist confirmed working edits to the same document under `/data`, without a second options/state authority or automatic staging/commit. Selected folders include future descendants. M10 proves document reload/round trips before M11-M12; no Grid dependency. |
+| R07 Derived ignore rules and index-only exclusions; current recapture on reinclusion | `A25:app/native_inventory.py:_literal`, `A25:app/native_inventory.py:render_ignore`, `A25:app/native_inventory.py:audit_index_output`; `A25:app/native_scope.py:rules_bytes`; Git ignore/rm-cached | Escaping/index checks fit. Archived rules enumerate existing files and its whole-index policy rejects repository-only files. Neither arbitrary ignore rules nor current tracked paths unambiguously express recursive selection intent. | **Adapt focused helpers.** Generate managed rules from the authoritative selection document, preserve unrelated rules, and review drift rather than infer selection. Review tracked removals and publish document/ignore/index changes together through Save. Recapture current content/metadata on reinclusion; never delete live files on exclusion. |
 | R08 Selected tracked/untracked changes and raw read-only Preview | `A25:app/native_git.py:parse_status`, `A25:app/native_git.py:parse_index`, `A25:app/native_git.py:NativeGit.status`; counterexample `B:app/sync.py:build_save_preview`; Git status/diff/no-index/word-diff | Parsers, command framing and main's existing renderer/styles fit. Archived status returns all tracked changes; main preview exports copies and normalizes registries. Its custom intraline range calculation should be replaced by Git's fragments. | **Adapt parsers/display; reuse Git facilities.** Scope results, keep NUL-safe identities, include new files without staging and suppress optional index writes. Show Git-provided intraline highlights; keep the ordinary patch for Apply. No custom diff engine, semantic grouping or materialized comparison tree. |
-| R09 File-checkbox review, patch applicability and local UI choices | `B:app/web.py:preview_identity_for_state`, `B:app/web.py:preview_batch_updates`; `B:ui/ha-ops.js:HaOpsPreview`; `A25:app/native_preview.py:NativePreview._apply_fence` | Main atomic complete-batch claims, local drafts, raw display and shared badges fit. Service-branch/normalized fingerprints, blanket whole-file freshness refusal and guided conflict choices do not. | **Adapt.** Bind revision, confirmed scope and approved raw patch. Source/scope/patch or lifecycle changes require fresh review; independent live edits may remain when Git can apply the patch. Preserve expansion and visibly disabled controls. No hunk-selection UI. |
+| R09 File-checkbox review, operation-specific freshness and local UI choices | `B:app/web.py:preview_identity_for_state`, `B:app/web.py:preview_batch_updates`; `B:ui/ha-ops.js:HaOpsPreview`; `A25:app/native_preview.py:NativePreview._apply_fence` | Main atomic claims, local drafts, display and badges fit. Service-branch/normalized identities and guided conflict choices do not. Ordinary Apply and exact historical Restore now have explicitly different freshness rules. | **Adapt.** Bind revision, confirmed scope and approved operation. Ordinary Apply permits compatible live edits while source/scope/patch remain reviewed. Exact Restore binds selected live inputs and requires new review if they change. Preserve expansion and visibly disabled controls; no hunk-selection UI. |
 | R10 Save reviewed files using one ordinary index, preserving unrelated remote paths | `B:app/git_ops.py:stage_paths`, `B:app/git_ops.py:commit_if_needed`; `A25:app/native_save.py:NativeSave.build`; `A25:app/native_metadata.py:validate`; native index/tree/commit facilities | Small wrappers and staged-result equality techniques fit. Main service-branch/export Save and archived isolated-index candidate framework contradict the MVP. | **Borrow pattern.** Use native staging/commit/merge facilities plus a small reviewed-scope/result check. Remote-ahead behavior, parent and conflicts require M02 proof. Moderate orchestration; do not import either Save engine or invent a merge engine. |
 | R11 Expected-value, fast-forward publication and uncertain-outcome reconciliation | `B:app/app_context.py:AppContext.inspect_interrupted_save`; `A25:app/native_publication.py:GitCLITransport.push`, `A25:app/native_publication.py:NativePublication.diagnose`; Git remote inspection/push | Existing diagnostics/no-retry patterns fit. Archive force-with-lease alone does not prove no history replacement; main retry/reset behavior assumes old branches. | **Adapt diagnostics; borrow pattern.** Record route/ref/expected OID/commit before publication, reconcile uncertainty read-only before clearing abandoned staging, and never retry on reconnect. Exact publication invariant requires M02; do not copy a push method as proof. |
 | R12 Numeric ownership/full-mode manifest, required parents and matching Git history | `A25:app/native_metadata.py:Record`, `A25:app/native_metadata.py:capture`, `A25:app/native_metadata.py:select`, `A25:app/native_metadata.py:restore`; Etckeeper pattern | Archive already validates numeric IDs, full `0o7777`, content identity and parent closure; restore chowns then chmods and verifies results. Policy/Binding/capability plumbing is tightly coupled. | **Adapt the existing adapter.** Extract codec/capture/select/restore with same-commit binding and fresh reinclusion. Reviewed exclusion removes current-tree content/manifest entries only; reachable earlier commits retain matching content and parent metadata. Historical restore never relies on reflogs. Moderate decoupling; no ACLs, xattrs, format evolution or second metadata source. |
@@ -215,8 +249,8 @@ than import its framework. Neither means rewrite the mechanism from scratch.
 | R15 Backup freshness warning and one-use explicit continuation | `B:app/backups.py:classify_backup_inventory`, `B:app/backups.py:latest_system_backup_status`, `B:app/backups.py:read_only_admission`; counterexample `B:app/backups.py:ensure_fresh_system_backup` | Read-only classifiers already handle dates, location, ambiguity and system content. The ensure wrapper may create a system backup automatically, contrary to MVP. | **Reuse unchanged classifiers; adapt continuation.** Bind acknowledgement to current review/selection/policy and expire it on edits/reload/restart. Missing/stale differs from unavailable inventory. Reuse current warning component/test patterns; never invoke automatic backup creation. |
 | R16 Capacity for Git, recovery and writes on each affected volume | `A25:app/native_disk.py:NativeDisk.project`, `A25:app/native_disk.py:NativeDisk.guard`; `B:app/disk_usage.py:build_disk_usage_summary` | Archive block/inode observations and effect-time checks fit. Its demand model includes obsolete worktrees/indexes/migration. Disk overview alone is diagnostics, not admission. | **Adapt smallest capacity primitives.** Account for actual MVP temporary/control/recovery/write demand and preserve diagnostic/recovery capacity. Keep per-volume checks; validate estimates in Linux fixtures. Focused forecast adaptation, not a new general resource framework. |
 | R17 HA validation and truthful service stop/start/recovery | `B:app/supervisor.py:call_supervisor`, `B:app/supervisor.py:do_core_check`; `A25:app/native_services.py:ServiceStore.prepare`, `A25:app/native_services.py:ServiceStore.reconcile` | Existing main adapters and workflow are the reuse starting point. Command acceptance alone does not prove stopped/running/healthy; bounded execution and qualified responses remain relevant. | **Adapt main's existing checks and service workflow.** Preserve original running disposition and incomplete recovery. Borrow a focused archived technique only for an evidenced remaining gap; do not introduce another general service framework. No per-App restart optimization. |
-| R18 Authenticated recovery/status access if stopping Core removes ingress | `A0:app/direct_access.py:ingress_context`, `A0:app/direct_access.py:create_handler`; `A25:app/direct_auth.py:Authority.authenticate`; `A0:ui/sections/direct-recovery.ts:HaOpsDirect` | Existing enrollment, one-use grants, hashed browser tokens, origin/CSRF and bounded intake fit. A0 has refined nonce/popup/wire handling. The default archived listener is diagnostic; recovery actions remain disabled. | **Adapt focused direct access.** Add only necessary explicit recovery/status wiring and readiness proof; do not expose the ingress handler directly. Auth never restores old Apply approval. Preserve private browser authorization during cleanup. Bounded integration, not a second full UI. |
-| R19 Reachable Git history and explicit selected historical restore | `A25:app/native_git.py:NativeGit.resolve_tree`, `A25:app/native_git.py:NativeGit.copy_blob`; counterexample `B:app/releases.py:list_releases`; Git log/show | Git object readers fit. Main release directories are recovery snapshots, not Git history; archive scope provenance is not a replacement history database. | **Borrow object-reading pattern; write small history glue.** List reachable commits, show raw Git diff, read matching manifest and route selection through the same guarded Apply. Narrow history/API/UI work; no reflog durability or separate restore engine. |
+| R18 Conditional access qualification during Core stop | `A0:app/direct_access.py:ingress_context`, `A0:app/direct_access.py:create_handler`; `A25:app/direct_auth.py:Authority.authenticate`; `A0:ui/sections/direct-recovery.ts:HaOpsDirect` | Whether the actual App loses required access is not established. Archived authenticated access is a candidate only if needed; its default listener is diagnostic and does not finish recovery wiring. | **Verify existing access first; adapt only if a gap is proved.** In the isolated HA lab check open page, reload, reconnect and recovery/status during Core stop. If existing access suffices, add no channel. Otherwise reuse the smallest authenticated subset, preserve private auth and never restore prior Apply approval. No mandatory extra listener or second UI. |
+| R19 Reachable Git history and exact selected historical Restore | `A25:app/native_git.py:NativeGit.resolve_tree`, `A25:app/native_git.py:NativeGit.copy_blob`; counterexample `B:app/releases.py:list_releases`; Git log/show | Git object readers fit; release directories are recovery snapshots, not Git history. The user chose exact replacement of selected files/attributes, unlike ordinary Apply's compatible-edit behavior. | **Borrow readers; add focused history/Restore wiring.** Separate Preview/confirmation shows exact chosen-commit content, reviewed deletions and matching metadata. Recheck selected live inputs before replacement; changes require review. Preserve unselected paths and reuse HA safeguards/recovery with an exact-target policy. No reflog dependency or new recovery engine. |
 | R20 First-native-start cleanup without migration or user/live/auth loss | `A25:app/native_git.py:NativeGit._check_owner`, `A25:app/native_git.py:NativeGit._cleanup`; counterexamples `B:app/jobs.py:run_reset_git_state_job`, `A25:app/native_migration_transition.py:Transition._actions` | Owner/backlink/identity checks are useful. Main reset force-pushes service refs; archive transition migrates/copies/publishes. Neither is allowed startup cleanup. | **Borrow ownership checks; write bounded cleanup glue.** Enumerate proven App-owned artifacts only; preserve user refs, live files, configured remote and private auth. Reconcile uncertain publication first. No prefix-only ownership, old-state migration or startup replay. |
 | R21 Retain separate tools while retiring old Git execution/UI clusters | `B:app/registry_cleanup.py`, `B:app/internal_id_migration.py`, `B:app/disk_usage.py`, `B:app/docker_api.py`, `B:app/git_auth.py`; `B:app/web.py:dispatch_command` | Tool behavior fits, but context/state/locks/utilities are shared with old Git paths. Bulk file deletion would remove still-reachable functionality. | **Reuse unchanged tool behavior.** Trace public calls and remove one unreachable legacy cluster at a time after native routing replaces it. Preserve existing admission/recovery guards and native Vaadin components. Dependency cleanup, not redesign of unrelated tools. |
 | R22 Isolated local verification without live HA or a new test framework | `B:app/dev_harness.py:FakeSupervisor`; `B:ha-ops/tests/test_client_contract.py:ClientContractTests`; `A25:ha-ops/tests/test_native_metadata.py`, `A25:ha-ops/tests/test_native_apply_ext4.py`, `A25:ha-ops/tests/test_native_network_publication.py`; `C:dev/virtualization/README.md` | Existing local remotes, fake Supervisor, browser flows and prepared Linux labs fit. Archived service-branch/migration acceptance and generalized receipt infrastructure do not. | **Adapt fixtures and selected cases.** Reuse portable path, metadata, crash, uncertainty and scope regressions. Use existing Linux environments for ownership/mount effects and browser checks for actual controls. No archived framework restoration or replacement VMs. |
@@ -283,11 +317,18 @@ library was installed or exhaustively certified for a runtime we will not use.
   live deletions. Empty selection must stop before an unscoped command.
 - Ignore rules do not untrack existing files or constrain Apply. Selected-path
   checks must independently cover the staged result and the live write set.
+  The readable Git-tracked selection document defines recursive intent; ignore
+  rules are derived and the index records actual tracking, not selection authority.
 - Remote-ahead Save, additions, deletions, binary files, and conflicts need
   exact native command sequences. Apply is the approved Git patch, without
   merge/rebase or live conflict markers. M02 must prove ordinary applicability
   and preservation of compatible independent edits, rather than reject every
   changed selected file. Save's remote-ahead handling remains a separate proof.
+- Exact historical Restore replaces selected content/attributes after its own
+  Preview, with strict selected-input freshness. Reuse Apply's HA safeguards and
+  recovery without inheriting its compatible-edit preservation policy.
+- Independent access during Core stop is conditional on actual isolated-lab
+  evidence. If existing App access suffices, no separate channel is required.
 - Publication must enforce both the reviewed expected remote value and
   fast-forward-only behavior. A plain non-forced push is not by itself proof
   of expected-value equality if the remote was rewound. An explicit Git lease
