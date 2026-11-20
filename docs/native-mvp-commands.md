@@ -12,7 +12,7 @@ mutations use the existing durable command claim and operation lock.
 | --- | --- | --- |
 | Bind/init M03-M04 | `git init --bare --template=<owned empty directory> /data/native/repository.git`; then explicit `G` framing with `core.bare=false` | Owned metadata only; unborn HEAD, no index/live changes. Dormant host fixtures cover init/repeat, no clone/checkout/reset or legacy adoption. |
 | Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> refs/heads/<branch>:refs/remotes/origin/<branch>`; full tracking-ref `rev-parse --verify ...^{commit}` | Objects and one tracking ref only; no force, tags, configured wildcard, FETCH_HEAD or index/live changes. Local-remote fixtures only; App Git/auth pending, SSH unsupported. |
-| Preview, future | `G status --porcelain=v2 -z --untracked-files=all -- P`; `G diff --no-ext-diff --no-textconv --binary R -- P`; new-file `diff --no-index --binary /dev/null <validated live file>` | Read only; diff exit 1 means differences. Preview APIs/parsers are not implemented. Literal pathspec/optional-lock framing has a focused fixture. |
+| Display Preview M13-M14, dormant | `G cat-file -t R`; exact NUL-framed `G ls-tree -z --full-tree R -- P` and `G ls-files -v --stage -z -- P`; selected tracked `G diff --no-ext-diff --no-textconv --no-renames --no-color --binary --full-index --no-relative --src-prefix=a/ --dst-prefix=b/ R -- P`; selected new `G -C <root> diff --no-index <same diff options> -- /dev/null <relative path>` | Immutable raw bytes for exact selected regular files only. Source must be a full lowercase SHA-1 commit. Selected source/index mode and OID must already match; selected assume-unchanged, skip-worktree, unmerged, missing/divergent entries require preparation elsewhere. New paths must be absent from source and index. No-index alone accepts exit 0/1; all other errors withhold the entire result. No preparation or writes. |
 | Policy/control preparation M10-M18, future | `G read-tree R` without `-u`; exact policy paths `update-index --skip-worktree -- P`; control bytes `hash-object -w --stdin --no-filters`, `update-index --add --cacheinfo <mode>,<oid>,<reserved key>` | Ordinary index/objects only. No live generated ignore files, second index or checkout. Root/nested policy evaluation and App runtime remain gates; reserved keys are `.ha-ops/selection.json` and `.ha-ops/permissions.json`, sourced from `/data`. |
 | Save M18-M19, future | Pin remote `R`; `G read-tree R`; `G add -A -- P`; reviewed exclusions `G rm --cached -- P`; insert approved control blobs; audit cached raw/binary diff against `R`; `write-tree`; `commit-tree <tree> -p R` | Reviewed index and local commit only; live unchanged. Respect repository-only entries and Git ignores, show ignored additions, no force-add. Remote-ahead/source change requires new review; conflict strategy deferred. Add/delete/binary regressions belong to implementation. |
 | Publication M20-M21, future | Check expected remote and ancestry; push exact approved commit/ref once; inspect remote after uncertain response | Requires both expected-value equality and fast-forward only. Plain push or lease alone does not prove both; exact combined command unresolved and blocks M20. Never retry uncertain push automatically. |
@@ -23,6 +23,23 @@ mutations use the existing durable command claim and operation lock.
 The foundation is unimported by production. Disposable host proofs do not
 qualify deployed Linux Git, SSH/HTTPS authentication, metadata writes, mounts,
 HA service transitions, browser flows, or any future operation in this table.
+
+The dormant display reader returns before all filesystem/Git access on empty
+input. It never treats candidate inventory as approved scope or persists an
+approval. Source/index prerequisites are checked only for exact selected paths,
+including after patch generation; unrelated index divergence does not block a
+valid selection. Component-wise no-follow observations support safely missing
+parents for deletions and withhold all patches on observed replacement. Parent
+identity excludes directory timestamps so unrelated sibling additions do not
+invalidate the observation. Pre/post checks do not provide an atomic snapshot
+or exclude transient path replacement. Stronger hostile transient-swap
+hardening is outside this approved increment.
+
+Patches follow Git's existing attributes/normalization and permitted
+`core.filemode` policy, rather than promising literal unfiltered live-byte
+capture. External diff and textconv are disabled, and raw patch bytes and
+headers are never rewritten. Current App qualification, M11/M12 preparation,
+M15 approval/freshness and M16 UI remain pending. No public caller is added.
 
 The dormant selection adapter implements only M10 configuration confirmation:
 `/data/native/selection.json` uses version 1 `include`/`exclude` folder arrays;

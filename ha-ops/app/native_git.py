@@ -60,13 +60,14 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,)):
         """Drain both bounded streams and reap only this command's process group."""
         argv = self._argv(command, framed)
         process = subprocess.Popen(argv, cwd='/', env=self._environment(), stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         output, error = bytearray(), bytearray()
         deadline = time.monotonic() + self.timeout
+        primary_failure = None
         try:
             with selectors.DefaultSelector() as selector:
                 for stream in (process.stdout, process.stderr):
@@ -89,18 +90,42 @@ class NativeGit:
                     process.wait(timeout=max(.001, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired as exc:
                     raise GitFailure('Git command timed out') from exc
-            if process.returncode:
+            if process.returncode not in allowed_returncodes:
                 raise GitFailure('Git command failed', bytes(error))
             return bytes(output)
+        except BaseException as error:
+            primary_failure = error
+            raise
         finally:
+            cleanup_failure = None
             # Descendants may still hold pipes after the direct child exits.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            process.wait()
-            process.stdout.close()
-            process.stderr.close()
+            except PermissionError as error:
+                cleanup_failure = error
+                # A denied group signal does not establish helper cleanup.
+                # Still attempt to terminate/reap this verified direct child.
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired as error:
+                cleanup_failure = error
+            finally:
+                process.stdout.close()
+                process.stderr.close()
+            if cleanup_failure is not None:
+                diagnostic = b'Owned process-group cleanup unverified'
+                if isinstance(primary_failure, GitFailure):
+                    primary_failure.stderr += b'\n' + diagnostic
+                    primary_failure.cleanup_unverified = True
+                else:
+                    raise GitFailure('Git process-group cleanup unverified', diagnostic) from cleanup_failure
 
     def _validate_metadata(self):
         try:

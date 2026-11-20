@@ -35,6 +35,55 @@ def fingerprint(path):
     return path.read_bytes(), info.st_mode, info.st_uid, info.st_gid, info.st_mtime_ns
 
 
+def test_allowed_difference_exit_is_opt_in_and_errors_still_fail(fixture):
+    root, repo = fixture
+    repo.initialize()
+    command = ('-C', str(root), 'diff', '--no-index', '--no-ext-diff', '--no-textconv',
+               '--', '/dev/null', 'homeassistant/configuration.yaml')
+    with pytest.raises(GitFailure):
+        repo._raw(command)
+    assert b'+original' in repo._raw(command, allowed_returncodes=(0, 1))
+    with pytest.raises(GitFailure):
+        repo._raw(('diff', '--invalid-preview-option'), framed=False, allowed_returncodes=(0, 1))
+
+
+@pytest.mark.parametrize('alive', [False, True])
+def test_group_cleanup_denial_preserves_primary_failure_and_reaps(fixture, monkeypatch, alive):
+    _, repo = fixture
+    original = subprocess.Popen
+    children = []
+    def fake_popen(*args, **kwargs):
+        code = 'import os,time\nos.write(1,b"x"*8192)\n' + ('time.sleep(30)' if alive else '')
+        child = original([sys.executable, '-c', code], **kwargs)
+        children.append(child)
+        if not alive:
+            child.wait(timeout=2)
+        return child
+    repo.output_limit = 1024
+    monkeypatch.setattr(native_git.subprocess, 'Popen', fake_popen)
+    monkeypatch.setattr(native_git.os, 'killpg', mock.Mock(side_effect=PermissionError('denied')))
+    with pytest.raises(GitFailure, match='output limit') as caught:
+        repo._raw(('version',), framed=False)
+    assert caught.value.cleanup_unverified
+    assert b'cleanup unverified' in caught.value.stderr
+    assert children[0].poll() is not None
+    assert children[0].stdout.closed and children[0].stderr.closed
+
+
+def test_group_cleanup_denial_cannot_be_reported_as_success(fixture, monkeypatch):
+    _, repo = fixture
+    monkeypatch.setattr(native_git.os, 'killpg', mock.Mock(side_effect=PermissionError('denied')))
+    with pytest.raises(GitFailure, match='cleanup unverified'):
+        repo._raw(('version',), framed=False)
+    # A caller's handled exception is not this command's primary failure.
+    try:
+        raise GitFailure('caller failure')
+    except GitFailure as outer:
+        with pytest.raises(GitFailure, match='cleanup unverified'):
+            repo._raw(('version',), framed=False)
+        assert outer.stderr == b'' and not hasattr(outer, 'cleanup_unverified')
+
+
 def test_import_and_constructor_are_inert(tmp_path):
     with mock.patch('subprocess.Popen', side_effect=AssertionError('unexpected process')):
         spec = importlib.util.spec_from_file_location('native_git_inert_probe', native_git.__file__)

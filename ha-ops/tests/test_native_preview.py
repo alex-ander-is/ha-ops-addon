@@ -1,0 +1,320 @@
+"""Disposable Git display-reader proofs; no current App qualification."""
+import os
+from pathlib import Path
+import sys
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+from native_git import GitFailure, NativeGit
+from native_paths import InvalidPath
+import native_preview
+from native_preview import NativePreview, PreviewFailure
+
+
+@pytest.fixture
+def fixture(tmp_path):
+    root = tmp_path / 'live'
+    (root / 'homeassistant' / 'nested').mkdir(parents=True)
+    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'original\n')
+    (root / 'homeassistant' / 'nested' / 'deleted.yaml').write_bytes(b'delete me\n')
+    (root / 'homeassistant' / 'tracked-binary').write_bytes(b'\0old binary')
+    repo = NativeGit(root, tmp_path / 'data' / 'repository.git')
+    repo.initialize()
+    repo._raw(('add', '--', 'homeassistant'))
+    tree = repo._raw(('write-tree',)).strip().decode()
+    source = repo._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit-tree', tree, '-m', 'Source')).strip().decode()
+    repo._raw(('update-ref', 'refs/heads/main', source))
+    return root, repo, source, NativePreview(repo)
+
+
+def snapshot(root):
+    return {os.fsencode(path.relative_to(root)): (path.read_bytes(), path.stat().st_mode,
+            path.stat().st_mtime_ns, path.stat().st_ino)
+            for path in root.rglob('*') if path.is_file()}
+
+
+def test_empty_is_fully_inert():
+    git = mock.Mock()
+    assert NativePreview(git).read('unused', []).patches == ()
+    assert git.mock_calls == []
+
+
+def test_modified_deleted_new_binary_and_no_writes(fixture):
+    root, repo, source, reader = fixture
+    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'changed\n')
+    (root / 'homeassistant' / 'nested' / 'deleted.yaml').unlink()
+    (root / 'homeassistant' / 'nested').rmdir()
+    (root / 'homeassistant' / 'new.yaml').write_bytes(b'new\n')
+    (root / 'homeassistant' / 'binary').write_bytes(b'\0binary\xff')
+    (root / 'homeassistant' / 'tracked-binary').write_bytes(b'\0changed binary\xff')
+    paths = ['homeassistant/configuration.yaml', 'homeassistant/nested/deleted.yaml',
+             'homeassistant/new.yaml', 'homeassistant/binary', 'homeassistant/tracked-binary']
+    before = snapshot(root), snapshot(repo.git_dir)
+    result = reader.read(source, paths + paths)
+    assert result.source == source
+    assert result.paths == tuple(sorted(os.fsencode(p) for p in paths))
+    patches = {item.path: item.patch for item in result.patches}
+    assert b'-original\n+changed\n' in patches[b'homeassistant/configuration.yaml']
+    assert b'deleted file mode' in patches[b'homeassistant/nested/deleted.yaml']
+    assert b'diff --git a/homeassistant/new.yaml b/homeassistant/new.yaml\n' in patches[b'homeassistant/new.yaml']
+    assert b'diff --git a/homeassistant/binary b/homeassistant/binary\n' in patches[b'homeassistant/binary']
+    assert b'GIT binary patch' in patches[b'homeassistant/binary']
+    assert b'GIT binary patch' in patches[b'homeassistant/tracked-binary']
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+    # The raw Git result is usable against the pinned source in isolation.
+    repo._raw(('read-tree', source))
+    check = root.parent / 'apply-check'
+    check.mkdir()
+    repo._raw(('--work-tree=' + str(check), 'checkout-index', '--all', '--prefix=' + str(check) + '/'))
+    import subprocess
+    patch = b''.join(item.patch for item in result.patches)
+    subprocess.run(['git', '-C', str(check), 'apply', '--check', '--binary', '-'],
+                   input=patch, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize('source', ['HEAD', 'a' * 39, 'A' * 40, '--all', 'a' * 41])
+def test_only_full_pinned_commit(fixture, source):
+    _, _, _, reader = fixture
+    with pytest.raises(PreviewFailure, match='SHA-1'):
+        reader.read(source, ['homeassistant/configuration.yaml'])
+
+
+def test_blob_is_not_a_source_commit(fixture):
+    _, repo, source, reader = fixture
+    blob = repo._raw(('rev-parse', source + ':homeassistant/configuration.yaml')).strip().decode()
+    with pytest.raises(PreviewFailure, match='commit'):
+        reader.read(blob, ['homeassistant/configuration.yaml'])
+
+
+@pytest.mark.parametrize('action', ['remove-index', 'empty-index', 'remove-entry', 'divergent', 'mode',
+                                    'assume', 'skip', 'both', 'unmerged'])
+def test_index_preparation_refuses_unsafe_selected_state(fixture, action):
+    root, repo, source, reader = fixture
+    path = 'homeassistant/configuration.yaml'
+    if action == 'remove-index':
+        (repo.git_dir / 'index').unlink()
+    elif action == 'empty-index':
+        repo._raw(('read-tree', '--empty'))
+    elif action == 'remove-entry':
+        repo._raw(('update-index', '--force-remove', '--', path))
+    elif action == 'divergent':
+        (root / path).write_bytes(b'staged difference\n')
+        repo._raw(('add', '--', path))
+    elif action == 'mode':
+        repo._raw(('update-index', '--chmod=+x', '--', path))
+    elif action in ('assume', 'skip', 'both'):
+        if action in ('assume', 'both'):
+            repo._raw(('update-index', '--assume-unchanged', '--', path))
+        if action in ('skip', 'both'):
+            repo._raw(('update-index', '--skip-worktree', '--', path))
+    else:
+        # A real unmerged index, built through Git's own merge machinery.
+        base = repo._raw(('rev-parse', source + ':homeassistant/configuration.yaml')).strip().decode()
+        repo._raw(('update-index', '--force-remove', '--', path))
+        import subprocess
+        subprocess.run(repo._argv(('update-index', '--index-info')), input=(
+            '100644 ' + base + ' 1\t' + path + '\n100644 ' + base + ' 2\t' + path + '\n').encode(),
+            env=repo._environment(), check=True, capture_output=True)
+    (root / path).write_bytes(b'live difference\n')
+    before = snapshot(root), snapshot(repo.git_dir)
+    with pytest.raises(PreviewFailure, match='preparation required'):
+        reader.read(source, [path])
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('state', ['skip', 'divergent', 'unmerged'])
+def test_unrelated_index_state_and_branch_movement_do_not_change_scope(fixture, state):
+    root, repo, source, reader = fixture
+    unrelated = 'homeassistant/nested/deleted.yaml'
+    if state == 'skip':
+        repo._raw(('update-index', '--skip-worktree', '--', unrelated))
+    elif state == 'divergent':
+        (root / unrelated).write_bytes(b'unrelated staged\n')
+        repo._raw(('add', '--', unrelated))
+    else:
+        import subprocess
+        oid = repo._raw(('rev-parse', source + ':' + unrelated)).strip().decode()
+        repo._raw(('update-index', '--force-remove', '--', unrelated))
+        subprocess.run(repo._argv(('update-index', '--index-info')), input=(
+            '100644 ' + oid + ' 1\t' + unrelated + '\n100644 ' + oid + ' 2\t' + unrelated + '\n').encode(),
+            env=repo._environment(), check=True, capture_output=True)
+    repo._raw(('update-ref', '-d', 'refs/heads/main'))
+    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'exact\n')
+    patch = reader.read(source, ['homeassistant/configuration.yaml']).patches[0].patch
+    assert b'+exact' in patch and b'deleted.yaml' not in patch
+
+
+def test_source_absent_index_present_refused_and_absent_both_is_empty(fixture):
+    root, repo, source, reader = fixture
+    assert reader.read(source, ['homeassistant/missing']).patches[0].patch == b''
+    (root / 'homeassistant' / 'new').write_bytes(b'new\n')
+    repo._raw(('add', '--', 'homeassistant/new'))
+    with pytest.raises(PreviewFailure, match='preparation'):
+        reader.read(source, ['homeassistant/new'])
+
+
+@pytest.mark.parametrize('path', ['homeassistant/secrets.yaml', 'docs/a', 'addons/old/a',
+                                 'homeassistant/.ha-ops-recovery/a', 'homeassistant/.ssh/key',
+                                 'homeassistant/../a', 'homeassistant/a\nb', 'homeassistant/a\x00b'])
+def test_refused_before_git(fixture, path):
+    _, repo, source, reader = fixture
+    with mock.patch.object(repo, '_raw', side_effect=AssertionError('Git called')):
+        with pytest.raises(InvalidPath):
+            reader.read(source, [path])
+
+
+@pytest.mark.parametrize('kind', ['leaf-link', 'parent-link', 'root-link', 'fifo', 'directory'])
+def test_no_follow_or_special_paths(fixture, kind):
+    root, repo, source, reader = fixture
+    path = root / 'homeassistant' / 'configuration.yaml'
+    if kind == 'leaf-link':
+        path.unlink()
+        path.symlink_to('nested/deleted.yaml')
+    elif kind == 'parent-link':
+        (root / 'homeassistant').rename(root / 'real')
+        (root / 'homeassistant').symlink_to('real', target_is_directory=True)
+    elif kind == 'root-link':
+        root.rename(root.parent / 'real')
+        root.symlink_to('real', target_is_directory=True)
+    elif kind == 'fifo':
+        path.unlink()
+        os.mkfifo(path)
+    else:
+        path.unlink()
+        path.mkdir()
+    with pytest.raises(PreviewFailure):
+        reader.read(source, ['homeassistant/configuration.yaml'])
+
+
+@pytest.mark.parametrize('name', ['a b\tcafé', ':(glob)*', '--option', 'literal[?]*'])
+def test_new_unusual_names_are_literal(fixture, name):
+    root, _, source, reader = fixture
+    path = 'homeassistant/' + name
+    (root / path).write_bytes(b'literal-only\n')
+    (root / 'homeassistant' / 'adjacent').write_bytes(b'NEVER EMIT\n')
+    patch = reader.read(source, [path]).patches[0].patch
+    assert b'+literal-only' in patch and b'NEVER EMIT' not in patch
+
+
+def test_observed_replacement_withholds_all_results(fixture):
+    root, repo, source, reader = fixture
+    real = repo._raw
+    def replacing(command, **kwargs):
+        result = real(command, **kwargs)
+        if command[0] == 'diff':
+            path = root / 'homeassistant' / 'configuration.yaml'
+            path.unlink()
+            path.symlink_to('nested/deleted.yaml')
+        return result
+    with mock.patch.object(repo, '_raw', side_effect=replacing):
+        with pytest.raises(PreviewFailure):
+            reader.read(source, ['homeassistant/configuration.yaml', 'homeassistant/nested/deleted.yaml'])
+
+
+def test_unrelated_sibling_creation_does_not_invalidate_parent(fixture):
+    root, repo, source, reader = fixture
+    real = repo._raw
+    def adding(command, **kwargs):
+        result = real(command, **kwargs)
+        if command[0] == 'diff':
+            (root / 'homeassistant' / 'unrelated').write_bytes(b'not selected\n')
+        return result
+    with mock.patch.object(repo, '_raw', side_effect=adding):
+        assert reader.read(source, ['homeassistant/configuration.yaml']).patches[0].patch == b''
+
+
+def test_later_command_failure_never_returns_partial_result(fixture):
+    _, repo, source, reader = fixture
+    real = repo._raw
+    def failing(command, **kwargs):
+        if command[0] == 'diff' and command[-1].endswith('deleted.yaml'):
+            raise GitFailure('injected second path failure')
+        return real(command, **kwargs)
+    with mock.patch.object(repo, '_raw', side_effect=failing):
+        with pytest.raises(GitFailure):
+            reader.read(source, ['homeassistant/configuration.yaml', 'homeassistant/nested/deleted.yaml'])
+
+
+def test_output_limit_withholds_result(fixture):
+    root, repo, source, reader = fixture
+    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'x' * 5000)
+    repo.output_limit = 1024
+    with pytest.raises(GitFailure, match='limit'):
+        reader.read(source, ['homeassistant/configuration.yaml'])
+
+
+def test_source_directory_refused_even_when_live_missing(fixture):
+    root, _, source, reader = fixture
+    (root / 'homeassistant' / 'nested' / 'deleted.yaml').unlink()
+    (root / 'homeassistant' / 'nested').rmdir()
+    with pytest.raises(PreviewFailure, match='regular blob'):
+        reader.read(source, ['homeassistant/nested'])
+
+
+def test_surrogate_path_is_reversible_in_nul_git_framing(fixture):
+    _, repo, source, reader = fixture
+    path = b'homeassistant/non-utf8-\xff'
+    oid = b'a' * 40
+    calls = []
+    def raw(command, **kwargs):
+        calls.append(command)
+        if command[0] == 'cat-file':
+            return b'commit\n'
+        if command[0] == 'ls-tree':
+            return b'100644 blob ' + oid + b'\t' + path + b'\0'
+        if command[0] == 'ls-files':
+            return b'H 100644 ' + oid + b' 0\t' + path + b'\0'
+        return b'raw binary patch\x00\xff'
+    # The host filesystem cannot create this POSIX name; exercise exact framing
+    # with observed metadata injected, matching the existing native path proofs.
+    with mock.patch.object(repo, '_raw', side_effect=raw), mock.patch.object(repo, '_validate_metadata'), \
+            mock.patch.object(native_preview, '_observe', return_value=(('identity',), True)):
+        result = reader.read(source, [path])
+    assert result.paths == (path,) and result.patches[0].patch == b'raw binary patch\x00\xff'
+    assert all(os.fsencode(command[-1]) == path for command in calls if command[0] in ('ls-tree', 'ls-files', 'diff'))
+
+
+def test_external_and_presentation_environment_cannot_change_raw_patch(fixture, monkeypatch, tmp_path):
+    root, repo, source, reader = fixture
+    marker = tmp_path / 'executed'
+    config = tmp_path / 'hostile-config'
+    config.write_text('[diff]\n external = touch ' + str(marker) + '\n noprefix = true\n mnemonicPrefix = true\n colorMoved = default\n')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(config))
+    monkeypatch.setenv('GIT_EXTERNAL_DIFF', 'touch ' + str(marker))
+    monkeypatch.setenv('GIT_DIFF_OPTS', '--stat')
+    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'new value\n')
+    patch = reader.read(source, ['homeassistant/configuration.yaml']).patches[0].patch
+    assert patch.startswith(b'diff --git a/homeassistant/configuration.yaml b/homeassistant/configuration.yaml\n')
+    assert b'+new value' in patch and not marker.exists()
+
+
+@pytest.mark.parametrize('filemode', ['true', 'false'])
+def test_git_filemode_policy_is_respected(fixture, filemode):
+    root, repo, source, reader = fixture
+    repo._raw(('config', '--file', str(repo.git_dir / 'config'), 'core.filemode', filemode), framed=False)
+    (root / 'homeassistant' / 'configuration.yaml').chmod(0o755)
+    patch = reader.read(source, ['homeassistant/configuration.yaml']).patches[0].patch
+    assert (b'new mode 100755' in patch) == (filemode == 'true')
+
+
+@pytest.mark.parametrize('mode', ['120000', '160000'])
+def test_source_symlink_and_gitlink_refused(fixture, mode):
+    _, repo, source, reader = fixture
+    path = 'homeassistant/configuration.yaml'
+    oid = source if mode == '160000' else repo._raw(('rev-parse', source + ':' + path)).strip().decode()
+    repo._raw(('update-index', '--cacheinfo', mode + ',' + oid + ',' + path))
+    tree = repo._raw(('write-tree',)).strip().decode()
+    unsupported = repo._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                             'commit-tree', tree, '-m', 'Unsupported source')).strip().decode()
+    with pytest.raises(PreviewFailure, match='regular blob'):
+        reader.read(unsupported, [path])
+
+
+def test_new_empty_file_has_native_git_addition(fixture):
+    root, _, source, reader = fixture
+    (root / 'homeassistant' / 'empty').touch()
+    patch = reader.read(source, ['homeassistant/empty']).patches[0].patch
+    assert b'new file mode' in patch and b'a/homeassistant/empty b/homeassistant/empty' in patch

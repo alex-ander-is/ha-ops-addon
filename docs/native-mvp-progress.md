@@ -90,6 +90,39 @@ approved-delta/preserve-current policy, historical Restore metadata and rollback
 remain separate future write policies. Portable host tests do not qualify
 current App Linux ownership, mounts or its Dockerfile runtime.
 
+## Dormant display Preview
+
+M13-M14 now have a display-only reader returning immutable raw Git patches for
+exact selected paths against a full pinned SHA-1 commit. Git supplies tracked
+modification/deletion and binary patches; new files use its no-index diff from
+the validated binding root with stable repository-relative headers. Only that
+no-index call accepts exit 1 as a successful difference.
+
+The reader requires selected ordinary-index entries already equal to the
+source mode/OID, and rejects selected missing, divergent, unmerged,
+assume-unchanged and skip-worktree states with a preparation-required refusal.
+Unrelated index states do not block the selection. It never prepares an index,
+writes objects/refs/live files, persists approval, or activates a route/UI.
+Empty input is inert; a later failure withholds all earlier patches.
+
+No-follow observations traverse binding ancestry and live components, including
+safe missing parents for deletions. Observed replacement withholds the result;
+unrelated directory additions do not invalidate parent identity. These checks
+do not provide an atomic snapshot or exclude transient replacement; stronger
+hostile transient-swap hardening is outside this approved increment.
+Git attribute normalization and `core.filemode` remain its
+explicit content/mode policy. Current App runtime and M11/M12 preparation,
+M15 freshness/approval and M16 UI qualification remain pending.
+
+Focused proofs cover raw text/binary patches with isolated `git apply --check`,
+index refusal states, exact unusual paths, unsafe components, no-write
+fingerprints, failure withholding and controlled external configuration.
+A real macOS sandbox output-limit probe also exposed denied process-group
+cleanup masking the primary Git failure. The runner now preserves that failure
+with an explicit cleanup-unverified diagnostic, closes pipes, attempts direct
+child termination and bounded reaping, and never reports cleanup denial as
+success. Injected denial tests cover already-exited and live direct children.
+
 ## Next increment
 
 Qualify native Git ignore sources and ordinary-index preparation for the full
