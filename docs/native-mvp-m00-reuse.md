@@ -27,6 +27,17 @@ reuse/new-work recommendations still await the user's review.
   another page has refreshed. Do not add application-managed isolated indexes,
   auxiliary worktrees, or a parallel-operation framework to solve multiple tabs.
   This lock governs HA Ops commands, not independent writes by Core or services.
+- **Approved direct native path map.** The user chose `/` as the App's single
+  worktree root: Git `homeassistant/...` means `/homeassistant/...`, and Git
+  `addon_configs/<actual mounted directory>/...` means the corresponding real
+  path under `/addon_configs`. Resolve mount-directory names; do not infer them
+  from abstract slugs. The allowed-root/secret/path guards still exclude the
+  rest of `/`. Current main's `addons/<slug>` repository keys are explicitly
+  incompatible with this binding, not aliases Git translates. Show an actionable
+  layout mismatch for affected App configs, preserve their entries/history and
+  require an explicit layout decision before operating on them. No automatic
+  migration, renaming, copying or live symlink scheme is introduced. Existing
+  repository-only entries remain in Git/index without materializing in live.
 - **No replay of earlier effects.** An earlier operation is a command accepted
   before a disconnect, App restart, or version update. Reconnect may replay its
   recorded result and restore diagnostic UI state, but must not dispatch its
@@ -181,6 +192,55 @@ qualification inputs. No custom ignore matcher is selected.
 
 ### Proportionate command preparation
 
+#### Verified native policy/control primitives
+
+Two disposable local fixtures on Git `2.54.0 (Apple Git-157)` established:
+
+| Case | Observed result |
+| --- | --- |
+| Worktree `.gitignore` present | `check-ignore` applies it. |
+| Same blob only in an ordinary index entry | The absent policy is not applied. |
+| Absent policy entry marked `skip-worktree` | Git reads the indexed blob without a live copy. |
+| Root and nested indexed-only ignore files, including negation | Native nested precedence is honored. |
+| A worktree ignore file exists alongside the indexed fallback | Worktree contents take precedence. |
+| Selection document outside the worktree | `hash-object -w` plus `update-index --add --cacheinfo` stages its exact bytes without creating a live file. |
+
+Git's [v2.54.0 ignore reader](https://raw.githubusercontent.com/git/git/v2.54.0/dir.c)
+implements the indexed fallback in `read_skip_worktree_file_from_index`.
+[update-index](https://git-scm.com/docs/git-update-index) documents direct blob
+entries and skip-worktree limitations. This flag does not guarantee every Git
+command avoids writes; exact selected-path framing remains mandatory.
+
+For MVP, prepare absent repository-only ignore entries from the pinned revision
+outside Preview. Preview reads the prepared policy without changing the index
+or flags. UI identifies actual rule sources and revision. A remote-only blob
+not prepared in that index is explicitly shown as inactive/unavailable policy;
+withhold affected new additions until resolved. Also show a live-versus-index
+policy discrepancy rather than silently claim the reviewed remote rules apply.
+Retain normal tracked-file ignore semantics and do not block unrelated tracked
+operations for an inactive ignore rule. Confirm these primitives on the actual
+App Git version before their dependent implementation; this is not an extra
+matrix of preparatory projects. Both fixtures were cleaned automatically.
+Also account for existing `$GIT_DIR/info/exclude` and any explicitly configured
+`core.excludesFile` according to Git precedence, reporting those sources in UI.
+The controlled runner must not inherit undeclared ambient host/global policy;
+do not generate an alternate exclude file as a substitute selection mechanism.
+
+The `/data` selection document and permission manifest enter the single ordinary
+index as reviewed Git blobs at reserved repository-only control keys. They are
+not copied/checked out into live HA directories and need no synchronization
+layer. M10 defines their keys; M18 stages their reviewed content through Git.
+
+| Git key | Runtime path / handling |
+| --- | --- |
+| `homeassistant/<relative>` | `/homeassistant/<relative>`, subject to managed-path policy |
+| `addon_configs/<actual mounted directory>/<relative>` | Same path below `/addon_configs`, resolved from actual mount evidence |
+| Legacy `addons/<slug>/<relative>` | Incompatible binding; preserve Git entries and report mismatch, never silently map or delete |
+| Reserved selection/permission control keys | Blobs staged from `/data` directly; no live checkout/copy |
+| Unrelated repository-only documentation/tests | Retain index/history entries; no live checkout or inferred deletion |
+
+#### Compact command table
+
 M02 delivers one compact table with operation, exact native command sequence,
 index/live/ref effects, authoritative source or existing proof, and any specific
 uncertainty with its dependent implementation slice. Operations and refusal
@@ -290,11 +350,11 @@ than import its framework. Neither means rewrite the mechanism from scratch.
 | --- | --- | --- | --- |
 | R01 Public Preview/Save/Apply/restore actions and HTTP/WebSocket consistency | `B:app/web.py:dispatch_command`, `B:app/web.py:create_handler`, `B:app/web.py:ws_state_frames` | Durable command envelopes, generations and replay responses fit. Service-branch projections, conflict choices and semantic diff responses do not. | **Adapt.** Route one action at a time through the existing boundary, replacing its old handler/projection. Moderate interface work; no new API framework or parallel legacy workflow. |
 | R02 Serialize operations; refresh, restart and update never replay authority/effects | `B:app/state.py:OperationStore.claim_command`, `B:app/state.py:OperationStore.reconcile_startup_fence`, `B:app/state.py:repair_startup_state`; `A25:app/native_operations.py:NativeOperationStore.lifecycle` | Main already claims before dispatch, fences direct API calls across tabs, and preserves uncertain effectful outcomes. Archive capsules, pins, migration schemas and operation framework are excessive. | **Adapt main.** Reuse the existing UI/API operation lock and durable evidence; expire review/approval. Add only needed native index/publication/recovery observations to that lifecycle. No new concurrency framework. |
-| R03 Persistent Git directory with actual live worktree; safe setup/fetch | `A25:app/native_git.py:NativeGit.__init__`, `A25:app/native_git.py:NativeGit._argv`; counterexample `B:app/git_ops.py:ensure_repo`; Git external git-dir/work-tree and index-only tree loading | Archive framing fits but assumes existing metadata. Main clones/checks out/resets; archive migration also writes policy and copies old state. Neither bootstrap fits. | **Adapt; write new small bootstrap glue.** Reuse explicit anchors and native init/fetch/read-tree capabilities, preserve repository-only index entries and show setup errors. Exact command proof belongs to M01. No second managed live copy. |
+| R03 Persistent Git directory and approved native path binding | `A25:app/native_git.py:NativeGit.__init__`, `A25:app/native_git.py:NativeGit._argv`; counterexample `B:app/git_ops.py:ensure_repo`; native git-dir/work-tree and index-only loading | Archive framing fits but assumes existing metadata. Main bootstrap checks out/resets and its legacy `addons/<slug>` keys do not match actual `/addon_configs` paths. Archive migration is outside MVP. | **Adapt framing; add small bootstrap glue.** Use worktree `/` with actual `homeassistant`/`addon_configs` prefixes, allowed-root guards and actionable legacy-layout errors. Preserve old entries/history and repository-only controls without checkout. M01 records these effects; no live copy, alias or automatic migration. |
 | R04 Safe Git invocation and configured SSH/HTTPS access | `A25:app/native_git.py:NativeGit._environment`, `A25:app/native_git.py:NativeGit._argv`; `B:app/git_auth.py:git_env`, `B:app/git_auth.py:setup_git_ssh_env` | Argument lists, literal paths, environment/hook controls and bounded subprocess techniques fit. Archived local runner disables transports and strips auth environment; it cannot be copied unchanged for fetch/push. | **Adapt.** Extract one runner and explicitly compose validated transport/auth policy. Preserve deploy-key features; safely quote the SSH key-path argument. Bounded runner/auth integration work; no new Git library. |
 | R05 Managed roots, symlinks, special files, known secrets and private state | `A25:app/native_inventory.py:Policy.reason`, `A25:app/native_inventory.py:_directory_at`, `A25:app/native_inventory.py:path_bytes`; `B:app/manifest.py:validate_addon_live_path` | Archive no-follow traversal and byte-safe paths fit. Its migration exceptions and entire topology inventory are unnecessary for a directory listing. Resolve-only checks and a bare `--` separator are insufficient. | **Adapt focused policy/traversal.** Reuse known-secret/private-path exclusions; validate new/deleted paths and required parents again at effects. Separate directory metadata listing from selected content capture. Moderate extraction; no arbitrary mixed-content secret scanner. |
 | R06 Expandable recursive folder checkboxes and one confirmed-scope authority | `A0:ui/sections/folder-scope.js:HaOpsFolderScope`; `A25:ui/ha-ops.js:HaOpsFolderScope`; `A25:app/native_scope.py:NativeScope.folders`; Vaadin Details/Checkbox | Existing expansion, recursive checks and partial state fit; obsolete Calculate/Compact/discovery controls and archived policy transactions do not. The user chose a readable Git-tracked selection document as the sole authority. | **Adapt A0 component.** Keep local drafts, initial empty scope and read-only directory metadata. Persist confirmed working edits to the same document under `/data`, without a second options/state authority or automatic staging/commit. Selected folders include future descendants. M10 proves document reload/round trips before M11-M12; no Grid dependency. |
-| R07 Exact-path scope, existing ignore policy and index-only exclusions | `A25:app/native_inventory.py:audit_index_output`; rejected generators `A25:app/native_inventory.py:render_ignore`, `A25:app/native_scope.py:rules_bytes`; Git add/rm/check-ignore/ls-files | Scoped index-audit techniques fit; generation/synchronization of ignore rules is removed from MVP. Existing ignore policy does not define selection or untrack files. Native evaluation of repository-only/nested policy without live checkout still needs qualification. | **Use native Git; adapt the staged-path audit only.** Stage exact approved paths, report ignored selected additions without force-add, and review cached removals for excluded managed live paths. Publish selection/index/manifest changes, not generated `.gitignore`. Preserve live files, existing ignore rules and repository-only index entries. |
+| R07 Exact-path scope, explicit ignore sources and index-only exclusions | `A25:app/native_inventory.py:audit_index_output`; rejected generators `A25:app/native_inventory.py:render_ignore`, `A25:app/native_scope.py:rules_bytes`; native check-ignore/update-index | Local fixtures prove missing ignore files are read from indexed blobs marked skip-worktree, with nested precedence and worktree-first behavior. Actual App Git qualification remains. Remote blobs not prepared in the index are not active policy. | **Use native policy fallback and staged-path audit.** Prepare pinned repository-only policy outside Preview; show actual sources/revision and discrepancies, withhold affected additions when policy is inactive/inconsistent, and never force-add silently. No generated ignore file or live checkout; preserve unrelated index entries and normal tracked-file semantics. |
 | R08 Selected tracked/untracked changes and raw read-only Preview | `A25:app/native_git.py:parse_status`, `A25:app/native_git.py:parse_index`, `A25:app/native_git.py:NativeGit.status`; counterexample `B:app/sync.py:build_save_preview`; Git status/diff/no-index/word-diff | Parsers, command framing and main's existing renderer/styles fit. Archived status returns all tracked changes; main preview exports copies and normalizes registries. Its custom intraline range calculation should be replaced by Git's fragments. | **Adapt parsers/display; reuse Git facilities.** Scope results, keep NUL-safe identities, include new files without staging and suppress optional index writes. Show Git-provided intraline highlights; keep the ordinary patch for Apply. No custom diff engine, semantic grouping or materialized comparison tree. |
 | R09 File-checkbox review, content/attribute freshness and local UI choices | `B:app/web.py:preview_identity_for_state`, `B:app/web.py:preview_batch_updates`; `B:ui/ha-ops.js:HaOpsPreview`; `A25:app/native_preview.py:NativePreview._apply_fence` | Main claims, drafts, display and badges fit. Ordinary Apply permits compatible bytes and unapproved attributes to change; reviewed attribute old values still need checking. Exact Restore has strict selected-input freshness. | **Adapt.** Bind source/scope and shown content/metadata intention, including creation attributes. Show UID/GID/mode deltas alongside Git diff. Preserve current unapproved values; fresh review follows changed approved attribute preconditions or stale exact Restore inputs. Keep expansion/disabled controls; no hunk-selection UI. |
 | R10 Save reviewed exact paths using one ordinary index | `B:app/git_ops.py:stage_paths`, `B:app/git_ops.py:commit_if_needed`; `A25:app/native_save.py:NativeSave.build`; `A25:app/native_metadata.py:validate`; native index/tree/commit facilities | Wrappers and staged-result checks fit. Main service-branch/export Save and archived isolated indexes do not. No generated ignore artifact is needed. | **Borrow pattern.** Stage exact approved content, selection document and manifest, honoring existing ignore policy; verify the result and preserve unrelated remote/index paths. Record baseline/remote-ahead/refusal/publication in one command table, reuse known evidence, and run full regressions with implementation. No new merge engine. |
