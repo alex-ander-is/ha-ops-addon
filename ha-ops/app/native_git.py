@@ -1,0 +1,229 @@
+"""Dormant native Git foundation. No production caller or live-write workflow."""
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from native_paths import InvalidPath, directory_at
+
+
+class GitFailure(RuntimeError):
+    def __init__(self, reason, stderr=b''):
+        super().__init__(reason)
+        self.stderr = stderr
+
+
+_OPTIONS = (
+    'core.bare=false', 'core.hooksPath=' + os.devnull, 'core.fsmonitor=false',
+    'core.excludesFile=' + os.devnull, 'core.attributesFile=' + os.devnull,
+    'core.untrackedCache=false', 'core.splitIndex=false', 'core.sparseCheckout=false',
+    'gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false',
+    'diff.external=', 'credential.helper=', 'protocol.allow=never',
+    'http.followRedirects=false', 'fetch.writeCommitGraph=false',
+)
+_CONFIG_KEYS = frozenset(('core.repositoryformatversion', 'core.bare', 'core.filemode',
+                          'core.logallrefupdates', 'core.ignorecase', 'core.precomposeunicode'))
+
+
+class NativeGit:
+    def __init__(self, worktree_root='/', git_dir='/data/native/repository.git', timeout=30,
+                 output_limit=1024 * 1024):
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('Finite positive timeout required')
+        if type(output_limit) is not int or output_limit <= 0:
+            raise ValueError('Positive output limit required')
+        # Store lexical absolute paths; do not allocate, inspect or run Git here.
+        self.root = Path(os.path.abspath(worktree_root))
+        self.git_dir = Path(os.path.abspath(git_dir))
+        self.timeout, self.output_limit = timeout, output_limit
+
+    def _environment(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env.update(PATH=os.defpath, LC_ALL='C', GIT_CONFIG_NOSYSTEM='1',
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1', GIT_OPTIONAL_LOCKS='0',
+                   GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',
+                   GIT_LITERAL_PATHSPECS='1', GIT_CEILING_DIRECTORIES='/')
+        return env
+
+    def _argv(self, command, framed=True):
+        argv = ['git', '--no-pager', '--literal-pathspecs']
+        if framed:
+            argv.extend(('--git-dir=' + str(self.git_dir), '--work-tree=' + str(self.root)))
+        for option in _OPTIONS:
+            argv.extend(('-c', option))
+        return argv + list(command)
+
+    def _raw(self, command, framed=True):
+        """Drain both bounded streams and reap only this command's process group."""
+        argv = self._argv(command, framed)
+        process = subprocess.Popen(argv, cwd='/', env=self._environment(), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        output, error = bytearray(), bytearray()
+        deadline = time.monotonic() + self.timeout
+        try:
+            with selectors.DefaultSelector() as selector:
+                for stream in (process.stdout, process.stderr):
+                    os.set_blocking(stream.fileno(), False)
+                    selector.register(stream, selectors.EVENT_READ)
+                while selector.get_map():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise GitFailure('Git command timed out')
+                    for key, _ in selector.select(min(left, .1)):
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        target = output if key.fileobj is process.stdout else error
+                        if len(target) + len(chunk) > self.output_limit:
+                            raise GitFailure('Git output limit exceeded')
+                        target.extend(chunk)
+                try:
+                    process.wait(timeout=max(.001, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired as exc:
+                    raise GitFailure('Git command timed out') from exc
+            if process.returncode:
+                raise GitFailure('Git command failed', bytes(error))
+            return bytes(output)
+        finally:
+            # Descendants may still hold pipes after the direct child exits.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            process.stdout.close()
+            process.stderr.close()
+
+    def _validate_metadata(self):
+        try:
+            with directory_at(self.git_dir):
+                pass
+            # Ref/object routing through symlinks or hardlinks is unsupported.
+            def fail_scan(error):
+                raise error
+            for parent, directories, files in os.walk(self.git_dir, followlinks=False, onerror=fail_scan):
+                for name in directories + files:
+                    item = Path(parent) / name
+                    info = item.lstat()
+                    if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                        raise GitFailure('Unsupported metadata entry')
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+                        raise GitFailure('Linked metadata file')
+                    if stat.S_ISREG(info.st_mode) and self.git_dir / 'refs' in item.parents:
+                        # Git symbolic refs are ordinary files, independent of
+                        # filesystem symlinks. Reject routing, even if dangling.
+                        fd = os.open(item, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        try:
+                            opened = os.fstat(fd)
+                            if (opened.st_dev, opened.st_ino, opened.st_mode) != (info.st_dev, info.st_ino, info.st_mode):
+                                raise GitFailure('Changed metadata ref')
+                            if os.read(fd, 4) == b'ref:':
+                                raise GitFailure('Symbolic refs are unsupported native metadata')
+                        finally:
+                            os.close(fd)
+            for relative in ('commondir', 'gitdir', 'objects/info/alternates', 'objects/info/http-alternates', 'shallow'):
+                if (self.git_dir / relative).exists():
+                    raise GitFailure('Redirected or unsupported repository metadata')
+            for name in ('config', 'HEAD'):
+                if not (self.git_dir / name).is_file():
+                    raise GitFailure('Incomplete native repository')
+            if (self.git_dir / 'config').stat().st_size > 65536:
+                raise GitFailure('Oversized repository configuration')
+            config = self._raw(('config', '--file', str(self.git_dir / 'config'), '--no-includes', '--null', '--list'), framed=False)
+            values = {}
+            for record in config.split(b'\0'):
+                if not record:
+                    continue
+                key, _, value = record.partition(b'\n')
+                key = key.decode('ascii', 'strict').lower()
+                if key not in _CONFIG_KEYS:
+                    raise GitFailure('Unsupported repository configuration')
+                values[key] = value
+            if values.get('core.bare') != b'true' or values.get('core.repositoryformatversion') != b'0':
+                raise GitFailure('Only native bare metadata format is supported; legacy checkout is not adopted')
+            for name in ('objects', 'refs'):
+                with directory_at(self.git_dir, os.fsencode(name)):
+                    pass
+        except (OSError, UnicodeError, InvalidPath) as error:
+            raise GitFailure('Missing or unsafe native metadata') from error
+
+    def initialize(self):
+        """Initialize owned external metadata only; never checkout or clone."""
+        try:
+            with directory_at(self.root):
+                pass
+            if self.git_dir == self.root or any(self.git_dir == self.root / p or self.root / p in self.git_dir.parents
+                                                for p in ('homeassistant', 'addon_configs')):
+                raise GitFailure('Metadata must be outside managed live roots')
+            if os.path.lexists(self.git_dir):
+                self._validate_metadata()
+                return
+            # Create only the explicitly supplied metadata ancestry, no links.
+            parts = self.git_dir.parts
+            with directory_at('/') as root_fd:
+                fd = os.dup(root_fd)
+                try:
+                    for part in parts[1:-1]:
+                        try:
+                            os.mkdir(part, mode=0o700, dir_fd=fd)
+                        except FileExistsError:
+                            pass
+                        child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        os.close(fd)
+                        fd = child
+                    os.mkdir(parts[-1], mode=0o700, dir_fd=fd)
+                finally:
+                    os.close(fd)
+            with tempfile.TemporaryDirectory(prefix='native-empty-template-', dir=str(self.git_dir.parent)) as template:
+                self._raw(('init', '--bare', '--template=' + template, str(self.git_dir)), framed=False)
+            self._validate_metadata()
+        except OSError as error:
+            raise GitFailure('Unsafe metadata location') from error
+
+    def _branch(self, branch):
+        if not isinstance(branch, str) or not branch or branch.startswith('-') or any(c in branch for c in '\0\r\n:'):
+            raise GitFailure('Valid branch name required')
+        self._raw(('check-ref-format', 'refs/heads/' + branch), framed=False)
+        return branch
+
+    def fetch_branch(self, remote_url, branch, transport='https'):
+        branch = self._branch(branch)
+        if not isinstance(remote_url, str) or not remote_url or remote_url.startswith('-') or any(c in remote_url for c in '\0\r\n'):
+            raise GitFailure('Explicit remote URL required')
+        if transport == 'local-test':
+            remote = Path(remote_url)
+            if not remote.is_absolute() or not remote.is_dir():
+                raise GitFailure('Absolute disposable local remote required')
+            protocol = 'file'
+        elif transport == 'https':
+            try:
+                parsed = urlsplit(remote_url)
+                hostname = parsed.hostname
+            except ValueError as error:
+                raise GitFailure('Malformed HTTPS remote') from error
+            if parsed.scheme != 'https' or not hostname or parsed.username or parsed.password:
+                raise GitFailure('HTTPS remote without embedded credentials required')
+            protocol = 'https'
+        else:
+            raise GitFailure('Unsupported transport; production SSH auth adapter is pending')
+        self._validate_metadata()
+        self._raw(('-c', 'protocol.' + protocol + '.allow=always', 'fetch', '--no-tags',
+                   '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
+                   '--', remote_url, 'refs/heads/' + branch + ':refs/remotes/origin/' + branch))
+        return self.remote_commit(branch)
+
+    def remote_commit(self, branch):
+        branch = self._branch(branch)
+        self._validate_metadata()
+        result = self._raw(('rev-parse', '--verify', 'refs/remotes/origin/' + branch + '^{commit}')).strip()
+        if not re.fullmatch(b'[0-9a-f]{40}', result):
+            raise GitFailure('Expected a full commit object ID')
+        return result.decode('ascii')

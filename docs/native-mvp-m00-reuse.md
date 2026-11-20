@@ -1,24 +1,23 @@
 # Native Git MVP: M00 reuse review
 
-Reviewed on November 20, 2026. Status: development decisions below confirmed;
-the reuse table and M00 gate are still awaiting user review.
+Reviewed on November 20, 2026. Status: the user approved the M00 reuse table
+and subsequently authorized implementation. Task 6 remains in progress.
 
 ## Scope and evidence
 
 This is the architecture reuse gate in task 6 of `Backlog.md`. It inventories
-the required behavior before implementation. It does not approve product code,
-execute M01/M02 command design, or authorize publication or live writes.
-The user approved this research scope separately from approving its decisions.
+the required behavior before implementation. The user approved its decisions
+and authorized work after the research review. This does not authorize
+publication or live writes. The current dormant foundation is recorded below.
 
 ## Confirmed development decisions
 
 The user agreed to the following behavior during the November 20 discussion
 and explicitly requested that it be recorded in the development plan. These
 decisions are reflected directly in `Backlog.md` and its scheduled slices,
-the requirements below, and the revised M00 recommendations. They do not approve the
-entire reuse table, close M00, or authorize M01/product implementation.
-Rows affected by these amendments have been aligned with them; their remaining
-reuse/new-work recommendations still await the user's review.
+the requirements below, and the revised M00 recommendations. The subsequent
+explicit M00 approval closed the reuse gate and authorized implementation.
+Rows affected by these amendments remain the implementation decision record.
 
 - **One operation and one ordinary index.** Reuse main's existing durable
   command claim and operation lock. The submitting page immediately disables
@@ -397,7 +396,7 @@ and locked Vaadin/Lit stack. No new dependency is proposed or installed.
 
 | Candidate and inspected version | Evidence, fit, and maintenance | Incremental cost and decision |
 | --- | --- | --- |
-| Git CLI; target version not yet measured | The [Git manual](https://git-scm.com/docs/git), [index loading](https://git-scm.com/docs/git-read-tree), [status](https://git-scm.com/docs/git-status), [diff](https://git-scm.com/docs/git-diff), [ignore rules](https://git-scm.com/docs/gitignore), [restore](https://git-scm.com/docs/git-restore), and [publication](https://git-scm.com/docs/git-push) provide the required native operations. Git is already in the App. | Select native commands. Keep application code to command framing and HA boundaries. Confirm the actual Linux version and applicable fixes before implementing the runner; host version alone is insufficient. |
+| Git CLI; target version not yet measured | The [Git manual](https://git-scm.com/docs/git), [index loading](https://git-scm.com/docs/git-read-tree), [status](https://git-scm.com/docs/git-status), [diff](https://git-scm.com/docs/git-diff), [ignore rules](https://git-scm.com/docs/gitignore), [restore](https://git-scm.com/docs/git-restore), and [publication](https://git-scm.com/docs/git-push) provide the required native operations. Git is already in the App. | Select native commands. Keep application code to command framing and HA boundaries. The dormant runner is qualified only with disposable host fixtures. Confirm the actual Linux version and applicable fixes before production activation; host version alone is insufficient. |
 | GitPython 3.2.1 candidate | [Tutorial](https://gitpython.readthedocs.io/en/stable/tutorial.html) and [installation requirements](https://gitpython.readthedocs.io/en/stable/intro.html) show an active wrapper that still uses Git and adds GitDB. Some cached documentation identifies 3.1.62 instead. Official advisories for [unsafe pull refspecs](https://github.com/gitpython-developers/GitPython/security/advisories/GHSA-f9j4-qggq-h239) and [unguarded protocol/options](https://github.com/gitpython-developers/GitPython/security/advisories/GHSA-w8jc-g24h-crhw) identify fixes in 3.2.0. | Reject as redundant for explicit command sequences, rather than claiming the patched candidate is vulnerable or abandoned. Adds dependency and wrapper-version obligations without removing HA safety work. |
 | pygit2 1.20.1 | Its [installation documentation](https://www.pygit2.org/install.html) requires Python 3.11+ and libgit2; wheel availability depends on platform. | Reject for this MVP: another Git implementation boundary and native build/wheel qualification across the App's five architectures. No need to incur those costs while Git is already required. |
 | Dulwich 0.25.0 documentation | The [project](https://www.dulwich.io/) and [porcelain tutorial](https://dulwich.readthedocs.io/en/stable/tutorial/porcelain.html) provide an actively maintained independent Git implementation. | Reject as unnecessary replacement of installed Git. Its protocol/merge behavior would need separate qualification. Rejection is about fit and cost; no claim of unresolved material defects was established. |
@@ -486,6 +485,20 @@ The later seven existing-lock checks are recorded with their scope above.
 Future native Apply/recovery behavior, rendered UI flows and Linux fixture
 effects remain unverified. No browser sessions or servers were created.
 
-The research gate remains open until the user accepts the table. M01 and
-later slices have not started. Preserve this document as the decision record;
-add a row for a newly discovered conceptual mechanism before implementing it.
+The user accepted the reuse table and authorized work. The first implementation
+is a dormant M03-M07 foundation: external bare metadata with explicit worktree
+framing, init/fetch with no checkout, managed-path guards, and one-level directory
+metadata. Its only callers are disposable tests; production API/UI integration
+has not started. M05 production authentication and actual App Git qualification
+remain pending; SSH is explicitly unsupported by this foundation. HTTPS command
+framing exists but no network/auth acceptance test has run. Local-test transport
+is an explicit fixture mode. No slice or full task is closed by this paragraph.
+
+The compact [command/effect table](native-mvp-commands.md) records M01/M02 design
+and its future proof boundaries. It is not implementation of Save, Apply,
+publication, recovery, or Restore. The foundation uses Python 3.9-compatible
+stdlib glue, no dependencies or archived operation framework. Metadata safety
+inspection currently walks the owned repository metadata; large-repository cost
+and mutation-time race fencing require qualification before public integration.
+Preserve this document as the decision record; add a row for a newly discovered
+conceptual mechanism before implementing it.
