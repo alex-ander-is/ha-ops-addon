@@ -31,3 +31,15 @@ control-preparation commands above. Its partial M11 inventory is metadata-only
 live candidates, explicitly not Git-qualified; ignores, tracked deletions and
 ordinary-index preparation remain pending. Configuration reload after refresh,
 restart or update grants no operation approval.
+
+The dormant M17 metadata adapter invokes no Git command. `capture(binding,
+selected)` observes only exact selected regular files and their bounded managed
+parent closure through descriptor-relative no-follow traversal. Empty input
+returns without traversal; any missing, unsafe or refused path fails the whole
+capture. Numeric UID/GID and all four octal permission digits are represented
+in the minimal readable in-memory JSON manifest, with reversible POSIX path
+bytes and strict duplicate/closure validation. No format version, persistence,
+content reads, directory enumeration or ownership/permission writes are added.
+A new capture measures current attributes again. These observations confer
+neither Git eligibility nor future Apply, Restore or rollback approval; those
+write policies and current App Linux/mount qualification remain pending.

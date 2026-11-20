@@ -68,6 +68,28 @@ a delivery gate; the unchanged broader code retains its earlier 778-test suite
 evidence, without claiming a new full-suite run for this increment.
 No production caller, dependency, public UI, live change or publication was added.
 
+## Read-only metadata foundation
+
+M17 now has a dormant numeric metadata capture and minimal manifest adapter.
+It observes exactly the selected regular files plus their managed-directory
+parents: `homeassistant` and descendants, or `addon_configs/<actual directory>`
+and descendants. It excludes the binding root and `addon_configs` container;
+empty input is inert. Missing, refused, symlink and special paths fail the
+whole capture. No file contents or unrelated siblings are read or enumerated.
+
+Frozen records retain numeric UID/GID and all `0000`–`7777` permission bits.
+Readable deterministic JSON uses one `entries` array, exact fields, four-digit
+octal modes and reversible filesystem paths, including non-UTF-8 POSIX bytes.
+Strict parsing rejects duplicate fields/paths and inconsistent parent closure.
+There is no format version or evolution mechanism in this increment.
+
+Each capture observes current attributes again; a manifest is a bounded
+observation, not durable freshness or Git eligibility. No public caller,
+persistence, index preparation or permission write is implemented. Apply's
+approved-delta/preserve-current policy, historical Restore metadata and rollback
+remain separate future write policies. Portable host tests do not qualify
+current App Linux ownership, mounts or its Dockerfile runtime.
+
 ## Next increment
 
 Qualify native Git ignore sources and ordinary-index preparation for the full
