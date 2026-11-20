@@ -25,8 +25,13 @@ reuse/new-work recommendations still await the user's review.
   conflicting controls; other tabs/windows receive the shared operation state.
   The server rejects a conflicting direct HTTP/WebSocket command even before
   another page has refreshed. Do not add application-managed isolated indexes,
-  auxiliary worktrees, or a parallel-operation framework to solve multiple tabs. This lock governs
-  HA Ops commands, not independent writes by Core or other services.
+  auxiliary worktrees, or a parallel-operation framework to solve multiple tabs.
+  This lock governs HA Ops commands, not independent writes by Core or services.
+- **No replay of earlier effects.** An earlier operation is a command accepted
+  before a disconnect, App restart, or version update. Reconnect may replay its
+  recorded result and restore diagnostic UI state, but must not dispatch its
+  mutation again. In particular, an uncertain push is inspected rather than
+  automatically repeated; an interrupted Apply retains explicit recovery.
 - **Approved patch, with file checkboxes.** Selecting a file approves its
   reviewed Git patch, not replacement of all its current bytes. Keep whole-file
   checkbox selection and raw Git diffs; do not add hunk/line-selection controls.
@@ -37,6 +42,14 @@ reuse/new-work recommendations still await the user's review.
   not changed; show a fresh diff instead of inventing a matching algorithm.
   A changed source revision, scope, or approved patch still requires new review;
   path, metadata, authorization, and HA safety checks remain applicable.
+- **Native intraline highlighting.** Show changed fragments within changed
+  lines, not just whole added/deleted lines. Use Git's `--word-diff=porcelain`
+  and qualify `--word-diff-regex` (including `.` for character-level comparison)
+  for the desired granularity. Reuse main's existing diff display and styles;
+  replace its custom `changedRanges` calculation with Git-provided fragments.
+  This is textual highlighting, not semantic YAML/JSON analysis. Keep the
+  ordinary approved patch as the Apply input; word-diff output is presentation
+  of the same compared content, not an executable patch or extra authorization.
 - **Postconditions and user choice.** Verify that the approved change took
   effect, the unselected remainder was preserved, operation staging was settled,
   and HA validation succeeded. An unexpected result shows the actual diff and
@@ -79,6 +92,13 @@ reuse/new-work recommendations still await the user's review.
   can conflict and is not an established deterministic rollback sequence.
   A local recovery commit/ref is the agreed candidate; exact commands remain
   a qualification task, not an already implemented or verified facility.
+- **Bounded legacy cleanup.** Remove only verified HA Ops-owned auxiliary
+  worktrees, scratch local refs and abandoned temporary files from the retired
+  workflow. Require ownership/identity evidence rather than a matching prefix.
+  Preserve live files, user branches/refs, the configured remote, deploy keys,
+  private browser authorization and unresolved recovery snapshots. Inspect
+  uncertain publication before clearing abandoned staging. Cleanup is not
+  permission to repeat, roll back or discard an unresolved operation.
 
 The relevant native facilities are documented in [git apply](https://git-scm.com/docs/git-apply),
 [git stash](https://git-scm.com/docs/git-stash),
@@ -88,9 +108,30 @@ The relevant native facilities are documented in [git apply](https://git-scm.com
 | Scheduled slices | Required change to the development contract and future proof |
 | --- | --- |
 | M02, M15, M23, M25 | Prove applying the reviewed patch with compatible edits in the same file and changes in unselected files; prove refusal without live writes when the patch cannot apply. No blanket whole-file freshness refusal or merge-versus-replace choice for this Apply. |
+| M13-M16, M33 | Obtain intraline fragments from Git and adapt the existing renderer. Verify several edits on one line, punctuation/numeric changes, whitespace and Unicode, correct escaping and unchanged Apply input. No custom intraline diff algorithm; rendered verification is required. |
 | M17, M24, M26 | Qualify Git recovery/stash primitives before custom work; prove current bytes, additions/deletions, UID/GID/full mode and required parents restore together, and index-only cleanup changes no live attributes. |
 | M22, M27, M28 | Reuse HA checks/services/recovery; prove postconditions and explicit Leave as Is / Roll Back, including failed validation, interrupted writes, retained recovery refs, and restart without replay. |
 | M21, M32, M33 | Reuse the existing lock across tabs and direct HTTP/WebSocket calls; preserve uncertainty before cleanup; prove selected intention clears while unrelated differences survive. Rendered UI proof remains required when controls change. |
+| M21, M28, M31 | Prove reconnect/restart replays results only; owned legacy cleanup preserves user state, authorization and unresolved recovery refs and does not erase uncertain-push evidence. |
+
+### New integration code versus existing mechanisms
+
+New code is expected at the application boundaries below. This is not approval
+to replace existing Git algorithms or reuse components with new frameworks.
+
+| New integration work | Existing foundation |
+| --- | --- |
+| Safe first initialization and live repository binding | Native Git init/fetch and focused archived repository framing |
+| Preview, confirmation, Save/Apply and postcondition orchestration | Native Git commands plus main's API, operation lock and HA safeguards |
+| Git history and selected restore API/UI wiring | Git log/show/object readers, existing diff view and the shared guarded Apply |
+| Ownership-limited retired-workflow cleanup | Git resource/ref commands and archived ownership checks |
+| Intraline presentation adapter | Git word diff and main's existing rendering/styles |
+
+Adapt existing folder selection, metadata/permissions, authentication, backup
+checks, service control and test fixtures. No need for a custom diff, merge,
+history or snapshot algorithm has been established. Qualify stash/Git snapshot
+primitives first; propose custom recovery work only for a demonstrated remaining
+gap. Most effort is integration and failure verification, not new algorithms.
 
 Existing-lock evidence gathered during this discussion: five focused backend
 tests passed in `test_client_contract.py` / `test_server.py`, covering concurrent
@@ -164,7 +205,7 @@ than import its framework. Neither means rewrite the mechanism from scratch.
 | R05 Managed roots, symlinks, special files, known secrets and private state | `A25:app/native_inventory.py:Policy.reason`, `A25:app/native_inventory.py:_directory_at`, `A25:app/native_inventory.py:path_bytes`; `B:app/manifest.py:validate_addon_live_path` | Archive no-follow traversal and byte-safe paths fit. Its migration exceptions and entire topology inventory are unnecessary for a directory listing. Resolve-only checks and a bare `--` separator are insufficient. | **Adapt focused policy/traversal.** Reuse known-secret/private-path exclusions; validate new/deleted paths and required parents again at effects. Separate directory metadata listing from selected content capture. Moderate extraction; no arbitrary mixed-content secret scanner. |
 | R06 Expandable recursive folder checkboxes and confirmed scope | `A0:ui/sections/folder-scope.js:HaOpsFolderScope`; `A25:ui/ha-ops.js:HaOpsFolderScope`; `A25:app/native_scope.py:NativeScope.folders`; Vaadin Details/Checkbox | Existing component already expands, checks descendants and shows partial selection. Obsolete Calculate/Compact/discovery controls and its policy-confirmation transaction do not fit. | **Adapt A0 component.** Keep Vaadin controls and existing byte-component identities. Add a local draft, initially empty confirmed selection and included/excluded review; persist only confirmation. A selected folder includes future new descendants. Use a read-only directory-metadata endpoint without content reads. Several narrow UI/state slices; no Grid dependency. |
 | R07 Reviewed ignore rules and index-only exclusions; current recapture on reinclusion | `A25:app/native_inventory.py:_literal`, `A25:app/native_inventory.py:render_ignore`, `A25:app/native_inventory.py:audit_index_output`; `A25:app/native_scope.py:rules_bytes`; Git ignore/rm-cached | Literal escaping and index validation fit. Archived ignore generation enumerates known files, missing future descendants; its whole-index policy rejects repository-only files that MVP must preserve. | **Adapt focused helpers.** Generate folder rules and reviewed tracked removals; inspect changed/staged paths without rejecting unrelated retained entries. Reinclude through fresh content/metadata capture and separately reviewed Save. Focused scope/index projection, never live deletion. |
-| R08 Selected tracked/untracked changes and raw read-only Preview | `A25:app/native_git.py:parse_status`, `A25:app/native_git.py:parse_index`, `A25:app/native_git.py:NativeGit.status`; counterexample `B:app/sync.py:build_save_preview`; Git status/diff/no-index | Parsers and framing fit. Archived status still returns all tracked changes; main preview exports copies and normalizes registry content. Neither is the new scoped Preview as-is. | **Adapt parsers; reuse Git facilities.** Scope raw results, keep NUL-safe identities, include new files without staging and suppress optional index writes. Narrow query/display integration; no custom diff engine, semantic grouping or materialized comparison tree. |
+| R08 Selected tracked/untracked changes and raw read-only Preview | `A25:app/native_git.py:parse_status`, `A25:app/native_git.py:parse_index`, `A25:app/native_git.py:NativeGit.status`; counterexample `B:app/sync.py:build_save_preview`; Git status/diff/no-index/word-diff | Parsers, command framing and main's existing renderer/styles fit. Archived status returns all tracked changes; main preview exports copies and normalizes registries. Its custom intraline range calculation should be replaced by Git's fragments. | **Adapt parsers/display; reuse Git facilities.** Scope results, keep NUL-safe identities, include new files without staging and suppress optional index writes. Show Git-provided intraline highlights; keep the ordinary patch for Apply. No custom diff engine, semantic grouping or materialized comparison tree. |
 | R09 File-checkbox review, patch applicability and local UI choices | `B:app/web.py:preview_identity_for_state`, `B:app/web.py:preview_batch_updates`; `B:ui/ha-ops.js:HaOpsPreview`; `A25:app/native_preview.py:NativePreview._apply_fence` | Main atomic complete-batch claims, local drafts, raw display and shared badges fit. Service-branch/normalized fingerprints, blanket whole-file freshness refusal and guided conflict choices do not. | **Adapt.** Bind revision, confirmed scope and approved raw patch. Source/scope/patch or lifecycle changes require fresh review; independent live edits may remain when Git can apply the patch. Preserve expansion and visibly disabled controls. No hunk-selection UI. |
 | R10 Save reviewed files using one ordinary index, preserving unrelated remote paths | `B:app/git_ops.py:stage_paths`, `B:app/git_ops.py:commit_if_needed`; `A25:app/native_save.py:NativeSave.build`; `A25:app/native_metadata.py:validate`; native index/tree/commit facilities | Small wrappers and staged-result equality techniques fit. Main service-branch/export Save and archived isolated-index candidate framework contradict the MVP. | **Borrow pattern.** Use native staging/commit/merge facilities plus a small reviewed-scope/result check. Remote-ahead behavior, parent and conflicts require M02 proof. Moderate orchestration; do not import either Save engine or invent a merge engine. |
 | R11 Expected-value, fast-forward publication and uncertain-outcome reconciliation | `B:app/app_context.py:AppContext.inspect_interrupted_save`; `A25:app/native_publication.py:GitCLITransport.push`, `A25:app/native_publication.py:NativePublication.diagnose`; Git remote inspection/push | Existing diagnostics/no-retry patterns fit. Archive force-with-lease alone does not prove no history replacement; main retry/reset behavior assumes old branches. | **Adapt diagnostics; borrow pattern.** Record route/ref/expected OID/commit before publication, reconcile uncertainty read-only before clearing abandoned staging, and never retry on reconnect. Exact publication invariant requires M02; do not copy a push method as proof. |
@@ -234,6 +275,9 @@ library was installed or exhaustively certified for a runtime we will not use.
 - Preview must not stage, refresh the ordinary index as a side effect, publish,
   or change live files. Git documents `GIT_OPTIONAL_LOCKS=0`; untracked raw diffs
   can use Git's no-index comparison without intent-to-add staging.
+- Intraline highlights come from Git word diff. The ordinary approved patch
+  remains the Apply input; presentation must not silently hide changes or alter
+  the compared content. No new diff algorithm is justified for highlighting.
 - Loading a remote tree into the index is distinct from updating the worktree.
   Repository-only files must survive in the index and must not become apparent
   live deletions. Empty selection must stop before an unscoped command.
