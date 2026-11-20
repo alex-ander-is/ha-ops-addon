@@ -23,3 +23,11 @@ mutations use the existing durable command claim and operation lock.
 The foundation is unimported by production. Disposable host proofs do not
 qualify deployed Linux Git, SSH/HTTPS authentication, metadata writes, mounts,
 HA service transitions, browser flows, or any future operation in this table.
+
+The dormant selection adapter implements only M10 configuration confirmation:
+`/data/native/selection.json` uses version 1 `include`/`exclude` folder arrays;
+most-specific component ancestors win. Confirmation never runs the future Git
+control-preparation commands above. Its partial M11 inventory is metadata-only
+live candidates, explicitly not Git-qualified; ignores, tracked deletions and
+ordinary-index preparation remain pending. Configuration reload after refresh,
+restart or update grants no operation approval.

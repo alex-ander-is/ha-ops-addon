@@ -32,8 +32,45 @@ run one full suite per relevant snapshot, use report templates, and keep
 conceptual fixes shared across duplicate findings. Required independent checks
 remain in place.
 
+## Selection and live-candidate increment
+
+M10 now has a dormant folder-selection adapter: Git key
+`.ha-ops/selection.json`, confirmed working document `/data/native/selection.json`.
+Version 1 contains only `version`, `include` and `exclude`. Paths are canonical
+managed folders; the most specific ancestor rule wins, including reinclusion
+below an exclusion. Unknown fields/versions and unsafe paths are rejected.
+Absent folders remain configuration for future descendants.
+
+Constructors, drafts, loads and inventory do not persist anything. Explicit
+confirmation atomically writes only the data document, refuses corrupt or
+unsafe existing state, and never invokes Git. Fresh installs load empty;
+existing Git proposals require explicit review and confirmation. Refresh,
+restart and update reload configuration only, never operation approval. Public
+caller review freshness remains a future integration gate.
+
+M11 is **partial**: metadata-only live candidate enumeration returns exact
+safe regular-file paths in byte order, explicit refused/unavailable issues and
+an incomplete flag. Excluded subtrees are pruned unless a deeper inclusion
+needs traversal. Future descendants appear on the next enumeration. Results
+explicitly remain **not Git-qualified**: no ignore-policy evaluation, tracked
+missing paths, index preparation or approved Git path set is supplied.
+
+Implementation and initial focused checks took about seven minutes after
+dispatch; one review correction took about two additional minutes. Review found
+that CR/LF live filenames could escape the inventory refusal boundary, including
+unselected siblings. Four real-filesystem regressions now prove selected unsafe
+names produce explicit incomplete issues while unrelated names preserve a
+complete safe result. Final focused selection, native foundation and release
+readiness checks passed 143 tests in 2.29 seconds (50 new selection cases).
+The non-UTF-8 filename boundary uses injected name/stat metadata because this
+macOS filesystem refuses creating such names. Independent final review remains
+a delivery gate; the unchanged broader code retains its earlier 778-test suite
+evidence, without claiming a new full-suite run for this increment.
+No production caller, dependency, public UI, live change or publication was added.
+
 ## Next increment
 
-Continue the readable selection document and exact selected-path expansion
-before exposing the folder-selection UI. Do not mark pending runtime/auth,
-Save, Apply, recovery, Restore or public wiring complete.
+Qualify native Git ignore sources and ordinary-index preparation for the full
+M11 boundary before exposing selection as Git-approved scope. M08-M09 UI, M12
+exclusions, production runtime/auth, Save, Apply, recovery, Restore and public
+wiring remain pending.
