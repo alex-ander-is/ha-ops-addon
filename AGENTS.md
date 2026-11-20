@@ -90,3 +90,40 @@ backup-warning badges instead of styling each instance separately. Keep its
 appearance and accessibility consistent wherever it is used, including across
 light and shadow roots. Ask the user when a choice about component behavior or
 scope cannot be resolved from existing product requirements.
+
+## One-scenario process trial
+
+The user authorized a local process experiment after the first native MVP
+timebox. Apply this section to the next agreed end-to-end implementation
+scenario only, then evaluate it using `docs/native-mvp-progress.md`. It does
+not change global rules, authorize product scope, renew an elapsed time grant,
+or start implementation by itself. Do not extend the experiment automatically.
+
+- Define one observable user outcome and its acceptance-to-proof map. Treat
+  adjacent MXX labels as internal checklist items, not separate audit roots.
+  Preserve separate delivery boundaries for separately requested top-level tasks.
+- Use one audit run and one team for that scenario: architect, risk analyst,
+  developer and three independent testers. Keep roles separate and retain their
+  context across internal slices and corrections, within runtime limits. Do not
+  revive retired agents or reset clocks to preserve a team.
+- Maintain one short shared handoff: accepted outcome/non-goals, source and
+  snapshot, changed paths, applicable M00 reuse decisions, risks and executed
+  proof. Reopen research only for affected new concepts or stale evidence.
+  Do not transmit peer testers' unpublished findings before their own reports.
+- Use existing audit `report-template` and `validate-report` commands. Populate
+  paths and check outcomes from actual tool results; avoid hand-copying cumulative
+  paths into correction reports. Do not change the report schema or build a new
+  reporting framework for this experiment.
+- Run focused affected checks during iteration. Assign one owner to the final
+  complete required matrix; repeat when changes or failures invalidate evidence.
+  Keep all required browser, platform, restart and recovery checks for the scope.
+  Reuse existing portable fixtures instead of adding a parallel test framework.
+- Preserve small logical commits, but respect the audit commit gate: review the
+  sealed result first and use the supported reviewed commit-series path when
+  appropriate. Do not manufacture findings or bypass gates to advance slices.
+- Record root wall time by phase, handoff/registration count, report retries,
+  repeated checks and their reasons, correction rounds, and completed user
+  acceptance. End idle bootstrap turns instead of polling before assignment.
+- After this one scenario, report the quality gates and overhead comparison.
+  Faster partial work is not a completed scenario. Record retain/adjust/reject
+  as a recommendation and wait for the user before making this a default.

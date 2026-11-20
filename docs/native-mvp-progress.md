@@ -188,3 +188,50 @@ Qualify native Git ignore sources and ordinary-index preparation for the full
 M11 boundary before exposing selection as Git-approved scope. M08-M09 UI, M12
 exclusions, production runtime/auth, Save, Apply, recovery, Restore and public
 wiring remain pending.
+
+## One-scenario process trial
+
+Status: armed for the next agreed implementation scenario; not yet executed.
+The user authorized trying the proposed process changes and evaluating their
+effect. This is local to this repository and expires after one scenario; it
+does not start a new product run or extend the preceding time grant.
+
+Use one accepted end-to-end user outcome, one audit run and one team across
+its internal MXX slices. Preserve separate architecture, risk, implementation
+and three independent verification roles, all required checks and commit gates.
+Use existing report templates, a shared concise handoff and portable fixtures;
+do not add automation infrastructure merely to run the experiment.
+Automatic collection of every report field is not implemented by this edit.
+Existing templates/validation and tool-derived facts are the initial mechanism;
+measure remaining manual report work before changing central audit tooling.
+
+| Measurement | Previous timebox baseline | Pilot result |
+| --- | --- | --- |
+| Root elapsed time | About 63 min | Pending |
+| Context, architecture, risks and handoffs | About 15 min | Pending |
+| Implementation and focused checks | About 22 min | Pending |
+| Independent review, correction and retest | About 18 min | Pending |
+| Cleanup, commits and documentation | About 8 min | Pending |
+| Preparation plus delivery share | About 37% (23/63) | Pending; target at most 25% |
+| Audit roots / role starts | 4 / 24 | Target 1 / 6 for one scenario, subject to runtime rules |
+| Completed user scenario | Four dormant backend increments; public workflow pending | Name the outcome and prove actual completion |
+| Quality evidence | 983 tests passed, no skips; three clean final testers per increment | Acceptance map, required checks, skips, open/escaped defects |
+
+Also record report-shape retries, duplicate checks and their justifications,
+correction rounds, environment/fixture fixes and external waits. Count all
+wall time once; parallel role effort and billed cost are separate quantities.
+The historical phase values are rounded estimates, so report the new raw
+timestamps rather than implying precise baseline instrumentation.
+
+Success requires the full agreed scenario, no unresolved in-scope findings,
+and every applicable quality gate passed. Reduced preparation/delivery share
+is the efficiency target; test count or fewer reported defects alone cannot
+establish unchanged quality. A result missing public integration or required
+platform/browser evidence remains partial even if it is faster.
+
+Compare overhead share, repeated work and actual accepted outcome, not just
+total minutes: the next scenario has different complexity. One run provides
+directional evidence, not a controlled A/B or proof of long-term defect rates.
+Finish with a retain/adjust/reject recommendation; adopting a permanent process
+requires the user's decision. The repository-local instruction section can be
+removed independently if the trial is rejected.
