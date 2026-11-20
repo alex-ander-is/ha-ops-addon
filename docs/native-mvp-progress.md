@@ -1,6 +1,66 @@
 # Native MVP implementation progress
 
-## Completed local increment
+## Timebox result
+
+Four independently reviewed local code increments were completed in about
+63 minutes, including final bookkeeping. No new task started after the
+60-minute boundary; the final task began before it and finished within the
+user-authorized 90-minute ceiling. Full task 6 is still in progress.
+
+| Local commit | Delivered backend contour | Remaining boundary |
+| --- | --- | --- |
+| `1a55af8` | M03-M07 native repository, scoped fetch and managed-path foundation; compact M01/M02 command record | Production authentication and current App runtime qualification |
+| `bde6243` | M10 readable confirmed selection and partial M11 live candidates | Git-ignore/index eligibility and public folder UI |
+| `9ddb4cd` | M17 numeric UID/GID/full-mode capture and deterministic manifest | Metadata write policies and Git publication |
+| `e0f7a02` | M13-M14 exact selected raw Git patches, including new files without staging | Index preparation, public Preview/approval and workflow integration |
+
+These modules are dormant: current public UI/API operations have not switched
+to the native workflow. No release/version/tag, publication or live HA change
+was performed. The preexisting unrelated Backlog history deletion was preserved.
+
+Final complete suite: **983 passed, zero skipped, 89.77 seconds, 10 workers**.
+This includes 279 new native tests and 704 existing cases. All four increments
+have three clean independent final tester passes; two needed one correction
+round. Four concrete defects were fixed: symbolic ref redirection, a private
+backup exclusion assuming a slug, malformed-name inventory refusal, and process
+cleanup masking its primary failure. Final release-readiness: 5 passed.
+Actual model/effort metadata was not exposed by the collaboration runtime;
+requested settings were recorded without claiming runtime verification.
+
+| Phase across the whole timebox | Approximate wall time |
+| --- | ---: |
+| Required context, architecture, risks and handoffs | 15 min |
+| Implementation and focused development checks | 22 min |
+| Independent review, correction and retest | 18 min |
+| Cleanup, commits, progress and test documentation | 8 min |
+
+These are rounded root phase measurements, not summed agent effort or billing.
+The full-suite time is included in review, not added again. Fixed overhead is
+most visible in repeated role bootstrap, manual registration and report-shape
+retries. Three fixture issues required adaptation (exception
+identity, non-UTF-8 creation and Unix-socket path length); no broader framework
+was added. Reusing M00 evidence, idle agents ending bootstrap turns, deduplicated
+findings and one shared complete-suite owner reduced repeated work. The next
+session should group adjacent integration work into one coherent reviewed
+scenario rather than repeat a fresh intake for each small module.
+
+## Linux primitive evidence and limits
+
+The existing local Colima profile was already running. A cached Linux/arm64
+App 2.6.1 image contained Git 2.54.0 and Python 3.14.8. Disposable containers
+without networking or host mounts, with read-only root filesystems and a small
+tmpfs, passed indexed skip-worktree ignore fallback, nested negation,
+worktree-policy precedence and external control-blob staging without a live
+copy. A non-root fixture also verified the current read-only metadata adapter
+with UID/GID 12345:23456, mode 6750, parent mode 1750 and fresh recapture at 0640.
+Owned containers exited with automatic removal; the metadata container's
+absence was verified. No VM was started and no package/image was installed.
+
+This is exact cached-runtime evidence, not current App qualification: the
+current Dockerfile differs from the cached 2.6.1 build. Git normalization and
+pre/post replacement observation also do not constitute an atomic live snapshot.
+
+## First local increment detail
 
 M00 was explicitly approved. The first reviewed increment is committed as
 `1a55af8`: dormant native repository and managed-path foundation (M03-M07),
@@ -63,9 +123,8 @@ names produce explicit incomplete issues while unrelated names preserve a
 complete safe result. Final focused selection, native foundation and release
 readiness checks passed 143 tests in 2.29 seconds (50 new selection cases).
 The non-UTF-8 filename boundary uses injected name/stat metadata because this
-macOS filesystem refuses creating such names. Independent final review remains
-a delivery gate; the unchanged broader code retains its earlier 778-test suite
-evidence, without claiming a new full-suite run for this increment.
+macOS filesystem refuses creating such names. The independent final review passed; the final series suite above covers
+the completed source. Its earlier focused evidence was reused during iteration.
 No production caller, dependency, public UI, live change or publication was added.
 
 ## Read-only metadata foundation
