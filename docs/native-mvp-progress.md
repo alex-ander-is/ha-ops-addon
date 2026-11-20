@@ -235,3 +235,89 @@ directional evidence, not a controlled A/B or proof of long-term defect rates.
 Finish with a retain/adjust/reject recommendation; adopting a permanent process
 requires the user's decision. The repository-local instruction section can be
 removed independently if the trial is rejected.
+
+## One-scenario local integration pilot — implementation checkpoint
+
+Accepted outcome: in the actual local App, choose recursive actual folders,
+confirm their configuration, then display a real native Git preview and numeric
+metadata against a pinned Git source. Refresh Git Source is an explicit separate
+preparation action. The native card has no Save/Apply or file approvals. This is
+an intermediate local integration; the complete native MVP is not claimed.
+
+The implementation reuses the approved M00 Git/path/scope/metadata/preview
+adapters, existing durable command claims/run lock, Lit/Vaadin and existing
+harness. No dependency, release/version/tag, live HA or production network
+change was introduced. Backlog's preexisting historical deletion is preserved.
+
+Acceptance proof at the implementation checkpoint:
+
+| Criterion | Executed proof |
+| --- | --- |
+| Real public App flow | Shared Playwright MCP: Refresh, lazy folder expansion, recursive Include, exact Confirm dialog, real raw Git result and numeric metadata |
+| Exact selected union and policy | Disposable real Git tests: edits, additions, tracked deletions/missing folder, nested indexed-only negation, normal tracked files, metadata info/exclude, ambient global excludes suppressed, and discrepant-policy blocked additions |
+| Read-only Preview / limited Confirm | Live and metadata/index/ref/selection byte+mode/UID/GID fingerprints; Confirm changes only selection.json; observed live/policy change withholds the result |
+| Metadata honesty | Same-commit permissions history, numeric current values, parent closure, metadata-only change and absent historical values |
+| Concurrency and replay | Real App API runner: held real native command rejects HTTP and WebSocket peers; duplicate ID is diagnostic, stale generation refuses; failures release run lock |
+| Display lifetime | Shared MCP reload/new tab blank result with confirmed configuration retained; component test also rejects a late response across reconnect |
+| Rendered appearance | Desktop/mobile screenshots inspected; mobile viewport/scroll width 390/390; held controls have RGB 233/236/239 fill and muted text |
+| Unsafe/corrupt/unknown input | Symlink/private paths withheld, invalid manifest and interrupted preparation not ready, staged/conflicted/unknown flag index refused without replacement, source/configuration changes refused |
+
+The developer's initial rendered smoke ran before sealing/reviewer dispatch.
+An initial legacy harness hold was allowed to time out and created its expected
+recovery fence; that temporary fixture was discarded. The successful two-tab
+native concurrency proof uses a scheduling gate around the real native adapter,
+not synthetic patch data. Initial check-ignore probes exposed Git's required
+stdin NUL framing and incompatibility with global literal pathspec mode; the
+qualified native invocation and regression fixtures cover both.
+
+The host's advertised Shared Playwright JavaScript runtime actually imports
+direct Playwright. Rendered work therefore used the actual Shared MCP tools,
+with owned sessions/tabs and temporary local harnesses. The repeatable Node
+preflight is honestly API/real-Git coverage and never opens a browser/profile.
+Local loopback binding required the supported elevated sandbox path.
+
+Timing checkpoint: shared grant began 21:53:58Z; registered development began
+about 22:00Z; first rendered real-Git flow passed at 22:07Z. Focused checks and
+failure/policy/lifecycle coverage followed within the same team/run. One root
+owner still owns the final complete matrix, and all three independent testers
+must pass the sealed snapshot before any commit. Final review/correction,
+cleanup/delivery timings, report retries and the retain/adjust/reject decision
+remain to be recorded by the foreman after those gates. The pilot's permanent
+adoption still requires the user's decision.
+
+Before seal, the foreman identified one scope-isolation failure class: policy
+reads and name/count validation could include unrelated repository-only paths.
+Preparation now observes only safe managed/root policy presence, Preview reads
+only safe selected ancestor policies, and unrelated Git identities remain opaque
+NUL-framed index entries. Regressions cover private/unselected policies without
+live content reads, newline/non-UTF8 repository-only names through native Git
+index framing, legacy entries and a bounded 2,100-entry unrelated tree. This was
+corrected before independent review, within the same implementation package.
+The final focused native matrix passed 300 tests in 12.73 seconds; the real
+App HTTP/WebSocket fixture preflight also passed after that scope correction.
+A rendered HTML-looking raw patch remained literal text with zero script nodes
+and no execution. Full repository verification remains the root owner's gate.
+
+
+The first independent review returned two duplicate parent-metadata findings
+and one mobile provenance overflow. The foreman's final contract check also
+required effective inherited/mixed folder selection and inherited dark theme.
+One correction package observes deletion-only parent directories separately
+without weakening the metadata Manifest closure, replaces the two rule boxes
+with one effective Vaadin checkbox per folder, clears descendant overrides on
+branch toggles, wraps full provenance hashes, and maps native Vaadin controls
+and content to existing HA theme tokens. Missing parent directories remain
+unavailable; directory identity/UID/GID/mode is rechecked after Preview.
+
+Correction proof: 157 affected native/UI/metadata/previous-preview tests passed
+in 22.95 seconds, and the independently supplied deletion regression now passes.
+The real App API/WebSocket preflight passed again. Shared MCP verified inherited
+child selection, parent mixed state, re-inclusion below an excluded parent,
+and selecting a mixed parent clearing descendant overrides. A real deletion
+branch showed current parent UID501/GID20/mode0750 with its file still deleted.
+At mobile width390, full indexed-fallback policy provenance wrapped with body
+scrollWidth390 in both light and HA dark themes. Dark native host/code surfaces
+computed to RGB32/33/36 and48/49/52, content and Vaadin control text to241/241/241,
+and muted text to181/185/192. Screenshots were inspected outside release inputs.
+The original full matrix was 1,004 passed with zero skips; the designated
+integration owner determines the final required retest after this correction.

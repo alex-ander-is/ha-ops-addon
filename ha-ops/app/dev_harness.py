@@ -10,6 +10,7 @@ import app_context
 import jobs as job_logic
 import state as state_store
 import web
+from native_workflow import NativeWorkflow
 
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -224,6 +225,18 @@ class HarnessScenarioController:
         with self._lock:
             self.counters["ws_replays_seen"] += 1
             self.events.append({"phase": "ws-replay"})
+
+    def wait_native(self, action):
+        """Pause a real native adapter call using the existing fixture gate."""
+        with self._lock:
+            item = self._gates.get((action, "running"))
+            self.counters["started_jobs"][action] = self.counters["started_jobs"].get(action, 0) + 1
+            if item is not None:
+                item["phase"] = "running-held"
+                item["held"].set()
+                self.counters["held_jobs"][action] = self.counters["held_jobs"].get(action, 0) + 1
+        if item is not None and not item["release"].wait(timeout=30):
+            raise RuntimeError("Native fixture gate timed out")
 
     def run_job(self, ctx, action, lock_acquired=False, commit_subject=None, backup_mode="normal", preview_backup_mode="normal"):
         action = self._normalize_action(action)
@@ -753,6 +766,7 @@ class HarnessScenarioController:
     def _normalize_action(self, action):
         action = str(action or "").replace("-", "_")
         if action not in {
+            "native_prepare", "native_confirm_selection", "native_preview",
             "preview",
             "save_preview",
             "apply",
@@ -976,6 +990,26 @@ def _first(body, name):
     return value[0] if isinstance(value, list) else value
 
 
+class NativeHarnessWorkflow(NativeWorkflow):
+    """Real Git and filesystem adapter, with only a test scheduling gate."""
+    def __init__(self, ctx):
+        super().__init__(ctx.data_dir / "native", ctx.dev_harness_root,
+                         ctx.dev_harness_root / "remote.git")
+        self.controller = ctx.harness_controller
+
+    def prepare(self, options):
+        self.controller.wait_native("native_prepare")
+        return super().prepare(options)
+
+    def confirm(self, payload):
+        self.controller.wait_native("native_confirm_selection")
+        return super().confirm(payload)
+
+    def preview(self, options=None):
+        self.controller.wait_native("native_preview")
+        return super().preview(options)
+
+
 def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
     if root is None:
         root = tempfile.mkdtemp(prefix="ha-ops-dev-harness-")
@@ -985,6 +1019,7 @@ def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
         explicit = True
         Path(root).mkdir(parents=True, exist_ok=True)
     ctx = DevHarnessContext(root, host=host, port=port)
+    ctx.native_workflow = NativeHarnessWorkflow(ctx)
     ctx.dev_harness_keep_root = bool(keep_root or explicit)
     return ctx
 

@@ -404,6 +404,7 @@ def job_action(target):
 
 PREVIEW_CONSUMING_ACTIONS = {"save", "apply"}
 WS_MUTATING_COMMANDS = {
+    "native_prepare", "native_confirm_selection", "native_preview",
     "preview",
     "save_preview",
     "apply",
@@ -881,6 +882,7 @@ def _snapshot_payload(ctx):
         "backend_version": ctx.addon_version(),
         "text": {key: i18n.t(key) for key in i18n.EN_TEXT},
         "view": {
+            "native": ctx.native_workflow.snapshot(options) if hasattr(ctx, "native_workflow") else None,
             "branch": str(options.get("repo_branch") or "main"),
             "manifest": str(options.get("manifest_path") or "ha-ops.json"),
             "auth_mode": auth_mode,
@@ -913,6 +915,21 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 {"ok": False, "message": message or state_store.READINESS_BLOCKED_MESSAGE},
             )
 
+    if command == "native_folders":
+        try:
+            ctx.assert_repaired_for_current_preview_read("native folders")
+        except RuntimeError as error:
+            return command_result(False, str(error), status=409)
+        ok, _state, locked = reserve_action_slot(ctx, command)
+        if not ok or command_in_flight(ctx.read_state()):
+            release_action_slot(ctx, locked)
+            return command_result(False, "Another command is active or requires recovery", status=409)
+        try:
+            return command_result(True, folders=ctx.native_workflow.folders(body.get("path")))
+        except Exception as error:
+            return command_result(False, str(error), status=409)
+        finally:
+            release_action_slot(ctx, locked)
     if command == "state_get" or command == "replay":
         return command_result(True, "state snapshot", **_snapshot_payload(ctx))
     if command == "debug_snapshot":
@@ -1105,6 +1122,28 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 )
         else:
             return command_result(False, "command_id is required", status=400)
+    if command.startswith("native_"):
+        locked = False
+        try:
+            ok, _state, locked = reserve_action_slot(ctx, command)
+            if not ok:
+                raise RuntimeError("Another command is active or requires recovery")
+            ctx.update_command(command_id, "running")
+            workflow = ctx.native_workflow
+            if command == "native_confirm_selection":
+                result = workflow.confirm(envelope_payload)
+            else:
+                if envelope_payload:
+                    raise ValueError("This native command accepts no payload options")
+                result = workflow.prepare(ctx.load_options()) if command == "native_prepare" else workflow.preview(ctx.load_options())
+            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete"})
+            # Display payload belongs only to this response, never durable approval state.
+            return command_result(True, native_result=result, **_snapshot_payload(ctx))
+        except Exception as error:
+            ctx.update_command(command_id, "terminal", {"ok": False, "message": str(error)})
+            return command_result(False, str(error), status=409)
+        finally:
+            release_action_slot(ctx, locked)
     if command in {"select_internal_ids", "select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))
     if command == "preview":
@@ -1194,9 +1233,10 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/health", "/api/v1/state", "/debug-snapshot", "/diff-get", "/internal-ids-diff-get", "/conflict-diff-get", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/diff-get", "/internal-ids-diff-get", "/conflict-diff-get", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = (
+    "/native-prepare", "/native-confirm-selection", "/native-preview",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",
@@ -1393,6 +1433,11 @@ def create_handler(ctx):
                     return
             if route.startswith("/__dev_harness__/"):
                 self.send_json({"ok": False, "message": _("error.not_found")}, status=404)
+                return
+            if route == "/native-folders":
+                path = parse_qs(parsed.query).get("path", [None])[0]
+                result = dispatch_command(ctx, "native_folders", {"path": path})
+                self.send_json(result, status=int(result.pop("status", 200 if result.get("ok") else 409)))
                 return
             if route == "/health":
                 self.send_response(200)

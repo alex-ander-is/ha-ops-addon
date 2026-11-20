@@ -1020,9 +1020,10 @@ class OperationStore:
                 current.update(validated_updates)
             # Validation and consumption share the same durable claim/reservation.
             claimed_policy = (current.get("preview_backup_refusal") or {}).get("policy_identity") if command == "preview" else (current.get("apply_backup_refusal") or {}).get("policy_identity")
-            current["apply_backup_refusal"] = None
-            current["preview_backup_refusal"] = None
-            current["preview_backup_check"] = None
+            if command not in {"native_prepare", "native_confirm_selection", "native_preview"}:
+                current["apply_backup_refusal"] = None
+                current["preview_backup_refusal"] = None
+                current["preview_backup_check"] = None
             now = datetime.now(timezone.utc).isoformat()
             record = {
                 "command_id": canonical_id,

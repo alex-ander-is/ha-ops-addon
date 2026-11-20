@@ -1,0 +1,342 @@
+"""Bounded native Git orchestration for the local display-only pilot."""
+from dataclasses import asdict
+import json
+import os
+import re
+from pathlib import Path
+import stat
+
+from native_git import NativeGit, GitFailure
+from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
+from native_scope import NativeScope, Selection
+from native_preview import NativePreview, _observe, _records
+from native_metadata import Manifest, Record, capture, _parents
+
+MAX_PATHS = 2000
+MAX_RESULT = 4 * 1024 * 1024
+
+
+class NativeWorkflow:
+    def __init__(self, data_root='/data/native', worktree_root='/', local_remote=None):
+        self.data = Path(data_root)
+        self.git = NativeGit(worktree_root, self.data / 'repository.git')
+        self.paths = NativePaths(worktree_root)
+        self.scope = NativeScope(data_root, worktree_root)
+        self.local_remote = str(local_remote) if local_remote is not None else None
+        self.prepared_path = self.data / 'prepared.json'
+
+    def _read_file(self, root, path, missing=False):
+        parent, _, name = path_bytes(path).rpartition(b'/')
+        try:
+            with directory_at(root, parent) as fd:
+                leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                try:
+                    info = os.fstat(leaf)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+                        raise GitFailure('Bounded regular file required')
+                    raw = os.read(leaf, 1024 * 1024 + 1)
+                    if len(raw) > 1024 * 1024:
+                        raise GitFailure('File limit exceeded')
+                    return raw
+                finally:
+                    os.close(leaf)
+        except FileNotFoundError:
+            if missing:
+                return None
+            raise
+
+    def _prepared(self):
+        raw = self._read_file(self.data, b'prepared.json', missing=True)
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+            if (not isinstance(value, dict) or set(value) != {'source', 'branch', 'remote', 'skip'}
+                    or not isinstance(value['source'], str) or not re.fullmatch('[0-9a-f]{40}', value['source'])
+                    or not isinstance(value['branch'], str) or not isinstance(value['remote'], str)
+                    or not isinstance(value['skip'], list) or any(not isinstance(p, str) for p in value['skip'])):
+                raise ValueError()
+            return value
+        except (ValueError, TypeError):
+            raise GitFailure('Invalid native preparation state; inspect it before retrying')
+
+    def snapshot(self, options=None):
+        try:
+            selection = self.scope.load()
+        except Exception as error:
+            return dict(confirmed=False, prepared=False, source=None, selection=None, error=str(error))
+        result = dict(confirmed=(self.data / 'selection.json').is_file(),
+                      selection=json.loads(selection.encode()), source=None, prepared=False, error='')
+        try:
+            prepared = self._prepared()
+            if prepared:
+                result['source'] = prepared['source']
+                self._verify_index(prepared)
+                self._check_configuration(prepared, options)
+            if options is not None and not self.local_remote and not str(options.get('repo_url', '')).startswith('https://'):
+                raise GitFailure('Native source requires public HTTPS; configured SSH auth is unsupported in this local pilot')
+            result['prepared'] = bool(prepared)
+        except Exception as error:
+            result['error'] = str(error)
+        return result
+
+    def folders(self, path=None):
+        entries = self.paths.list_directories(path)
+        if len(entries) > MAX_PATHS:
+            raise GitFailure('Folder listing limit exceeded')
+        result = []
+        for entry in entries:
+            row = asdict(entry)
+            try:
+                entry.path.encode('utf-8', 'strict')
+            except UnicodeError:
+                row.update(selectable=False, reason='Unsupported filename encoding')
+            result.append(row)
+        return result
+
+    def confirm(self, payload):
+        if set(payload) != {'include', 'exclude'}:
+            raise ValueError('Only include and exclude folder lists are accepted')
+        selection = Selection(payload['include'], payload['exclude'])
+        for path in selection.include + selection.exclude:
+            if self.paths.validate_live_path(path).kind != 'directory':
+                raise InvalidPath('Select actual directories')
+        self.scope.confirm(selection)
+        return self.snapshot()
+
+    def _tree(self, source):
+        rows = _records(self.git._raw(('ls-tree', '-r', '-z', '--full-tree', source)))
+        result = {}
+        for row in rows:
+            header, sep, path = row.partition(b'\t')
+            fields = header.split(b' ')
+            if (not sep or len(fields) != 3 or fields[0] not in (b'100644', b'100755', b'120000', b'160000')
+                    or not re.fullmatch(b'[0-9a-f]{40}', fields[2])):
+                raise GitFailure('Malformed source tree')
+            result[path] = (fields[0], fields[2])
+        return result
+
+    def _index(self):
+        return self.git._raw(('ls-files', '-v', '--stage', '-z'))
+
+    def _verify_index(self, prepared):
+        expected = self._tree(prepared['source'])
+        skip = {os.fsencode(p) for p in prepared['skip']}
+        seen = {}
+        for row in _records(self._index()):
+            header, sep, path = row.partition(b'\t')
+            fields = header.split(b' ')
+            if not sep or len(fields) != 4 or fields[0] != (b'S' if path in skip else b'H') or fields[3] != b'0':
+                raise GitFailure('Unknown or conflicted native index; Refresh refused')
+            seen[path] = (fields[1], fields[2])
+        if seen != expected or not skip <= set(expected) or any(p.rsplit(b'/', 1)[-1] != b'.gitignore' for p in skip):
+            raise GitFailure('Native index contains staged or unknown entries; Refresh refused')
+
+    def prepare(self, options):
+        remote = self.local_remote or options.get('repo_url', '')
+        branch = str(options.get('repo_branch') or 'main')
+        if not self.local_remote and not remote.startswith('https://'):
+            raise GitFailure('Native source supports HTTPS only; configured SSH auth is unsupported in this local pilot')
+        self.git.initialize()
+        prior = self._prepared()
+        if (self.git.git_dir / 'index').exists():
+            if not prior:
+                raise GitFailure('Unrecognized native index; inspect it before Refresh')
+            self._verify_index(prior)
+        source = self.git.fetch_branch(remote, branch, transport='local-test' if self.local_remote else 'https')
+        tree = self._tree(source)
+        # Validate controls from this exact revision before changing the index.
+        for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse)):
+            if key in tree:
+                parser(self.git._raw(('show', source + ':' + key.decode())))
+        skips = []
+        for path, entry in tree.items():
+            # Preparation observes policy presence only inside the safe managed
+            # contour (plus root policy); repository-only/private entries stay
+            # in the ordinary index without probing their live counterparts.
+            if (path.rsplit(b'/', 1)[-1] == b'.gitignore'
+                    and (path == b'.gitignore' or refusal(path) is None)
+                    and entry[0] in (b'100644', b'100755')):
+                try:
+                    path_bytes(path)
+                    path.decode('utf-8', 'strict')
+                    _observation, exists = _observe(self.git.root, path)
+                except (OSError, GitFailure, InvalidPath, UnicodeError):
+                    continue  # Unavailable policy will fence affected additions.
+                if not exists:
+                    skips.append(os.fsdecode(path))
+        self.git._raw(('read-tree', source))
+        if skips:
+            self.git._raw(('update-index', '--skip-worktree', '--') + tuple(skips))
+        value = dict(source=source, branch=branch, remote=remote, skip=skips)
+        temporary = self.data / 'prepared.tmp'
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w') as output:
+                json.dump(value, output)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, self.prepared_path)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return self.snapshot()
+
+    def _check_configuration(self, prepared, options):
+        if options is not None and (prepared['remote'] != (self.local_remote or options.get('repo_url', ''))
+                                    or prepared['branch'] != str(options.get('repo_branch') or 'main')):
+            raise GitFailure('Configured Git source changed; Refresh Git Source required')
+
+    def _parent_observation(self, path):
+        try:
+            with directory_at(self.git.root, path) as fd:
+                info = os.fstat(fd)
+                identity = (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
+                return identity, Record(path, 'directory', info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+        except FileNotFoundError:
+            return None, None
+
+    def preview(self, options=None):
+        selection = self.scope.load()
+        if not (self.data / 'selection.json').is_file():
+            raise GitFailure('Confirm folder selection first')
+        prepared = self._prepared()
+        if not prepared:
+            raise GitFailure('Refresh Git Source first')
+        self.git._validate_metadata()
+        self._verify_index(prepared)
+        self._check_configuration(prepared, options)
+        source = prepared['source']
+        if self.git.remote_commit(prepared['branch']) != source:
+            raise GitFailure('Source changed; Refresh Git Source first')
+        index_before = self._index()
+        selection_before = selection.encode()
+        prepared_before = self._read_file(self.data, b'prepared.json')
+        tree = self._tree(source)
+        if any(p.startswith(b'addons/') for p in tree) and any(p.startswith('addon_configs') for p in selection.include):
+            raise GitFailure('Legacy addons layout is incompatible for selected addon_configs; resolve actual mount mapping explicitly')
+        inventory = self.scope.inventory(selection, max_entries=10000)
+        issues = [asdict(issue) for issue in inventory.issues]
+        tracked, blocked = set(), []
+        for path in tree:
+            # Unrelated index entries are opaque NUL-framed Git identities.
+            if path.split(b'/', 1)[0] not in (b'homeassistant', b'addon_configs'):
+                continue
+            try:
+                path_bytes(path)
+                path.decode('utf-8', 'strict')
+            except (InvalidPath, UnicodeError):
+                parent = path.rpartition(b'/')[0]
+                while parent:
+                    try:
+                        if selection.selected(parent):
+                            blocked.append(dict(path=os.fsdecode(path), reason='Unsupported source filename'))
+                        break
+                    except InvalidPath:
+                        parent = parent.rpartition(b'/')[0]
+                continue
+            if selection.selected(path):
+                reason = refusal(path)
+                if reason:
+                    blocked.append(dict(path=path.decode(), reason=reason))
+                else:
+                    tracked.add(path)
+        candidates = tracked | {os.fsencode(p) for p in inventory.paths}
+        if len(candidates) > MAX_PATHS:
+            raise GitFailure('Selected path limit exceeded')
+        policies, exact = [], []
+        policy_paths = set()
+        for candidate in candidates:
+            parts = candidate.split(b'/')[:-1]
+            policy_paths.update(b'/'.join(parts[:i] + [b'.gitignore']) for i in range(len(parts) + 1))
+        policy_observations = {}
+        for path in sorted(policy_paths):
+            try:
+                if path != b'.gitignore' and refusal(path):
+                    raise GitFailure('Policy outside the safe managed contour')
+                if path in tree and tree[path][0] not in (b'100644', b'100755'):
+                    raise GitFailure('Source ignore policy is not a regular blob')
+                observed = _observe(self.git.root, path)
+                live = self._read_file(self.git.root, path, missing=True)
+                if _observe(self.git.root, path) != observed:
+                    raise GitFailure('Ignore policy changed during read')
+                policy_observations[path] = observed
+                historical = self.git._raw(('show', source + ':' + path.decode())) if path in tree else None
+                status = ('indexed fallback' if live is None and path.decode() in prepared['skip'] else
+                          'unavailable' if live is None else 'live only (not in source)' if historical is None else
+                          'live' if live == historical else 'discrepant live rule')
+                if live is not None or path in tree:
+                    policies.append(dict(path=path.decode(), source=source if path in tree else None, status=status))
+            except (OSError, GitFailure) as error:
+                policies.append(dict(path=path.decode(), source=source if path in tree else None,
+                                     status='unavailable', reason=str(error)))
+        exclude_before = self._read_file(self.git.git_dir, b'info/exclude', missing=True)
+        if exclude_before:
+            policies.append(dict(path='info/exclude', source=None, status='native metadata policy'))
+        before = {}
+        for path in sorted(candidates):
+            try:
+                path.decode('utf-8', 'strict')
+                if refusal(path):
+                    raise InvalidPath(refusal(path))
+                observed = _observe(self.git.root, path)
+                if path.decode() in prepared['skip']:
+                    if observed[1]:
+                        blocked.append(dict(path=path.decode(), reason='Live policy appeared since preparation; Refresh Git Source required'))
+                    continue  # Repository-only policy is not a live deletion.
+                if path in tree and tree[path][0] not in (b'100644', b'100755'):
+                    raise InvalidPath('Unsupported source entry')
+                if path not in tree:
+                    affected = [p for p in policies if p['path'] == '.gitignore' or path.startswith(os.fsencode(p['path']).rsplit(b'/', 1)[0] + b'/')]
+                    if any(p['status'] in {'unavailable', 'discrepant live rule'} for p in affected):
+                        blocked.append(dict(path=path.decode(), reason='Source ignore policy unavailable or differs from live policy'))
+                        continue
+                    raw = self.git._raw(('--no-literal-pathspecs', '-C', str(self.git.root), 'check-ignore', '-z', '-v', '--stdin'), allowed_returncodes=(0, 1), input_bytes=path + b'\0')
+                    fields = _records(raw)
+                    if fields:
+                        if len(fields) != 4 or fields[3] != path:
+                            raise GitFailure('Malformed ignore evidence')
+                        evidence = dict(path=path.decode(), policy=fields[0].decode(), line=fields[1].decode(), pattern=fields[2].decode())
+                        if not fields[2].startswith(b'!'):
+                            blocked.append(dict(evidence, reason='Ignored by native Git'))
+                            continue
+                before[path] = observed
+                exact.append(path)
+            except (OSError, InvalidPath, UnicodeError, GitFailure) as error:
+                blocked.append(dict(path=os.fsdecode(path), reason=str(error)))
+        manifest = Manifest.parse(self.git._raw(('show', source + ':.ha-ops/permissions.json'))) if b'.ha-ops/permissions.json' in tree else None
+        historical = {entry.path: entry for entry in manifest.entries} if manifest else {}
+        existing = [path for path in exact if before[path][1]]
+        current = capture(self.paths, existing)
+        current_by_path = {entry.path: entry for entry in current.entries}
+        parents = set().union(*(_parents(path) for path in exact)) if exact else set()
+        parent_observations = {}
+        for path in sorted(parents):
+            identity, record = self._parent_observation(path)
+            parent_observations[path] = identity
+            if record is not None:
+                current_by_path[path] = record
+        result = NativePreview(self.git).read(source, exact)
+        metadata = []
+        for path in sorted(set(exact) | set(current_by_path) | parents):
+            old, new = historical.get(path), current_by_path.get(path)
+            def record(entry):
+                return dict(uid=entry.uid, gid=entry.gid, mode=format(entry.mode, '04o'), kind=entry.kind) if entry else None
+            metadata.append(dict(path=path.decode(), before=record(old), after=record(new),
+                                 historical='available' if old else 'unavailable', deleted=path in before and not before[path][1]))
+        payload = dict(source=source, direction='Git source → current live bytes',
+                       mapping=dict(git_dir=str(self.git.git_dir), worktree=str(self.git.root)),
+                       patches=[dict(path=p.path.decode(), patch=p.patch.decode('utf-8', 'replace')) for p in result.patches],
+                       metadata=metadata, policies=policies, blocked=blocked, issues=issues,
+                       normalization='Git attribute and normalization rules apply; observations are not an atomic filesystem snapshot.')
+        if len(json.dumps(payload).encode()) > MAX_RESULT:
+            raise GitFailure('Preview result limit exceeded')
+        if (self.scope.load().encode() != selection_before or self._index() != index_before
+                or self._read_file(self.data, b'prepared.json') != prepared_before
+                or self.git.remote_commit(prepared['branch']) != source
+                or self._read_file(self.git.git_dir, b'info/exclude', missing=True) != exclude_before
+                or any(self._parent_observation(path)[0] != observation for path, observation in parent_observations.items())
+                or any(_observe(self.git.root, path) != observation for path, observation in policy_observations.items())
+                or any(_observe(self.git.root, path) != observation for path, observation in before.items())):
+            raise GitFailure('Inputs changed during Preview; result withheld')
+        return payload

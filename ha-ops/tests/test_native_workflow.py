@@ -1,0 +1,403 @@
+"""Real native adapter/API proofs using a disposable local remote."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import uuid
+from unittest import mock
+
+import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+from native_workflow import NativeWorkflow
+from native_git import GitFailure
+from app_context import AppContext
+import web
+
+
+def git(root, *args):
+    return subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=True).stdout
+
+
+@pytest.fixture
+def workflow(tmp_path):
+    source = tmp_path / 'source'
+    source.mkdir()
+    git(source, 'init', '-b', 'main')
+    git(source, 'config', 'user.name', 'Fixture')
+    git(source, 'config', 'user.email', 'fixture@example.invalid')
+    (source / 'homeassistant' / 'nested').mkdir(parents=True)
+    (source / 'homeassistant' / 'configuration.yaml').write_text('old\n')
+    (source / 'homeassistant' / 'nested' / 'deleted.yaml').write_text('gone\n')
+    (source / '.gitignore').write_text('*.tmp\n')
+    (source / 'homeassistant' / 'nested' / '.gitignore').write_text('!keep.tmp\n')
+    (source / 'README.md').write_text('repository only\n')
+    git(source, 'add', '.')
+    git(source, 'commit', '-m', 'Fixture')
+    root = tmp_path / 'live'
+    (root / 'homeassistant' / 'nested').mkdir(parents=True)
+    (root / 'homeassistant' / 'configuration.yaml').write_text('new <script>\n')
+    (root / 'homeassistant' / 'new.yaml').write_text('added\n')
+    (root / 'homeassistant' / 'ignored.tmp').write_text('ignored\n')
+    (root / 'homeassistant' / 'nested' / 'keep.tmp').write_text('kept\n')
+    adapter = NativeWorkflow(tmp_path / 'data' / 'native', root, source)
+    return adapter, root, source
+
+
+def fingerprint(root):
+    return {str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mode, p.stat().st_uid, p.stat().st_gid)
+            for p in Path(root).rglob('*') if p.is_file()}
+
+
+def test_real_preview_union_policy_metadata_and_no_writes(workflow):
+    adapter, root, _ = workflow
+    before = fingerprint(root)
+    adapter.prepare({})
+    assert fingerprint(root) == before
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    before = fingerprint(root), fingerprint(adapter.data)
+    result = adapter.preview()
+    assert (fingerprint(root), fingerprint(adapter.data)) == before
+    patches = {row['path']: row['patch'] for row in result['patches']}
+    assert '+new <script>' in patches['homeassistant/configuration.yaml']
+    assert 'deleted file mode' in patches['homeassistant/nested/deleted.yaml']
+    assert 'new file mode' in patches.get('homeassistant/new.yaml', ''), result['blocked']
+    assert 'homeassistant/nested/keep.tmp' in patches
+    assert 'homeassistant/ignored.tmp' not in patches
+    assert 'README.md' not in patches
+    assert all(p['status'] == 'indexed fallback' for p in result['policies'])
+    assert next(m for m in result['metadata'] if m['path'].endswith('configuration.yaml'))['after']['mode'] == '0644'
+    assert all(m['before'] is None for m in result['metadata'])
+    assert adapter.snapshot()['confirmed']
+
+
+def test_refresh_refuses_staged_or_unknown_index(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.git._raw(('add', '--', 'homeassistant/new.yaml'))
+    before = fingerprint(adapter.data)
+    with pytest.raises(GitFailure, match='staged|unknown'):
+        adapter.prepare({})
+    assert fingerprint(adapter.data) == before
+
+
+def test_confirm_only_selection_and_discrepant_policy_blocks_only_additions(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    before = fingerprint(adapter.data)
+    adapter.confirm({'include':['homeassistant'], 'exclude':['homeassistant/nested']})
+    after = fingerprint(adapter.data)
+    assert {p for p in set(before) | set(after) if before.get(p) != after.get(p)} == {'selection.json'}
+    (root / '.gitignore').write_text('different\n')
+    result = adapter.preview()
+    assert result['policies'][0]['status'] == 'discrepant live rule'
+    assert [p['path'] for p in result['patches']] == ['homeassistant/configuration.yaml']
+    assert len(result['blocked']) == 2
+
+
+def test_missing_whole_folder_deletion_and_symlink_refusal(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    (root / 'homeassistant' / 'nested' / 'keep.tmp').unlink()
+    (root / 'homeassistant' / 'nested').rmdir()
+    result = adapter.preview()
+    assert 'deleted file mode' in next(p['patch'] for p in result['patches'] if p['path'].endswith('deleted.yaml'))
+    (root / 'homeassistant' / 'new.yaml').unlink()
+    (root / 'homeassistant' / 'new.yaml').symlink_to('/etc/passwd')
+    result = adapter.preview()
+    assert any(i['path'].endswith('new.yaml') for i in result['issues'])
+    assert not any(p['path'].endswith('new.yaml') for p in result['patches'])
+
+
+def context(adapter):
+    ctx = AppContext(data_dir=adapter.data.parent, native_workflow=adapter)
+    ctx.repair_startup_state()
+    return ctx
+
+
+def envelope(ctx, command, payload=None):
+    return dict(command_id=str(uuid.uuid4()), command=command, generation=ctx.read_state()['operation_generation'], payload=payload or {})
+
+
+def test_claim_replay_busy_stale_failure_release_and_legacy_isolation(workflow):
+    adapter, _, _ = workflow
+    ctx = context(adapter)
+    fields = dict(apply_backup_refusal={'old':'apply'}, preview_backup_refusal={'old':'preview'}, preview_backup_check={'old':'check'})
+    ctx.write_state(fields)
+    request = envelope(ctx, 'native_prepare')
+    result = web.dispatch_command(ctx, 'native_prepare', request)
+    assert result['ok'], result
+    assert {key:ctx.read_state()[key] for key in fields} == fields
+    with mock.patch.object(adapter, 'prepare', side_effect=AssertionError('replayed')):
+        assert web.dispatch_command(ctx, 'native_prepare', request)['duplicate']
+    invalid = envelope(ctx, 'native_preview')
+    assert not web.dispatch_command(ctx, 'native_preview', invalid)['ok']
+    assert ctx.run_lock.acquire(blocking=False)
+    ctx.run_lock.release()
+    request = envelope(ctx, 'native_prepare')
+    request['generation'] = -1
+    assert not web.dispatch_command(ctx, 'native_prepare', request)['ok']
+    entered, release = threading.Event(), threading.Event()
+    original = adapter.prepare
+    def held(options):
+        entered.set()
+        assert release.wait(5)
+        return original(options)
+    with mock.patch.object(adapter, 'prepare', held):
+        thread = threading.Thread(target=web.dispatch_command, args=(ctx, 'native_prepare', envelope(ctx, 'native_prepare')))
+        thread.start()
+        assert entered.wait(5)
+        assert not web.dispatch_command(ctx, 'native_preview', envelope(ctx, 'native_preview'))['ok']
+        assert not web.dispatch_command(ctx, 'native_folders')['ok']
+        release.set()
+        thread.join(5)
+    legacy = envelope(ctx, 'select_internal_ids')
+    ctx.claim_command(legacy['command_id'], 'disk_usage', legacy['generation'], {})
+    assert all(ctx.read_state().get(key) is None for key in fields)
+
+
+def test_input_change_withholds_result(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    import native_workflow
+    original = native_workflow.NativePreview.read
+    def changed(reader, *args):
+        result = original(reader, *args)
+        (root / 'homeassistant' / 'configuration.yaml').write_text('changed again\n')
+        return result
+    with mock.patch.object(native_workflow.NativePreview, 'read', changed):
+        with pytest.raises(GitFailure, match='Inputs changed'):
+            adapter.preview()
+
+
+def test_native_policy_tracked_rules_info_exclude_and_global_suppression(workflow, tmp_path, monkeypatch):
+    adapter, root, source = workflow
+    (source / 'homeassistant' / 'tracked.tmp').write_text('tracked old\n')
+    git(source, 'add', '-f', 'homeassistant/tracked.tmp')
+    git(source, 'commit', '-m', 'Track ignored-looking file')
+    (root / 'homeassistant' / 'tracked.tmp').write_text('tracked new\n')
+    global_ignore = tmp_path / 'global-ignore'
+    global_ignore.write_text('*.yaml\n')
+    global_config = tmp_path / 'global-config'
+    global_config.write_text('[core]\n excludesFile = ' + str(global_ignore) + '\n')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(global_config))
+    adapter.prepare({})
+    info = adapter.git.git_dir / 'info'
+    info.mkdir(exist_ok=True)
+    (info / 'exclude').write_text('local-only.yaml\n')
+    (root / 'homeassistant' / 'local-only.yaml').write_text('hidden\n')
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    result = adapter.preview()
+    patches = {p['path']:p['patch'] for p in result['patches']}
+    assert 'tracked new' in patches['homeassistant/tracked.tmp']
+    assert 'homeassistant/new.yaml' in patches
+    blocked = next(p for p in result['blocked'] if p['path'].endswith('local-only.yaml'))
+    assert blocked['policy'].endswith('info/exclude')
+    assert any(p['status'] == 'native metadata policy' for p in result['policies'])
+
+
+def test_metadata_only_history_and_creation_observations(workflow):
+    adapter, root, source = workflow
+    from native_metadata import Manifest, Record
+    (source / '.ha-ops').mkdir()
+    (source / '.ha-ops' / 'permissions.json').write_bytes(Manifest((
+        Record('homeassistant', 'directory', 123, 456, 0o750),
+        Record('homeassistant/configuration.yaml', 'file', 123, 456, 0o640),
+    )).encode())
+    git(source, 'add', '.ha-ops')
+    git(source, 'commit', '-m', 'Historical numeric metadata')
+    (root / 'homeassistant' / 'configuration.yaml').write_text('old\n')
+    (root / 'homeassistant' / 'configuration.yaml').chmod(0o600)
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    result = adapter.preview()
+    row = next(r for r in result['metadata'] if r['path'].endswith('configuration.yaml'))
+    assert row['before'] == dict(uid=123,gid=456,mode='0640',kind='file')
+    assert row['after']['mode'] == '0600'
+    assert not next(p for p in result['patches'] if p['path'].endswith('configuration.yaml'))['patch']
+    new = next(r for r in result['metadata'] if r['path'].endswith('new.yaml'))
+    assert new['before'] is None and isinstance(new['after']['uid'], int)
+
+
+def test_unrelated_legacy_layout_preserved_and_affected_selection_refused(workflow):
+    adapter, root, source = workflow
+    (source / 'addons' / 'old_slug').mkdir(parents=True)
+    (source / 'addons' / 'old_slug' / 'options.json').write_text('{}')
+    git(source, 'add', 'addons')
+    git(source, 'commit', '-m', 'Legacy repository-only entry')
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    assert adapter.preview()['patches']
+    assert b'addons/old_slug/options.json' in adapter.git._raw(('ls-files','-z'))
+    (root / 'addon_configs' / 'actual_mount').mkdir(parents=True)
+    adapter.confirm({'include':['addon_configs/actual_mount'], 'exclude':[]})
+    with pytest.raises(GitFailure, match='Legacy addons layout'):
+        adapter.preview()
+
+
+@pytest.mark.parametrize('damage', ['assume', 'conflict', 'empty'])
+def test_refresh_index_damage_refusal_keeps_bytes(workflow, damage):
+    adapter, _, _ = workflow
+    adapter.prepare({})
+    if damage == 'assume':
+        adapter.git._raw(('update-index','--assume-unchanged','--','homeassistant/configuration.yaml'))
+    elif damage == 'empty':
+        adapter.git._raw(('read-tree','--empty'))
+    else:
+        oid = adapter._tree(adapter._prepared()['source'])[b'homeassistant/configuration.yaml'][1]
+        adapter.git._raw(('update-index','--index-info'),input_bytes=b'100644 '+oid+b' 1\thomeassistant/configuration.yaml\n')
+    before = fingerprint(adapter.data)
+    assert not adapter.snapshot()['prepared']
+    with pytest.raises(GitFailure):
+        adapter.prepare({})
+    assert fingerprint(adapter.data) == before
+
+
+def test_corrupt_controls_and_failed_prepare_are_not_ready(workflow):
+    adapter, _, source = workflow
+    (source / '.ha-ops').mkdir()
+    (source / '.ha-ops' / 'permissions.json').write_text('{broken')
+    git(source,'add','.ha-ops')
+    git(source,'commit','-m','Invalid manifest fixture')
+    with pytest.raises(ValueError):
+        adapter.prepare({})
+    assert not adapter.snapshot()['prepared']
+    (source / '.ha-ops' / 'permissions.json').unlink()
+    git(source,'add','-A')
+    git(source,'commit','-m','Repair fixture')
+    with mock.patch('native_workflow.os.replace',side_effect=OSError('fixture interruption')):
+        with pytest.raises(OSError):
+            adapter.prepare({})
+    assert not adapter.snapshot()['prepared']
+    assert not (adapter.data / 'prepared.tmp').exists()
+    assert not (adapter.data / 'selection.json').exists()
+
+
+def test_preview_bounds_configuration_and_policy_change(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'], 'exclude':[]})
+    with pytest.raises(GitFailure, match='Configured Git source changed'):
+        adapter.preview({'repo_branch':'different'})
+    with mock.patch.object(adapter.scope,'inventory',side_effect=ValueError('Live inventory entry limit exceeded')):
+        with pytest.raises(ValueError, match='limit'):
+            adapter.preview()
+    import native_workflow
+    original = native_workflow.NativePreview.read
+    def changed(reader,*args):
+        result = original(reader,*args)
+        (root / '.gitignore').write_text('new rule\n')
+        return result
+    with mock.patch.object(native_workflow.NativePreview,'read',changed):
+        with pytest.raises(GitFailure, match='Inputs changed'):
+            adapter.preview()
+
+
+def test_native_http_payload_cannot_select_root_or_transport(workflow):
+    adapter, _, _ = workflow
+    ctx = context(adapter)
+    result = web.dispatch_command(ctx, 'native_prepare', envelope(ctx, 'native_prepare',
+                                  {'worktree_root':'/','transport':'local-test','remote':'/tmp/foreign'}))
+    assert not result['ok']
+    assert not adapter.git.git_dir.exists()
+    assert ctx.run_lock.acquire(blocking=False)
+    ctx.run_lock.release()
+    assert not web.dispatch_command(ctx, 'native_confirm_selection', envelope(ctx, 'native_confirm_selection',
+                                   {'include':['homeassistant/secrets.yaml'],'exclude':[]}))['ok']
+    assert not (adapter.data / 'selection.json').exists()
+
+
+def test_folder_reads_observe_startup_fence(workflow):
+    adapter, _, _ = workflow
+    ctx = AppContext(data_dir=adapter.data.parent,native_workflow=adapter)
+    ctx.operation_store.begin_repair()
+    assert not web.dispatch_command(ctx,'native_folders')['ok']
+    ctx.repair_startup_state()
+    assert web.dispatch_command(ctx,'native_folders')['ok']
+
+
+def test_unselected_private_and_repository_only_policies_are_never_read(workflow):
+    adapter, root, source = workflow
+    for name in ('etc/unrelated/.gitignore','homeassistant/.ssh/.gitignore','homeassistant/unselected/.gitignore'):
+        path=source / name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('private policy\n')
+    git(source,'add','-f','.')
+    git(source,'commit','-m','Unrelated policy entries')
+    (root / 'etc').symlink_to('/etc')
+    (root / 'homeassistant' / '.ssh').symlink_to('/etc')
+    (root / 'homeassistant' / 'unselected').mkdir()
+    (root / 'homeassistant' / 'unselected' / '.gitignore').write_text('not selected\n')
+    reads=[]
+    original=adapter._read_file
+    def observed(binding,path,*args,**kwargs):
+        reads.append((Path(binding),os.fsencode(path)))
+        return original(binding,path,*args,**kwargs)
+    with mock.patch.object(adapter,'_read_file',observed):
+        adapter.prepare({})
+        adapter.confirm({'include':['homeassistant'],'exclude':['homeassistant/unselected']})
+        result=adapter.preview()
+    forbidden={b'etc/unrelated/.gitignore',b'homeassistant/.ssh/.gitignore',b'homeassistant/unselected/.gitignore'}
+    assert not any(path in forbidden for binding,path in reads if binding==adapter.git.root)
+    assert any(p['path']=='homeassistant/configuration.yaml' for p in result['patches'])
+    assert b'etc/unrelated/.gitignore' in adapter.git._raw(('ls-files','-z'))
+
+
+def test_repository_only_odd_names_are_preserved_opaquely(workflow):
+    adapter, _, source = workflow
+    # Inject raw Git index framing: macOS may refuse non-UTF8 filesystem names.
+    blob=subprocess.run(['git','-C',str(source),'hash-object','-w','--stdin'],
+                        input=b'repository only\n',capture_output=True,check=True).stdout.strip()
+    for name in (b'docs/odd\nname',b'docs/nonutf8-\xff'):
+        subprocess.run(['git','-C',str(source),'update-index','-z','--index-info'],
+                       input=b'100644 '+blob+b'\t'+name+b'\0',capture_output=True,check=True)
+    git(source,'commit','-m','Opaque repository-only names')
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'],'exclude':[]})
+    assert adapter.preview()['patches']
+    assert b'docs/odd\nname' in adapter.git._raw(('ls-files','-z'))
+    assert b'docs/nonutf8-\xff' in adapter.git._raw(('ls-files','-z'))
+
+
+def test_bounded_source_listing_has_no_unrelated_entry_count_blocker(workflow):
+    adapter, _, _ = workflow
+    framing=b''.join(b'100644 blob '+b'a'*40+b'\tdocs/item-'+str(n).encode()+b'\0' for n in range(2100))
+    with mock.patch.object(adapter.git,'_raw',return_value=framing):
+        assert len(adapter._tree('b'*40))==2100
+
+
+@pytest.mark.parametrize('missing_parent', [False, True])
+def test_deleted_only_selection_observes_existing_parent_metadata(workflow, missing_parent):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant/nested'],'exclude':[]})
+    (root / 'homeassistant/nested/keep.tmp').unlink()
+    (root / 'homeassistant/nested').chmod(0o750)
+    if missing_parent:
+        (root / 'homeassistant/nested').rmdir()
+    before=fingerprint(root),fingerprint(adapter.data)
+    result=adapter.preview()
+    assert (fingerprint(root),fingerprint(adapter.data))==before
+    rows={row['path']:row for row in result['metadata']}
+    assert rows['homeassistant/nested/deleted.yaml']['deleted']
+    for name in ('homeassistant','homeassistant/nested'):
+        if missing_parent and name.endswith('/nested'):
+            assert rows[name]['after'] is None
+        else:
+            info=(root/name).stat()
+            assert rows[name]['after']==dict(uid=info.st_uid,gid=info.st_gid,mode=format(info.st_mode & 0o7777,'04o'),kind='directory')
+
+
+def test_partly_deleted_branch_parents_are_independently_observed(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'],'exclude':[]})
+    (root/'homeassistant/nested/keep.tmp').unlink()
+    (root/'homeassistant/nested').chmod(0o710)
+    result=adapter.preview()
+    rows={row['path']:row for row in result['metadata']}
+    assert rows['homeassistant/nested']['after']['mode']=='0710'
+    assert rows['homeassistant/configuration.yaml']['after'] is not None

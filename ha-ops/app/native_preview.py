@@ -129,6 +129,7 @@ class NativePreview:
             options = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
                        '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
             patches = []
+            total_bytes = 0
             for path in paths:
                 if entries[path] is not None:
                     patch = self.git._raw(('diff',) + options + (full_commit, '--', os.fsdecode(path)))
@@ -137,6 +138,9 @@ class NativePreview:
                                           + ('--', '/dev/null', os.fsdecode(path)), allowed_returncodes=(0, 1))
                 else:
                     patch = b''
+                total_bytes += len(patch)
+                if total_bytes > 4 * 1024 * 1024:
+                    raise PreviewFailure("Aggregate Preview output limit exceeded")
                 patches.append(PreviewPatch(path, patch))
             for path in paths:
                 self._check_index(path, entries[path])

@@ -194,7 +194,7 @@ class NativeScope:
         except OSError as error:
             raise InvalidSelection('Unable to confirm selection safely') from error
 
-    def inventory(self, selection):
+    def inventory(self, selection, max_entries=10000):
         """Enumerate live metadata only; never open file contents or invoke Git."""
         if not isinstance(selection, Selection):
             raise InvalidSelection('Selection required')
@@ -204,6 +204,7 @@ class NativeScope:
         rules = set(includes + tuple(os.fsencode(p) for p in selection.exclude))
         pending = sorted(set(p.split(b'/')[0] for p in includes), reverse=True)
         paths, issues, seen_folders = [], [], set()
+        observed_entries = 0
 
         def relevant(path):
             return selection.selected(path) or any(_beneath(p, path) for p in includes)
@@ -216,7 +217,11 @@ class NativeScope:
             try:
                 with directory_at(self.worktree_root, path) as fd:
                     seen_folders.add(path)
-                    for name in sorted(os.fsencode(n) for n in os.listdir(fd)):
+                    names = os.listdir(fd)
+                    observed_entries += len(names)
+                    if observed_entries > max_entries:
+                        raise InvalidSelection('Live inventory entry limit exceeded')
+                    for name in sorted(os.fsencode(n) for n in names):
                         child = path + b'/' + name
                         try:
                             path_bytes(child)

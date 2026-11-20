@@ -318,3 +318,15 @@ def test_new_empty_file_has_native_git_addition(fixture):
     (root / 'homeassistant' / 'empty').touch()
     patch = reader.read(source, ['homeassistant/empty']).patches[0].patch
     assert b'new file mode' in patch and b'a/homeassistant/empty b/homeassistant/empty' in patch
+
+
+def test_aggregate_patch_limit_withholds_result(fixture):
+    root, repo, source, reader = fixture
+    original = repo._raw
+    def output(command, *args, **kwargs):
+        if 'diff' in command:
+            return b'x' * (3 * 1024 * 1024)
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',output):
+        with pytest.raises(PreviewFailure,match='Aggregate'):
+            reader.read(source,['homeassistant/configuration.yaml','homeassistant/tracked-binary'])

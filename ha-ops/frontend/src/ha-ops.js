@@ -97,6 +97,7 @@ const t = (key, values = {}) => {
   return result;
 };
 const WS_COMMANDS = new Set([
+  "native_prepare", "native_confirm_selection", "native_preview",
   "preview", "save_preview", "apply", "save", "reset_git_state", "disk_usage",
   "deleted_devices_preview", "retained_devices_preview", "retained_devices_delete",
   "select_retained_device",
@@ -1093,6 +1094,108 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
   `;
 }
 
+class HaOpsNativePreview extends LitElement {
+  static properties = { config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static styles = css`
+    :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
+      --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
+      --vaadin-background-color: var(--ha-card-bg, white); --vaadin-background-container: var(--ha-card-bg, white);
+      --vaadin-border-color: var(--ha-border, #d7dce0); --vaadin-border-color-secondary: var(--ha-border, #d7dce0);
+    }
+    h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
+    .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
+    vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
+    vaadin-button[disabled]::part(label) { color:#7b838b; } .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
+  `;
+  constructor() { super(); this.config = {}; this.folders = {}; this.expanded = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; }
+  updated(changed) {
+    if (changed.has('blocked') && this.blocked) this.confirmOpen = false;
+    if (changed.has('config') && this.config) {
+      const key = JSON.stringify(this.config.selection);
+      if (key !== this.selectionKey) { this.selectionKey = key; this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.dirty = false; this.result = null; this.displayEpoch++; }
+      if (this.source !== this.config.source) { this.source = this.config.source; this.result = null; this.displayEpoch++; }
+      if (!this.folders.root && !this.blocked && !this.loadingFolders) this.loadFolders();
+    }
+    if (changed.has('connection') && !['connected','http'].includes(this.connection)) { this.result = null; this.confirmOpen = false; this.displayEpoch++; }
+  }
+  async loadFolders(path) {
+    this.loadingFolders = true;
+    try {
+      const url = new URL('native-folders', baseUrl());
+      if (path) url.searchParams.set('path', path);
+      const response = await fetch(url); const value = await response.json();
+      if (!response.ok || !value.ok) throw new Error(value.message);
+      this.folders = {...this.folders, [path || 'root']:value.folders};
+    } catch (error) { this.error = error.message; }
+    finally { this.loadingFolders = false; }
+  }
+  folderSelected(path, draft = this.draft) {
+    let selected = false, specificity = -1;
+    for (const [included, rules] of [[true, draft.include], [false, draft.exclude]]) {
+      for (const rule of rules) if ((path === rule || path.startsWith(rule + '/')) && rule.length > specificity) {
+        selected = included; specificity = rule.length;
+      }
+    }
+    return selected;
+  }
+  folderState(path) {
+    const checked = this.folderSelected(path);
+    const indeterminate = [...this.draft.include, ...this.draft.exclude]
+      .some(rule => rule.startsWith(path + '/') && this.folderSelected(rule) !== checked);
+    return { checked, indeterminate };
+  }
+  toggleFolder(path, checked) {
+    const outside = rule => rule !== path && !rule.startsWith(path + '/');
+    const draft = {include:this.draft.include.filter(outside), exclude:this.draft.exclude.filter(outside)};
+    if (this.folderSelected(path, draft) !== checked) draft[checked ? 'include' : 'exclude'].push(path);
+    draft.include.sort(); draft.exclude.sort();
+    this.draft = draft; this.dirty = true; this.result = null; this.displayEpoch++;
+  }
+  async act(command) {
+    if (this.pending || this.blocked) return;
+    this.pending = true; this.result = null; this.error = ''; this.confirmOpen = false;
+    const displayEpoch = this.displayEpoch;
+    try {
+      const value = await this.runCommand(command, command === 'native_confirm_selection' ? {include:this.draft.include,exclude:this.draft.exclude} : {});
+      if (value?.native_result && command === 'native_preview' && displayEpoch === this.displayEpoch && ['connected','http'].includes(this.connection)) this.result = value.native_result;
+      if (command === 'native_confirm_selection') this.dirty = false;
+    } catch (error) { this.error = error.message; }
+    finally { this.pending = false; }
+  }
+  folderRows(key = 'root') {
+    const blocked = this.blocked || this.pending;
+    return (this.folders[key] || []).map(row => html`<div class="folder" data-path=${row.path}>
+      <vaadin-button theme="tertiary small" ?disabled=${blocked || !row.selectable} @click=${async () => { const open = !this.expanded[row.path]; this.expanded = {...this.expanded,[row.path]:open}; if (open && !this.folders[row.path]) await this.loadFolders(row.path); }} aria-label=${`Expand ${row.path}`}>${this.expanded[row.path] ? '▾' : '▸'} ${row.path}</vaadin-button>
+      <vaadin-checkbox .label=${`Select recursively: ${row.path}`} .checked=${this.folderState(row.path).checked} .indeterminate=${this.folderState(row.path).indeterminate} ?disabled=${blocked || !row.selectable}
+        @change=${event => { const checked = this.folderState(row.path).indeterminate ? true : event.target.checked; event.target.checked = checked; event.target.indeterminate = false; this.toggleFolder(row.path, checked); }}></vaadin-checkbox>
+      ${row.reason ? html`<span>${row.reason}</span>` : nothing}
+      ${this.expanded[row.path] ? html`<div class="children">${this.folderRows(row.path)}</div>` : nothing}
+    </div>`);
+  }
+  render() {
+    const blocked = this.blocked || this.pending;
+    return html`<h2>Native Git Preview</h2><p>Choose actual folders, confirm the configuration, then compare Git source → current live bytes. This local pilot has no Save or Apply.</p>
+      <p class="muted">Refresh Git Source explicitly fetches and prepares the ordinary index. Preview reads prepared state only.</p>
+      <div class="actions"><vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button></div>
+      <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
+      <div data-testid="native-folders">${this.folderRows()}</div>
+      <p>Include: <code>${this.draft.include.join(', ') || '(none)'}</code><br>Exclude: <code>${this.draft.exclude.join(', ') || '(none)'}</code></p>
+      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked} @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button>
+      <vaadin-button data-testid="native-preview" ?disabled=${blocked || this.dirty || !this.config?.confirmed || !this.config?.prepared} @click=${() => this.act('native_preview')}>Git Preview</vaadin-button></div>
+      <p role="status">${this.pending ? 'Native operation running…' : this.dirty ? 'Draft changed. Confirm Selection before Preview.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select folders and confirm before Preview.'}</p>
+      ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
+      ${this.result ? html`<section data-testid="native-result"><h3>Git source → current live bytes</h3><p><code>${this.result.source}</code></p><p>${this.result.normalization}</p>
+        <p>Git directory: <code>${this.result.mapping.git_dir}</code><br>Live root: <code>${this.result.mapping.worktree}</code></p>
+        <h4>Ignore policy</h4>${this.result.policies.length ? this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`) : html`<p>No source .gitignore entries.</p>`}
+        ${[...this.result.blocked,...this.result.issues].map(p => html`<p><code>${p.path}</code>: ${p.reason}${p.policy ? ` (${p.policy}:${p.line} ${p.pattern})` : ''}</p>`)}
+        <h4>Numeric metadata</h4>${this.result.metadata.map(row => html`<p><code>${row.path}</code>: before ${row.before ? `UID ${row.before.uid}, GID ${row.before.gid}, mode ${row.before.mode}` : 'unavailable'} → ${row.after ? `UID ${row.after.uid}, GID ${row.after.gid}, mode ${row.after.mode}` : row.deleted ? 'deleted' : 'unavailable'}</p>`)}
+        <h4>Raw Git patches</h4>${this.result.patches.some(p => p.patch) ? this.result.patches.filter(p => p.patch).map(p => html`<vaadin-details><vaadin-details-summary slot="summary">${p.path}</vaadin-details-summary><pre>${p.patch}</pre></vaadin-details>`) : html`<p>No content changes in the selected eligible paths.</p>`}
+      </section>` : nothing}
+      <vaadin-confirm-dialog .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}><p>Include recursively: ${this.draft.include.join(', ') || '(none)'}</p><p>Exclude recursively: ${this.draft.exclude.join(', ') || '(none)'}</p><p>This stores folder configuration only.</p></vaadin-confirm-dialog>`;
+  }
+}
+customElements.define('ha-ops-native-preview', HaOpsNativePreview);
+
 class HaOpsApp extends LitElement {
   static properties = {
     connection: { type: String },
@@ -1397,6 +1500,7 @@ class HaOpsApp extends LitElement {
     const displayedStatus = this.connection === "unknown" ? "unknown" : status === "success" ? TEXT.statusDone || "done" : status;
     return html`
       <main>
+        <ha-ops-native-preview .config=${this.view.native} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${async (command, payload) => { const value = await this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload); if (value?.view) this.applyBaseline(value); return value; }}></ha-ops-native-preview>
         <div class="top-grid">
           <section class="card control-card">
             <div class="title-row"><h1>${t("title.site")}</h1><div class="header-badges">

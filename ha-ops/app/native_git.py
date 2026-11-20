@@ -60,11 +60,22 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,)):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None):
         """Drain both bounded streams and reap only this command's process group."""
         argv = self._argv(command, framed)
-        process = subprocess.Popen(argv, cwd='/', env=self._environment(), stdin=subprocess.DEVNULL,
+        input_stream = None
+        if input_bytes is not None:
+            if not isinstance(input_bytes, bytes) or len(input_bytes) > self.output_limit:
+                raise GitFailure('Bounded Git input required')
+            input_stream = tempfile.TemporaryFile()
+            input_stream.write(input_bytes)
+            input_stream.seek(0)
+        try:
+            process = subprocess.Popen(argv, cwd='/', env=self._environment(), stdin=input_stream if input_stream is not None else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        finally:
+            if input_stream is not None:
+                input_stream.close()
         output, error = bytearray(), bytearray()
         deadline = time.monotonic() + self.timeout
         primary_failure = None

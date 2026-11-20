@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def main():
     ctx = dev_harness.create_context(root=args.root, host=args.host, port=args.port, keep_root=args.keep_root)
     httpd = dev_harness.serve_context(ctx)
     payload = {
+        "pid": os.getpid(),
         "baseUrl": dev_harness.ingress_base_url(ctx),
         "root": str(ctx.dev_harness_root),
         "diagnosticsUrl": dev_harness.ingress_base_url(ctx) + "__dev_harness__/diagnostics",

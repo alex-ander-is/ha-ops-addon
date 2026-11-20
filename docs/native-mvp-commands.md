@@ -60,3 +60,41 @@ content reads, directory enumeration or ownership/permission writes are added.
 A new capture measures current attributes again. These observations confer
 neither Git eligibility nor future Apply, Restore or rollback approval; those
 write policies and current App Linux/mount qualification remain pending.
+
+## Local public integration pilot (November 20, 2026)
+
+The earlier dormant-only descriptions above describe the foundation increments.
+The local pilot now calls them through `NativeWorkflow`, the existing AppContext,
+command claims/run lock, HTTP/WebSocket endpoints and a dedicated Vaadin card.
+This is intermediate local integration, not delivery of the full native MVP.
+Existing legacy workflows remain separate and unchanged by native results.
+
+- `native_prepare` / **Refresh Git Source** explicitly initializes external
+  metadata, fetches/pins the configured branch, refuses unknown/staged/conflicted
+  index state, and seeds the ordinary index with `read-tree` without `-u`.
+  Repository-only ignore entries use the ordinary index's skip-worktree flag;
+  no checkout, live copy, auxiliary index or generated ignore file is used.
+- `native_confirm_selection` persists only `/data/native/selection.json` after
+  exact include/exclude review. The proposal is never automatically confirmed.
+- `native_preview` consumes the prepared source and confirmed selection. It
+  uses the selected Git/live union for tracked edits/deletions and new files;
+  native `check-ignore --stdin -z -v` supplies real ignore evidence. This one
+  command disables Git's global literal-pathspec setting because check-ignore
+  accepts literal filenames, not Git pathspec magic. Other commands retain the
+  hardened runner's literal framing.
+- Numeric metadata is observed without writes. Same-commit permissions history
+  appears when valid; absent history is unavailable. Content-empty patches do
+  not hide metadata deltas. Source policy discrepancy withholds affected new
+  additions while retaining unrelated tracked results.
+- Preview payloads are response-local display data. They never populate legacy
+  paths/resolutions/approval state or durable command result payloads. Reload,
+  new tab, reconnect or source change clears the display; confirmed folder
+  configuration survives. An uncertain accepted command is inspected, not sent
+  again. Native commands preserve the legacy backup/refusal fields.
+
+Production roots remain `/` and `/data/native/repository.git`; the disposable
+root and file transport exist only in trusted constructor/harness injection.
+The pilot explicitly refuses configured SSH authentication without reading
+keys. Public HTTPS retains hardened URL/runner validation. Host Git fixtures
+qualify this local scenario only: current Dockerfile/App-image, real HTTPS/SSH
+authentication, deployed mounts, services and all live writes remain unqualified.

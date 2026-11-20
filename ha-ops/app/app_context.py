@@ -20,6 +20,7 @@ import state as state_store
 import supervisor
 import sync as sync_logic
 import i18n
+from native_workflow import NativeWorkflow
 
 
 def _(key, **values):
@@ -35,6 +36,7 @@ class AppContext:
         addon_config_path=Path("/app/config.yaml"),
         host="0.0.0.0",
         port=8099,
+        native_workflow=None,
     ):
         self.host = host
         self.port = port
@@ -51,6 +53,7 @@ class AppContext:
         self.run_lock = threading.Lock()
         self.operation_store = state_store.OperationStore(self.state_path)
         self.docker_api = docker_api.DockerAPI()
+        self.native_workflow = native_workflow or NativeWorkflow(self.data_dir / "native")
 
     def utc_now(self):
         return state_store.utc_now()

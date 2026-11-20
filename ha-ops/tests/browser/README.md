@@ -91,3 +91,49 @@ local-edit dismissal, empty reload decisions with no actionable old continuation
 normal Retry, fresh Retry and acknowledgement. Existing shared pages and profile
 are retained. Each runner records its exact harness PID/root and page ownership
 in `runtime.json`; preserve evidence before stopping only its recorded fixture.
+
+## Native local pilot: real Git and Shared MCP
+
+Run the actual App API/real Git fixture preflight:
+
+```sh
+node ha-ops/tests/browser/native-preview.mjs
+```
+
+This runner starts the existing temporary ingress-like harness, uses the real
+`NativeWorkflow` and ordinary Git index, verifies HTTP/WebSocket command fences,
+and removes its owned fixture. It writes runtime, result and cleanup evidence
+to the printed evidence directory. It imports no browser runtime and does not
+claim rendered coverage. The existing `runtime.mjs` on this host imports direct
+Playwright; do not use it as a substitute for Shared Playwright MCP.
+
+For rendered verification, start `python3 ha-ops/dev_harness.py --port 0
+--print-json`, record its tool session/PID/root and printed base URL, then use
+Shared Playwright MCP in headless mode. Reuse the MCP-owned initial blank and
+record session/tab IDs. Open only the task's fixture URL and perform:
+
+1. Verify unconfirmed selection and disabled Git Preview. Refresh Git Source.
+2. Expand `homeassistant`, check its recursive checkbox, then uncheck the inherited
+   `.storage` checkbox. Verify the parent becomes mixed and child is unchecked.
+   Confirm Selection and review the exact include/exclude configuration.
+3. Run Git Preview. Expand a raw patch and inspect actual Git source/live
+   changes, full source OID, numeric UID/GID/four-digit modes, and unavailable
+   historical metadata. Confirm native output creates no legacy approval paths.
+4. Change a folder draft: the result clears and Preview disables until Confirm.
+   Reload, open a second owned tab, and reconnect: confirmed configuration stays;
+   rendered results remain blank until a new explicit Preview.
+5. POST `{action:"native_prepare",gate:"running"}` to the harness-only
+   `__dev_harness__/arm` endpoint, then start Refresh in the first tab without
+   awaiting its completion. Both tabs must disable conflicting native controls.
+   Direct HTTP and WebSocket native commands must refuse while it is held.
+   POST the same object to `__dev_harness__/release` within the 30-second gate.
+   The gate delays the real adapter; it never fabricates a native result.
+6. Inspect screenshots/DOM at desktop and 390-pixel mobile width. Disabled
+   Vaadin buttons use pale gray fill, muted text and a muted border. Raw patch
+   markup must remain literal text.
+
+Finish only owned MCP tabs, verify closure with `browser_session status`, then
+stop only the recorded harness process and confirm its owned temporary root was
+removed. Preserve screenshots and result evidence outside release inputs.
+No live HA, real credentials, production network, App image qualification or
+native Save/Apply is covered by this local pilot.
