@@ -401,3 +401,23 @@ def test_partly_deleted_branch_parents_are_independently_observed(workflow):
     rows={row['path']:row for row in result['metadata']}
     assert rows['homeassistant/nested']['after']['mode']=='0710'
     assert rows['homeassistant/configuration.yaml']['after'] is not None
+
+
+def test_file_rows_keep_all_eligible_metadata_and_exact_parent_associations(workflow):
+    adapter,root,_=workflow
+    adapter.prepare({})
+    adapter.confirm({'include':['homeassistant'],'exclude':[]})
+    (root/'homeassistant/configuration.yaml').write_text('old\n')
+    (root/'homeassistant/configuration.yaml').chmod(0o600)
+    result=adapter.preview()
+    rows={row['path']:row for row in result['patches']}
+    file=rows['homeassistant/configuration.yaml']
+    assert file['patch']==''
+    assert file['intraline']['status']=='unchanged'
+    assert file['metadata']['after']['mode']=='0600'
+    assert [r['path'] for r in file['parents']]==['homeassistant']
+    deleted=rows['homeassistant/nested/deleted.yaml']
+    assert deleted['metadata']['deleted']
+    assert [r['path'] for r in deleted['parents']]==['homeassistant','homeassistant/nested']
+    assert rows['homeassistant/new.yaml']['metadata']['before'] is None
+    assert not any('selected' in row for row in result['patches'])

@@ -324,9 +324,14 @@ class NativeWorkflow:
                 return dict(uid=entry.uid, gid=entry.gid, mode=format(entry.mode, '04o'), kind=entry.kind) if entry else None
             metadata.append(dict(path=path.decode(), before=record(old), after=record(new),
                                  historical='available' if old else 'unavailable', deleted=path in before and not before[path][1]))
+        metadata_by_path = {os.fsencode(row['path']): row for row in metadata}
         payload = dict(source=source, direction='Git source → current live bytes',
                        mapping=dict(git_dir=str(self.git.git_dir), worktree=str(self.git.root)),
-                       patches=[dict(path=p.path.decode(), patch=p.patch.decode('utf-8', 'replace')) for p in result.patches],
+                       patches=[dict(path=p.path.decode(), patch=p.patch.decode('utf-8', 'replace'),
+                                     intraline=p.intraline,
+                                     metadata=metadata_by_path[p.path],
+                                     parents=[metadata_by_path[parent] for parent in sorted(_parents(p.path))])
+                                for p in result.patches],
                        metadata=metadata, policies=policies, blocked=blocked, issues=issues,
                        normalization='Git attribute and normalization rules apply; observations are not an atomic filesystem snapshot.')
         if len(json.dumps(payload).encode()) > MAX_RESULT:

@@ -98,3 +98,30 @@ The pilot explicitly refuses configured SSH authentication without reading
 keys. Public HTTPS retains hardened URL/runner validation. Host Git fixtures
 qualify this local scenario only: current Dockerfile/App-image, real HTTPS/SSH
 authentication, deployed mounts, services and all live writes remain unqualified.
+
+## Native file choices and Git intraline display
+
+Each eligible exact file now has a **Select file: path** checkbox and associated
+file/parent numeric metadata. Initial selection is empty; the count is local to
+this page. Choices neither hide evidence nor send commands, persist state,
+change folder configuration, stage files, or authorize Save/Apply. M15 operation
+authorization remains deferred. Metadata-only, deleted, binary, new and unchanged
+files remain available; associated parents are informational observations.
+
+The ordinary raw Git patch and its command flags remain unchanged. A separate
+read uses `--word-diff=porcelain` with the qualified C-locale token regex
+`[[:alnum:]_]+|[^[:alnum:]_[:space:]]+|[[:space:]]`. Git computes matching; the
+bounded LF-framed byte parser only serializes context/add/remove/newline records.
+Fragments preserve strict UTF-8 and whitespace and render as escaped Lit text.
+Binary, malformed/unsupported UTF-8 presentation, mode-only and newline-only
+cases explicitly direct the user to the raw patch. Porcelain cannot establish
+exact end-of-file newline details. Both outputs count toward the existing
+aggregate bound and remain inside the same post-read live/index/source fence;
+Git infrastructure failures withhold the whole Preview.
+
+Choices reset on result replacement, new/failed Preview, scope/source/readiness
+or backend-version change, disconnect/remount and page reload/new tab. An
+unchanged baseline preserves choices; a delayed old response cannot restore
+them. Synthetic toggles while disabled are refused and the checkbox is restored
+to its local authoritative value. No M15 token or persistent selection store is
+introduced. Current production auth/App-image/live-write limits remain unchanged.

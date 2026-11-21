@@ -48,12 +48,34 @@ const css = () => '', html = () => '', nothing = null;
  const late=n.act('native_preview'); n.connection='reconnecting'; n.updated(new Map([['connection','connected']]));
  n.connection='connected'; finish({native_result:{patches:['stale']}}); await late;
  assert.equal(n.result,null);
+ const local=new HaOpsNativePreview(); local.connection='connected'; local.blocked=false; local.pending=false;
+ local.config={selection:{include:['homeassistant'],exclude:[]},source:'fixed'};
+ local.folders={root:[]};local.updated(new Map([['config',null]]));
+ const payload={patches:[{path:'homeassistant/a',patch:''},{path:'homeassistant/b',patch:'raw'}]};
+ local.result=payload;assert.equal(local.selectedFiles.size,0);
+ let transports=0;local.runCommand=()=>{transports++;throw Error('must not send');};
+ const folders=JSON.stringify(local.draft);local.toggleFile('homeassistant/a',true);local.toggleFile('homeassistant/b',true);
+ assert.equal(local.selectedFiles.size,2);assert.equal(transports,0);assert.equal(JSON.stringify(local.draft),folders);
+ local.config={...local.config};local.updated(new Map([['config',{}]]));assert.equal(local.selectedFiles.size,2);
+ local.config={...local.config,confirmed:true,prepared:false,error:'Configured Git source changed'};
+ local.updated(new Map([['config',{}]]));assert.equal(local.result,null);assert.equal(local.selectedFiles.size,0);
+ local.result=payload;local.toggleFile('homeassistant/a',true);local.toggleFile('homeassistant/b',true);
+ local.blocked=true;const synthetic={checked:false};local.toggleFile('homeassistant/a',false,synthetic);
+ assert.equal(synthetic.checked,true);assert.equal(local.selectedFiles.size,2);local.blocked=false;
+ local.toggleFile('homeassistant/a',false);assert.deepEqual([...local.selectedFiles],['homeassistant/b']);
+ local.result={...payload};assert.equal(local.selectedFiles.size,0);
+ local.toggleFile('homeassistant/a',true);local.backendVersion='new';local.updated(new Map([['backendVersion','old']]));
+ assert.equal(local.result,null);assert.equal(local.selectedFiles.size,0);
+ local.result=payload;local.toggleFile('homeassistant/a',true);local.disconnectedCallback();assert.equal(local.selectedFiles.size,0);
+ local.result=payload;local.toggleFile('homeassistant/a',true);local.connection='unknown';local.updated(new Map([['connection','connected']]));assert.equal(local.selectedFiles.size,0);
+ local.connection='connected';local.result=payload;local.toggleFile('homeassistant/a',true);
+ await local.act('native_preview');assert.equal(local.result,null);assert.equal(local.selectedFiles.size,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert '<vaadin-details-summary slot="summary">${p.path}</vaadin-details-summary>' in component
-    assert '<pre>${p.patch}</pre>' in component
+    assert 'Raw Git patch: ${file.path}' in component
+    assert "<pre>${file.patch || 'No content patch.'}</pre>" in component
     assert 'unsafeHTML' not in component
     assert 'last_preview_paths' not in component
     assert 'last_save_preview_paths' not in component

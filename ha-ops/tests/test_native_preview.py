@@ -330,3 +330,121 @@ def test_aggregate_patch_limit_withholds_result(fixture):
     with mock.patch.object(repo,'_raw',output):
         with pytest.raises(PreviewFailure,match='Aggregate'):
             reader.read(source,['homeassistant/configuration.yaml','homeassistant/tracked-binary'])
+
+
+def source_bytes(repo, path, content):
+    (repo.root / path).write_bytes(content)
+    repo._raw(('add','--',path))
+    tree=repo._raw(('write-tree',)).strip().decode()
+    return repo._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-m','Intraline source')).strip().decode()
+
+
+@pytest.mark.parametrize('old,new', [
+    (b'alpha 10 middle omega 30\n',b'beta 20 middle delta 40\n'),
+    (b'  indent\ttext\r\n',b'    indent text\r\n'),
+    ('café 😀 漢字 é\n'.encode(),'cafè 😎 汉字 é\n'.encode()),
+    (b'--- old ~ +++ Binary files fake\nGIT binary patch\n',b'--- new ~ +++ Binary files text\nGIT binary patch\n'),
+    (b'line with newline\n',b'line with newline'),
+    (b'line no newline',b'line no newline\n'),
+    (b'old \xff bytes\n',b'new \xfe bytes\n'),
+    (b'\0binary old',b'\0binary new'),
+])
+def test_git_intraline_raw_fidelity_and_honest_fallback(fixture,old,new):
+    root,repo,_source,reader=fixture
+    path='homeassistant/configuration.yaml'
+    source=source_bytes(repo,path,old)
+    (root/path).write_bytes(new)
+    before=snapshot(root),snapshot(repo.git_dir)
+    result=reader.read(source,[path]).patches[0]
+    expected=repo._raw(('diff','--no-ext-diff','--no-textconv','--no-renames','--no-color','--binary','--full-index','--no-relative','--src-prefix=a/','--dst-prefix=b/',source,'--',path))
+    assert result.patch==expected
+    assert (snapshot(root),snapshot(repo.git_dir))==before
+    presentation=result.intraline
+    if b'\0' in old or b'\xff' in old or old.rstrip(b'\n')==new.rstrip(b'\n'):
+        assert presentation['status']=='unavailable'
+    else:
+        assert presentation['status']=='available',presentation
+        runs=[run for hunk in presentation['hunks'] for run in hunk['runs']]
+        assert any(r['kind']=='added' for r in runs)
+        assert any(r['kind']=='removed' for r in runs)
+        assert '\ufffd' not in ''.join(r['text'] for r in runs)
+        if b'middle' in old:
+            assert len([r for r in runs if r['kind']=='added'])>=3
+            assert any('middle' in r['text'] and r['kind']=='context' for r in runs)
+
+
+def test_intraline_new_deleted_unchanged_and_mode_only(fixture):
+    root,repo,source,reader=fixture
+    (root/'homeassistant/new.yaml').write_text('new <script> literal\n')
+    (root/'homeassistant/nested/deleted.yaml').unlink()
+    (root/'homeassistant/configuration.yaml').chmod(0o755)
+    result={p.path:p for p in reader.read(source,['homeassistant/new.yaml','homeassistant/nested/deleted.yaml','homeassistant/configuration.yaml','homeassistant/tracked-binary']).patches}
+    assert result[b'homeassistant/new.yaml'].intraline['status']=='available'
+    assert result[b'homeassistant/nested/deleted.yaml'].intraline['status']=='available'
+    assert result[b'homeassistant/configuration.yaml'].intraline['status']=='unavailable'
+    assert result[b'homeassistant/tracked-binary'].intraline['status']=='unchanged'
+
+
+@pytest.mark.parametrize('content',[b'',b'@@ -1 +1 @@\n+missing headers\n~\n',b'diff --git a/a b/a\n@@ -1 +1 @@\n+truncated',b'diff --git a/a b/a\n@@ -1 +1 @@\n?invalid\n',b'diff --git a/a b/a\n@@ -1 +1 @@\n+\xff\n~\n'])
+def test_porcelain_parser_refuses_malformed_without_guessed_fragments(content):
+    assert native_preview.parse_porcelain(content)['status']=='unavailable'
+
+
+def test_porcelain_markers_cr_and_run_bound():
+    raw=b'diff --git a/a b/a\n@@ -1 +1 @@\n--- literal\n+++ literal\n ~\n+\t\r\n~\n'
+    result=native_preview.parse_porcelain(raw)
+    assert result['status']=='available'
+    runs=result['hunks'][0]['runs']
+    assert [r['text'] for r in runs]==['-- literal','++ literal','~','\t\r','\n']
+    with mock.patch.object(native_preview,'MAX_PRESENTATION_RUNS',1):
+        with pytest.raises(PreviewFailure,match='run limit'):
+            native_preview.parse_porcelain(raw)
+
+
+def test_second_read_failure_and_race_withhold_entire_preview(fixture):
+    root,repo,source,reader=fixture
+    path='homeassistant/configuration.yaml'
+    (root/path).write_text('changed\n')
+    original=repo._raw
+    def fail(command,*args,**kwargs):
+        if '--word-diff=porcelain' in command:
+            raise GitFailure('Presentation timed out')
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',fail):
+        with pytest.raises(GitFailure,match='timed out'):
+            reader.read(source,[path])
+    def mutate(command,*args,**kwargs):
+        result=original(command,*args,**kwargs)
+        if '--word-diff=porcelain' in command:
+            (root/path).write_text('swapped after both reads\n')
+        return result
+    with mock.patch.object(repo,'_raw',mutate):
+        with pytest.raises(PreviewFailure,match='changed during'):
+            reader.read(source,[path])
+
+
+def test_combined_raw_and_word_reads_share_aggregate_limit(fixture):
+    root,repo,source,reader=fixture
+    original=repo._raw
+    def large(command,*args,**kwargs):
+        if 'diff' in command:
+            return b'x'*(768*1024)
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',large):
+        with pytest.raises(PreviewFailure,match='Aggregate'):
+            reader.read(source,['homeassistant/configuration.yaml','homeassistant/nested/deleted.yaml','homeassistant/tracked-binary'])
+
+
+def test_index_change_during_word_read_is_refused(fixture):
+    root,repo,source,reader=fixture
+    path='homeassistant/configuration.yaml'
+    (root/path).write_text('modified text\n')
+    original=repo._raw
+    def mutate(command,*args,**kwargs):
+        output=original(command,*args,**kwargs)
+        if '--word-diff=porcelain' in command:
+            original(('update-index','--assume-unchanged','--',path))
+        return output
+    with mock.patch.object(repo,'_raw',mutate):
+        with pytest.raises(PreviewFailure,match='preparation required'):
+            reader.read(source,[path])

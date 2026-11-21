@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1007 total); remaining
+pytest items including the preview decision guards (1026 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (1007 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 303 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation and read-only public Preview; isolated local fixtures, no live HA |
+| Native workflow | `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 322 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing and page-local file choices; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -127,3 +127,25 @@ redundancy is demonstrated at the same boundary. Check stable collection and
 run focused groups independently after moving imports or fixtures. Run the
 full suite for scheduling/isolation changes, and avoid rerunning it immediately
 before an authorized push when the unchanged hook will run the same gate.
+
+
+## Native display change dependencies
+
+The current intraline/file-choice contour is 140 collected items:
+
+```sh
+python3 -m pytest -n auto ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py ha-ops/tests/test_preview_decisions.py
+```
+
+`native_preview` exercises actual host Git, strict porcelain framing/UTF-8,
+raw patch fidelity, combined output limits and races across both reads.
+`native_workflow` checks exact eligible file/parent metadata associations and
+read-only fingerprints. `native_ui` requires Node for the real component's
+page-local choice lifecycle and synthetic-disabled-event guards. The existing
+preview decision module checks adjacent legacy client behavior with inert
+Lit/Vaadin imports. These logic checks do not replace the Shared MCP rendered
+native flow documented in the browser README. Node/Git unavailability is an
+explicit unverified environment, not a successful visual or integration check.
+Select one integration owner for this final affected matrix; broaden when
+common command/transport dependencies actually change. Collection counts above
+were checked with `--collect-only`; collection does not execute the full suite.

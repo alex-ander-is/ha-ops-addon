@@ -137,3 +137,25 @@ stop only the recorded harness process and confirm its owned temporary root was
 removed. Preserve screenshots and result evidence outside release inputs.
 No live HA, real credentials, production network, App image qualification or
 native Save/Apply is covered by this local pilot.
+
+### Native intraline and local file choices
+
+Use the same actual App + Shared MCP flow above. Extend only the owned disposable
+fixture with a line containing several separated edits, literal script/marker
+text, valid same-source numeric metadata for a metadata-only file, and deleted,
+binary, new and unchanged files. Refresh source and confirm the folder scope.
+
+Verify all eligible file rows remain visible, including empty content patches.
+Git intraline fragments must show several added/removed spans without executing
+markup; binary/newline-only/unsupported presentation must retain an honest raw
+patch fallback. Expand **Raw Git patch: path** and **Associated parent metadata
+(observation only)** and inspect exact numeric values and missing history.
+
+All **Select file: path** controls start unchecked. Choose a content-changing
+file and a metadata-only file: inspect the local selected count, unchanged folder
+configuration, unchanged empty legacy approval paths, and zero HTTP/WebSocket
+traffic from those toggles. Evidence is never filtered by file choice. Test a
+synthetic change against a disabled checkbox: it must restore its prior value.
+Reload/new tab/reconnect and new/failed Preview must clear choices; unrelated
+baseline updates retain them. Inspect actual native file rows at desktop/mobile
+and with inherited HA dark variables. Choices authorize no Save/Apply operation.

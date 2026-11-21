@@ -22,6 +22,7 @@ class PreviewFailure(GitFailure):
 class PreviewPatch:
     path: bytes
     patch: bytes
+    intraline: object = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,48 @@ def _records(output):
     if output and not output.endswith(b'\0'):
         raise PreviewFailure('Malformed Git path framing')
     return output[:-1].split(b'\0') if output else []
+
+
+WORD_REGEX = '[[:alnum:]_]+|[^[:alnum:]_[:space:]]+|[[:space:]]'
+MAX_PRESENTATION_RUNS = 50000
+_HUNK = re.compile(br'@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@(?: .*)?')
+
+
+def parse_porcelain(output):
+    """Decode Git's LF-framed serialization; matching remains entirely Git's."""
+    unavailable = lambda reason: dict(status='unavailable', reason=reason, hunks=[])
+    if not output or not output.startswith(b'diff --git ') or not output.endswith(b'\n'):
+        return unavailable('Missing or truncated Git word-diff framing; inspect raw patch.')
+    hunks, current, count, changed = [], None, 0, False
+    headers = (b'diff --git ', b'index ', b'--- ', b'+++ ', b'new file mode ',
+               b'deleted file mode ', b'old mode ', b'new mode ')
+    try:
+        for line in output[:-1].split(b'\n'):
+            if _HUNK.fullmatch(line):
+                if current is not None and (not current['runs'] or current['runs'][-1]['kind'] != 'newline'):
+                    return unavailable('Incomplete Git word-diff hunk; inspect raw patch.')
+                current = dict(label=line.decode('utf-8', 'strict'), runs=[])
+                hunks.append(current)
+            elif current is None:
+                if not line.startswith(headers):
+                    return unavailable('Unsupported Git word-diff structure; inspect raw patch.')
+            else:
+                count += 1
+                if count > MAX_PRESENTATION_RUNS:
+                    raise PreviewFailure('Git intraline run limit exceeded')
+                if line == b'~':
+                    current['runs'].append(dict(kind='newline', text='\n'))
+                elif line[:1] in (b' ', b'+', b'-'):
+                    kind = {b' ': 'context', b'+': 'added', b'-': 'removed'}[line[:1]]
+                    changed = changed or kind != 'context'
+                    current['runs'].append(dict(kind=kind, text=line[1:].decode('utf-8', 'strict')))
+                else:
+                    return unavailable('Unsupported Git word-diff record; inspect raw patch.')
+        if not current or not current['runs'] or current['runs'][-1]['kind'] != 'newline' or not changed:
+            return unavailable('No changed word fragments; inspect raw patch for mode and end-of-file details.')
+        return dict(status='available', reason='Git word fragments are advisory; raw patch records exact line and end-of-file details.', hunks=hunks)
+    except UnicodeError:
+        return unavailable('Git word fragments are not valid UTF-8; inspect raw patch.')
 
 
 class NativePreview:
@@ -132,16 +175,31 @@ class NativePreview:
             total_bytes = 0
             for path in paths:
                 if entries[path] is not None:
-                    patch = self.git._raw(('diff',) + options + (full_commit, '--', os.fsdecode(path)))
+                    command = ('diff',) + options
+                    operands = (full_commit, '--', os.fsdecode(path))
+                    codes = (0,)
                 elif before[path][1]:
-                    patch = self.git._raw(('-C', str(self.git.root), 'diff', '--no-index') + options
-                                          + ('--', '/dev/null', os.fsdecode(path)), allowed_returncodes=(0, 1))
+                    command = ('-C', str(self.git.root), 'diff', '--no-index') + options
+                    operands = ('--', '/dev/null', os.fsdecode(path))
+                    codes = (0, 1)
                 else:
-                    patch = b''
+                    command = None
+                patch = self.git._raw(command + operands, allowed_returncodes=codes) if command else b''
                 total_bytes += len(patch)
                 if total_bytes > 4 * 1024 * 1024:
-                    raise PreviewFailure("Aggregate Preview output limit exceeded")
-                patches.append(PreviewPatch(path, patch))
+                    raise PreviewFailure('Aggregate Preview output limit exceeded')
+                if not patch:
+                    presentation = dict(status='unchanged', reason='No content patch; metadata observations remain available.', hunks=[])
+                elif b'\nGIT binary patch\n' in patch or any(line.startswith(b'Binary files ') for line in patch.split(b'\n')):
+                    presentation = dict(status='unavailable', reason='Binary patch; inspect raw Git patch.', hunks=[])
+                else:
+                    porcelain = self.git._raw(command + ('--word-diff=porcelain', '--word-diff-regex=' + WORD_REGEX) + operands,
+                                              allowed_returncodes=codes)
+                    total_bytes += len(porcelain)
+                    if total_bytes > 4 * 1024 * 1024:
+                        raise PreviewFailure('Aggregate Preview output limit exceeded')
+                    presentation = parse_porcelain(porcelain)
+                patches.append(PreviewPatch(path, patch, presentation))
             for path in paths:
                 self._check_index(path, entries[path])
             if any(_observe(self.git.root, path) != before[path] for path in paths):
