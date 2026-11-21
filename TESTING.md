@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1191 total); remaining
+pytest items including the preview decision guards (1238 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (1191 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 487 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
+| Native workflow | `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 534 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -43,7 +43,7 @@ python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
 # Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+python3 -m pytest -n auto ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -245,3 +245,48 @@ After-capacity freshness regressions mutate the pinned preparation, current
 deletion limit, effective lifecycle policy or worker version at the final returned
 capacity boundary. Pure capacity sampling has no nested guard; admission always
 finishes with a capacity-free fresh authority check before target effects.
+
+
+## Reachable history and exact Restore dependencies
+
+`test_native_history.py` covers disposable real root/merge/paged histories, exact
+reachable commit filtering, scoped private/unsupported paths, no-write browsing,
+same-commit metadata, raw binary/CRLF/EOL-filter behavior, metadata-only changes,
+creation/shared parents/deletion, strict stale selected/parent inputs, after-wait
+authority, partial known outputs, one-use/cross-review authority, restart, HA
+validation/reload failures and explicit rollback. `test_native_ui.py` also checks
+history/Restore selection and stale asynchronous review lifetime through the
+production component methods. Rendered Shared MCP evidence is still required.
+
+Use the owned primary-GID scratch/TMPDIR setup above. Developer iteration runs
+focused history/UI cases and changed shared Apply guards. One designated final
+integration owner runs the complete repository suite once after the sealed
+snapshot, plus actual Vaadin History, Restore Preview/confirmation/cancel and
+validation-failure/explicit-rollback flows. Other reviewers use focused probes.
+
+This macOS sandbox silently strips requested set-GID bits, even for the current
+UID/primary GID. The special-mode regression requires either exact successful
+readback or refusal with known-output explicit rollback; it never treats stripped
+bits as exact success. Supported numeric modes and raw-byte replacement are
+verified locally. Deployed Linux special-mode success remains unqualified; do
+not provision a VM or change privilege to satisfy this host-only test.
+
+
+The History/Restore transport regression starts an owned `127.0.0.1:0` Python
+HTTP server and always shuts it down. It uses the production handler with real
+Git/live fixtures, never production HA. A sandbox that blocks local socket bind
+must run these tests through the approved host/elevated local-network context;
+a bind permission error is unverified environment, not a successful HTTP proof.
+One class-level envelope probe covers every supported native WebSocket command's
+HTTP route, and two complete Restore failure/rollback cases cover direct and
+ingress-prefixed endpoints. This protects route registration as new native
+commands are added.
+
+The initial sealed complete gate executed 1,235 cases: 1,234 passed and one
+metadata consumer-allowlist case failed. Initial final-bundle rendered checks
+passed, but direct HTTP probes exposed the missing three route registrations.
+Correction verification therefore targets `test_native_history.py`,
+`test_native_metadata.py`, `test_client_contract.py` and existing server
+HTTP/ingress/envelope selectors. Reuse the initial unchanged executor/UI/full
+coverage; do not repeat the entire suite solely for the route tuple and the
+approved metadata consumer-set correction. New collection is 1,238 cases.

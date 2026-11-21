@@ -97,7 +97,7 @@ const t = (key, values = {}) => {
   return result;
 };
 const WS_COMMANDS = new Set([
-  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
+  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
   "preview", "save_preview", "apply", "save", "reset_git_state", "disk_usage",
   "deleted_devices_preview", "retained_devices_preview", "retained_devices_delete",
   "select_retained_device",
@@ -1095,7 +1095,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -1111,14 +1111,14 @@ class HaOpsNativePreview extends LitElement {
     vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
     vaadin-button[disabled]::part(label) { color:#7b838b; } .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
   `;
-  constructor() { super(); this.config = {}; this.folders = {}; this.expanded = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.scopeAck = false; this.saveConfirmOpen = false; this.saveMessage = ""; }
+  constructor() { super(); this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.folders = {}; this.expanded = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.scopeAck = false; this.saveConfirmOpen = false; this.saveMessage = ""; }
   get result() { return this._result; }
   set result(value) {
     const previous = this._result;
     this._result = value;
     if (previous !== value) { this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.requestUpdate?.('result', previous); }
   }
-  invalidateResult() { this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.displayEpoch++; }
+  invalidateResult() { this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.displayEpoch++; }
   connectedCallback() { super.connectedCallback?.(); this.invalidateResult(); }
   disconnectedCallback() { this.invalidateResult(); super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
@@ -1265,6 +1265,47 @@ class HaOpsNativePreview extends LitElement {
     } catch (error) { this.error = error.message; }
     finally { this.pending = false; }
   }
+  async loadHistory(offset=0) {
+    if (this.blocked || this.pending || this.dirty || !this.config?.prepared || !['connected','http'].includes(this.connection)) return;
+    const previous=this.history;
+    this.invalidateResult(); const epoch=this.displayEpoch; this.pending=true; this.error='';
+    try {
+      const value=await this.runCommand('native_history',offset ? {offset,source:previous?.source,scope:previous?.scope} : {});
+      if (epoch===this.displayEpoch && ['connected','http'].includes(this.connection)) this.history=value?.native_result || null;
+    } catch(error) {this.error=error.message;} finally {this.pending=false;}
+  }
+  async chooseHistory(commit) {
+    if (this.blocked || this.pending || !['connected','http'].includes(this.connection) || !this.history?.commits.some(row=>row.commit===commit)) return;
+    this.applyReview=null;this.applyConfirmOpen=false;this.historyDiff=null;this.historySelected=new Set();
+    const epoch=++this.displayEpoch;this.pending=true;this.error='';
+    try {
+      const value=await this.runCommand('native_history_diff',{commit});
+      if (epoch===this.displayEpoch && ['connected','http'].includes(this.connection)) this.historyDiff=value?.native_result || null;
+    } catch(error) {this.error=error.message;} finally {this.pending=false;}
+  }
+  toggleHistory(path,checked,checkbox) {
+    if (this.blocked || this.pending || !['connected','http'].includes(this.connection) || !this.historyDiff?.paths.includes(path)) {if(checkbox)checkbox.checked=this.historySelected.has(path);return;}
+    const selected=new Set(this.historySelected);if(checked)selected.add(path);else selected.delete(path);
+    this.historySelected=selected;this.applyReview=null;this.applyConfirmOpen=false;
+  }
+  async reviewRestore() {
+    if (this.blocked || this.pending || this.dirty || !this.historyDiff || !this.historySelected.size || !['connected','http'].includes(this.connection)) return;
+    const epoch=this.displayEpoch,diff=this.historyDiff;this.applyReview=null;this.applyConfirmOpen=false;this.applyAck=false;this.applyParentsAck=false;this.applyBackupAck=false;this.pending=true;this.error='';
+    try {
+      const value=await this.runCommand('native_review_restore',{commit:diff.commit,selected:[...this.historySelected]});
+      if(epoch===this.displayEpoch && diff===this.historyDiff && ['connected','http'].includes(this.connection))this.applyReview=value?.native_result?.review_id ? value.native_result : null;
+    }catch(error){this.error=error.message;}finally{this.pending=false;}
+  }
+  historyTemplate(blocked) {
+    return html`<vaadin-button data-testid="native-history" ?disabled=${blocked || this.dirty || !this.config?.prepared} @click=${()=>this.loadHistory()}>Git History</vaadin-button>
+      ${this.history ? html`<h3>Reachable Git history</h3><p>Prepared source: <code>${this.history.source}</code></p>
+        ${this.history.commits.map(row=>html`<p><vaadin-button ?disabled=${blocked} @click=${()=>this.chooseHistory(row.commit)}>${row.subject} — ${row.date}</vaadin-button> <code>${row.commit}</code></p>`)}
+        ${this.history.next_offset!==null ? html`<vaadin-button ?disabled=${blocked} @click=${()=>this.loadHistory(this.history.next_offset)}>Next history page</vaadin-button>`:html`<p>End of reachable history.</p>`}`:nothing}
+      ${this.historyDiff ? html`<h3>Historical raw Git diff</h3><p>${this.historyDiff.semantics}: <code>${this.historyDiff.commit}</code></p><pre>${this.historyDiff.patch || 'No selected-scope content changes in this commit.'}</pre>
+        <h4>Choose exact Restore files</h4><p>Restore replaces newer selected edits with this historical state. Files absent in the selected commit are deleted. Other files remain unchanged.</p>
+        ${this.historyDiff.paths.map(path=>html`<p><vaadin-checkbox .label=${`Restore file: ${path}`} .checked=${this.historySelected.has(path)} ?disabled=${blocked} @change=${e=>this.toggleHistory(path,e.target.checked,e.target)}></vaadin-checkbox></p>`)}
+        <vaadin-button data-testid="native-review-restore" ?disabled=${blocked || !this.historySelected.size} @click=${()=>this.reviewRestore()}>Restore Preview</vaadin-button>`:nothing}`;
+  }
   applyAttributesText(rows) {
     const mode = value => typeof value === 'number' ? value.toString(8).padStart(4,'0') : value;
     return JSON.stringify((rows || []).map(row => ({...row,current:row.current ? {...row.current,mode:mode(row.current.mode)} : null,
@@ -1303,18 +1344,18 @@ class HaOpsNativePreview extends LitElement {
     catch (error) { this.error = error.message; } finally { this.pending = false; }
   }
   applyTemplate(blocked) {
-    const review = this.applyReview, operation = this.config?.apply_operation;
+    const review = this.applyReview, operation = this.config?.apply_operation; const restore=review?.write_policy==='restore';
     return html`${this.result ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
-      ${review ? html`<h3>Review Apply to Home Assistant</h3><p>${review.message}</p><p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
+      ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p><p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Separate parent attribute group</h4><pre>${this.applyAttributesText(review.parent_changes)}</pre>
         <vaadin-checkbox label="Approve displayed parent attribute deltas and required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>
-        <vaadin-checkbox label="Approve displayed file attribute deltas and required creation attributes" .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>
+        <vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>
         <p>Backup admission: ${review.backup_status}</p>
-        ${review.backup_warning ? html`<vaadin-checkbox label="Continue without a fresh backup for this reviewed Apply" .checked=${this.applyBackupAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyBackupAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
-        <vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>Confirm Apply</vaadin-button>
-        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} header="Apply reviewed patch?" confirm-text="Apply to Home Assistant" cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; }} @confirm=${() => this.confirmApply()}><p>Apply only this immutable patch and explicitly approved attributes. A recovery point is captured first.</p></vaadin-confirm-dialog>` : nothing}
-      ${operation ? html`<p>Native Apply ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
-        <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>Inspect Apply</vaadin-button>
+        ${review.backup_warning ? html`<vaadin-checkbox .label=${restore ? 'Continue without a fresh backup for this exact Restore' : 'Continue without a fresh backup for this reviewed Apply'} .checked=${this.applyBackupAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyBackupAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
+        <vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button>
+        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} A recovery point is captured first.</p></vaadin-confirm-dialog>` : nothing}
+      ${operation ? html`<p>Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
+        <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
         <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
         <vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}
       ${this.applyMessage ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
@@ -1370,7 +1411,7 @@ class HaOpsNativePreview extends LitElement {
         <p class="muted">File choices stay on this page until Review Save; only a separate explicit confirmation authorizes publication. All file and parent evidence remains visible. Raw Git patch records exact line and end-of-file details; Git normalization applies.</p>
         ${this.fileRows()}
       </section>` : nothing}
-      ${this.saveTemplate(blocked)}${this.applyTemplate(blocked)}
+      ${this.historyTemplate(blocked)}${this.saveTemplate(blocked)}${this.applyTemplate(blocked)}
       <vaadin-confirm-dialog .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}><p>Include recursively: ${this.draft.include.join(', ') || '(none)'}</p><p>Exclude recursively: ${this.draft.exclude.join(', ') || '(none)'}</p><p>This stores folder configuration only.</p></vaadin-confirm-dialog>`;
   }
 }

@@ -31,6 +31,8 @@ class NativeWorkflow:
         self.save = NativeSave(self)
         from native_apply import NativeApply
         self.apply = NativeApply(self)
+        from native_history import NativeHistory
+        self.history = NativeHistory(self)
 
     @contextmanager
     def publication_transport(self, options):

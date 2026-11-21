@@ -24,6 +24,7 @@ class NativeApply:
         self.w = workflow
         self.reviewed = None
         self.epoch = 0
+        self.strict = None
         self.checkpoint = lambda phase: None
 
     def clear_review(self):
@@ -99,15 +100,42 @@ class NativeApply:
 
     def _guard(self, ctx, record, recovery=False):
         if record.get('phase') in {'before_live_write','rolling_back'} and 'reserve_bytes' in record:
-            return self._admit_capacity(ctx,record,record['reserve_bytes'],recovery)
-        return self._fresh_guard(ctx,record,recovery)
+            result = self._admit_capacity(ctx,record,record['reserve_bytes'],recovery)
+        else: result = self._fresh_guard(ctx,record,recovery)
+        self._strict_check(record)
+        return result
 
     def _admit_capacity(self,ctx,record,sizes,recovery=False):
         self._fresh_guard(ctx,record,recovery)
         self._capacity(ctx,record,sizes)
         # Capacity is a blocking observation, never an authority boundary.
         # Its returned facts must be followed by fresh source/options/owner.
-        return self._fresh_guard(ctx,record,recovery)
+        result=self._fresh_guard(ctx,record,recovery)
+        self._strict_check(record)
+        return result
+
+    def _strict_check(self,record):
+        if self.strict and self.strict['operation_id']==record['operation_id']:
+            self._expect_parents(self.strict['parents'])
+            if self._capture(record['paths'])!=self.strict['current']:raise GitFailure('Restore selected inputs changed after wait; new review required')
+
+    def _remember_expected(self):
+        if not self.strict:return
+        record=self.strict['record'];ctx=self.strict['ctx']
+        record['output']=self._public_state(self.strict['current'])
+        record['output_ids']={path:None if value is None else value['identity'] for path,value in self.strict['current'].items()}
+        record['parent_output']=dict(self.strict['parents'])
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+
+    def _advance_file(self,path,value):
+        if self.strict:
+            self.strict['current'][path]=value
+            self._remember_expected()
+
+    def _advance_parent(self,path,value):
+        if self.strict:
+            self.strict['parents'][path]=value
+            self._remember_expected()
 
     def _fresh_guard(self, ctx, record, recovery=False):
         operation = ctx.operation_store.native_apply_ownership(record['operation_id'], record['generation'], record.get('recovery_generation', record['generation']) if recovery else record['generation'])
@@ -276,6 +304,7 @@ class NativeApply:
         key='rollback_parents' if recovery else 'created_parents'
         record.setdefault(key,{})[path]=value['identity']
         if not recovery:record.setdefault('created_parent_states',{})[path]=self._attrs_only(value)
+        self._advance_parent(path,value)
         self._guard(ctx,record,recovery)
         self._expect_parents({path:value})
         self._phase(ctx,record,record['phase'],recovery)
@@ -296,7 +325,10 @@ class NativeApply:
                 if [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Parent descriptor identity changed')
             check();os.fchown(fd,attrs['uid'],attrs['gid'])
             info=os.fstat(fd);expected=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
-            check();os.fchmod(fd,attrs['mode']);expected['mode']=attrs['mode'];check()
+            self._advance_parent(path,expected)
+            check();os.fchmod(fd,attrs['mode'])
+            expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_parent(path,expected);check()
+            if expected['mode']!=attrs['mode']:raise GitFailure('Exact parent mode is unsupported by this filesystem/runtime')
             return expected
 
     def _install_apply_parents(self,ctx,record,parents):
@@ -354,14 +386,21 @@ class NativeApply:
         self._phase(ctx,record,'ready')
 
     def execute(self, ctx, payload, command_id):
+        try:return self._execute(ctx,payload,command_id)
+        finally:self.strict=None
+
+    def _execute(self, ctx, payload, command_id):
         review=self.reviewed;self.clear_review()
         if not review or set(payload)!={'review_id','metadata_ack','backup_ack','parents_ack'} or payload['review_id']!=review['nonce'] or type(payload['metadata_ack']) is not bool or type(payload['backup_ack']) is not bool or type(payload['parents_ack']) is not bool:
             raise GitFailure('Apply review expired; review again')
         if review['version']!=ctx.addon_version() or review['generation']!=ctx.read_state()['operation_generation']:
             raise GitFailure('Apply review generation changed')
         if review['file_metadata_required'] and not payload['metadata_ack'] or review['parent_required'] and not payload['parents_ack']:raise GitFailure('Required creation file/parent metadata must be explicitly approved')
-        record={key:value for key,value in review.items() if key not in ('patch','nonce')}
+        restore=review.get('write_policy')=='restore'
+        record={key:value for key,value in review.items() if key not in ('patch','nonce','targets','review_current','review_parents')}
+        if restore:self.strict=dict(operation_id=command_id,current=dict(review['review_current']),parents=dict(review['review_parents']))
         record.update(operation_id=command_id,phase='admission',patch=base64.b64encode(review['patch']).decode(),metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
+        if restore:self.strict.update(record=record,ctx=ctx)
         self._guard(ctx,record)
         ctx.enforce_apply_limits(ctx.load_options(),{'deletions':sum(row['deletion'] for row in record['attributes'])})
         self._guard(ctx,record)
@@ -369,7 +408,8 @@ class NativeApply:
         if policy!=review['backup_policy'] or status=='unavailable' or status in {'missing','stale'} and not (review['backup_status'] in {'missing','stale'} and payload['backup_ack']):
             raise GitFailure('Fresh backup unavailable; explicit new review/backup acknowledgement required')
         record['backup_policy']=policy
-        self._check(review['patch']);self._guard(ctx,record)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
         current=self._capture(record['paths']);self._guard(ctx,record)
         parents=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
         for row in record['attributes']:
@@ -385,13 +425,16 @@ class NativeApply:
         self._admit_capacity(ctx,record,record['reserve_bytes'])
         self._phase(ctx,record,'snapshotting')
         self._snapshot(ctx,record,current,parents)
-        self._check(review['patch']);self._guard(ctx,record)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
         if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents: raise GitFailure('Prewrite snapshot input changed; recovery retained')
         self._phase(ctx,record,'before_live_write')
         self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
         if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents:raise GitFailure('Prewrite snapshot became stale after wait')
+        if restore:return self._execute_restore(ctx,record,review)
         self._create_apply_parents(ctx,record)
-        self._check(review['patch']);self._guard(ctx,record)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
         self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
         if self._capture(record['paths'])!=current:raise GitFailure('Selected prewrite bytes changed after applicability wait')
         self._expect_parents({path:value for path,value in parents.items() if value is not None})
@@ -429,6 +472,78 @@ class NativeApply:
         self._finish(ctx,record,'Apply validated')
         return dict(message='Apply validated',applied=True)
 
+    def _install_raw(self,ctx,record,path,raw,attrs,parents,expected,recovery=False):
+        """One owned raw installer for Restore and explicit rollback."""
+        parent,_,leaf=path_bytes(path).rpartition(b'/')
+        def guard():
+            self._guard(ctx,record,recovery)
+            self._expect_parents(parents)
+        if raw is None and expected is None:
+            guard();self._expect_file(path,None)
+            return None
+        with directory_at(self.w.git.root,parent) as directory:
+            if raw is None:
+                guard();self._expect_file(path,expected)
+                if expected is not None:os.unlink(leaf,dir_fd=directory)
+                self._advance_file(path,None)
+                return None
+            name=('.ha-ops-apply-'+secrets.token_hex(12)).encode();temporary_identity=None
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+            try:
+                with os.fdopen(fd,'wb') as output:
+                    info=os.fstat(output.fileno());temporary_identity=[info.st_dev,info.st_ino]
+                    output.write(raw);output.flush();os.fsync(output.fileno())
+                guard();self._expect_file(path,expected)
+                info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or [info.st_dev,info.st_ino]!=temporary_identity:raise GitFailure('Owned temporary file replaced; preserve unknown entry')
+                os.rename(name,leaf,src_dir_fd=directory,dst_dir_fd=directory)
+                installed=self._capture([path])[path]
+                if installed is None or installed['identity']!=temporary_identity or installed['raw']!=raw:raise GitFailure('Installed raw file changed before attributes')
+                self._advance_file(path,installed)
+            finally:
+                try:
+                    info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                    if temporary_identity==[info.st_dev,info.st_ino]:os.unlink(name,dir_fd=directory)
+                except FileNotFoundError:pass
+        self._attrs(path,attrs,guard,expected=installed)
+        guard()
+        observed=self._capture([path])[path]
+        if observed is None or observed['raw']!=raw or self._attrs_only(observed)!=self._attrs_only(attrs):raise GitFailure('Raw installed file readback mismatch')
+        return observed
+
+    def _record_restore_output(self,ctx,record):
+        self._remember_expected()
+        self._phase(ctx,record,record['phase'])
+
+    def _execute_restore(self,ctx,record,review):
+        self._record_restore_output(ctx,record)
+        for row in sorted(record['parent_rows'],key=lambda row:row['path'].count('/')):
+            if row['creation'] and row['target']:
+                self._mkdir_owned(ctx,record,row['path'],expected_parents=self.strict['parents'])
+                self._record_restore_output(ctx,record)
+        for path,target in review['targets'].items():
+            self._guard(ctx,record)
+            self._install_raw(ctx,record,path,None if target is None else target['raw'],target,self.strict['parents'],self.strict['current'][path])
+            self._record_restore_output(ctx,record)
+        for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
+            if row['target'] and (row['creation'] or row['changes']):
+                attrs={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
+                self._parent_attrs(ctx,record,row['path'],attrs,expected=self.strict['parents'][row['path']])
+                self._record_restore_output(ctx,record)
+        self._phase(ctx,record,'validating')
+        ctx.do_core_check();self._guard(ctx,record)
+        self._reload_after_validation(ctx,record)
+        self._guard(ctx,record)
+        for path,target in review['targets'].items():
+            actual=self.strict['current'][path]
+            if (target is None)!=(actual is None) or target is not None and (actual['raw']!=target['raw'] or self._attrs_only(actual)!=self._attrs_only(target)):raise GitFailure('Exact Restore postcondition failed')
+        for row in record['parent_rows']:
+            if row['target']:
+                target={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
+                if self._attrs_only(self.strict['parents'][row['path']])!=target:raise GitFailure('Exact Restore parent postcondition failed')
+        self._finish(ctx,record,'Exact Restore validated')
+        return dict(message='Exact Restore validated',applied=True,write_policy='restore',target_commit=review['target_commit'])
+
     def _attrs(self,path,value,guard=lambda:None,expected=None):
         parent,_,leaf=path_bytes(path).rpartition(b'/')
         if expected is None:expected=self._capture([path])[path]
@@ -441,7 +556,10 @@ class NativeApply:
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Unsafe/changed attribute descriptor')
                 check();os.fchown(fd,value['uid'],value['gid'])
                 info=os.fstat(fd);expected=dict(expected,uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode))
-                check();os.fchmod(fd,value['mode']);expected['mode']=value['mode'];check()
+                self._advance_file(path,expected)
+                check();os.fchmod(fd,value['mode'])
+                expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_file(path,expected);check()
+                if expected['mode']!=value['mode']:raise GitFailure('Exact file mode is unsupported by this filesystem/runtime')
             finally:os.close(fd)
 
     def _recovery(self,ctx,operation_id):
@@ -533,7 +651,7 @@ class NativeApply:
             current,before,parents,captured=self._recovery_inputs(ctx,record);available=True;reason=''
         except GitFailure as error:
             current=self._public_state(self._capture(record['paths']));available=False;reason=str(error)
-        return dict(message='Apply recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
+        return dict(message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
 
     def resolve(self,ctx,operation_id,rollback):
         self.clear_review()
@@ -553,36 +671,10 @@ class NativeApply:
             for path,entry in record['manifest'].items():
                 if current[path]==before[path]:continue
                 self._guard(ctx,record,True)
-                parent,_,leaf=path_bytes(path).rpartition(b'/')
-                if entry is None:
-                    with directory_at(self.w.git.root,parent) as directory:
-                        self._guard(ctx,record,True)
-                        self._expect_parents(parents)
-                        self._expect_file(path,captured[path])
-                        os.unlink(leaf,dir_fd=directory)
-                    record.setdefault('restored_files',{})[path]=None
-                else:
-                    raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT);self._guard(ctx,record,True)
-                    with directory_at(self.w.git.root,parent) as directory:
-                        name=('.ha-ops-apply-'+secrets.token_hex(12)).encode()
-                        fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
-                        try:
-                            with os.fdopen(fd,'wb') as output:
-                                output.write(raw);output.flush();os.fsync(output.fileno())
-                                temporary_info=os.fstat(output.fileno());temporary_identity=[temporary_info.st_dev,temporary_info.st_ino]
-                            self._guard(ctx,record,True)
-                            self._expect_parents(parents)
-                            self._expect_file(path,captured[path])
-                            os.rename(name,leaf,src_dir_fd=directory,dst_dir_fd=directory)
-                        finally:
-                            try:os.unlink(name,dir_fd=directory)
-                            except FileNotFoundError:pass
-                    installed=self._capture([path])[path]
-                    if installed is None or installed['identity']!=temporary_identity or installed['raw']!=raw:raise GitFailure('Installed rollback file changed before attributes')
-                    self._attrs(path,entry,lambda:self._guard(ctx,record,True),expected=installed);self._guard(ctx,record,True)
-                    observed=self._capture([path])[path]
-                    if self._public_state({path:observed})[path]!=before[path]:raise GitFailure('Rollback file readback mismatch')
-                    record.setdefault('restored_files',{})[path]=observed['identity']
+                raw=None if entry is None else self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
+                captured[path]=observed
+                record.setdefault('restored_files',{})[path]=None if observed is None else observed['identity']
                 self._phase(ctx,record,'rolling_back',True)
             for path,original in sorted(record['parent_manifest'].items(),key=lambda item:-item[0].count('/')):
                 self._guard(ctx,record,True)

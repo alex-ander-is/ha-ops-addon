@@ -18,7 +18,8 @@ mutations use the existing durable command claim and operation lock.
 | Publication M20-M21 | Prove recorded C has sole parent R and R is ancestor; exact `push --porcelain --no-tags --recurse-submodules=no --force-with-lease=refs/heads/B:R -- remote C:refs/heads/B`; explicit `ls-remote` inspection | Lease enforces expected R atomically; immutable sole-parent proof enforces fast-forward ancestry. Push launches once. Uncertain response retains fence; Inspect never retries publication. |
 | Ordinary Apply M23-M26, isolated qualification | `G apply --check --binary <approved patch>`; capture pre-write bytes/current attributes; `G apply --binary <same patch>`; approved metadata deltas | Selected approved patch only, including add/delete/binary. No `--index`, `--cached`, reject, 3way or conflict markers. Preserve compatible edits and unapproved current attributes across inode replacement. Current compatible-edit/file-parent/absence fixtures qualify ordinary paths; stop-dependent gates remain. No blanket whole-file hash refusal. |
 | Apply recovery M24/M28, isolated qualification | `hash-object -w --stdin --no-filters`, `mktree`, `commit-tree`; absent-only owned recovery ref | Stash-create prototype omitted untracked/full attributes. Small raw file/absence and parent manifest preserve current prewrite bytes/07777/UID/GID without ordinary-index changes. No stash push or whole-tree reset. |
-| Exact Restore M30, future | Pin reachable `R`; check selected-input freshness; scoped `G restore --source=R --worktree -- P` or qualified Git blob write; install matching reviewed metadata | Selected exact content/existence/attributes; unselected paths unchanged. Distinct Preview/confirmation plus shared HA safeguards/recovery. Deletion/parents/runtime proof pending. |
+| Reachable history M29, local qualification | Bounded `G log R`; exact commit type and `merge-base --is-ancestor C R`; first-parent `G diff` or root `diff-tree`, scoped before patch reads | Read-only reachable commits and safe raw diffs. Continuations bind source, scope and index; no reflog, recovery-ref enumeration or separate history database. |
+| Exact Restore M30, local qualification | Pin reachable `C`; exact `cat-file blob <OID>`; raw Git no-index review of captured current/target bytes; shared owned raw installer and matching same-C metadata | Separate Restore Preview/confirmation replaces selected raw bytes/existence and required UID/GID/07777. Strict selected/parent freshness, unchanged index/omitted files, common Apply safeguards and explicit raw recovery. Deployed runtime qualification remains pending. |
 
 The foundation is unimported by production. Disposable host proofs do not
 qualify deployed Linux Git, SSH/HTTPS authentication, metadata writes, mounts,
@@ -304,3 +305,63 @@ Capacity admission finishes by refreshing operation ownership, actual bindings,
 source/scope/index, current worker version, effective policies and deletion limits.
 The final freshness check contains no capacity tail. Recovery retains the same
 near-effect exact file/parent expectations; unknown changed state stays fenced.
+
+
+## Reachable history and exact historical Restore
+
+`native_history` lists at most 50 commits reachable from the current prepared
+source, with explicit continuation. `native_history_diff` accepts only an exact
+lowercase commit OID proven reachable from that source. Its raw Git diff is
+first-parent to selected commit, or the root diff for a root commit. Both sides
+are filtered to confirmed safe regular managed paths before requesting patches;
+private, unsupported, opaque and excluded entries never enter the raw response.
+Browsing performs no object, ref, index or live writes.
+
+`native_review_restore` accepts the selected commit and exact selected files,
+including target-only historical files and reviewed live-file deletions. Its
+response-local nonce binds the current preparation, scope, index, mounts,
+generation/version, policies and exact selected/parent observations. All target
+file metadata and every required parent record must belong to that same commit;
+missing metadata is unavailable, never substituted from current source or live.
+Deletion does not invent file metadata or remove existing directories.
+
+**Restore Preview** shows raw Git comparisons of captured bytes without repository
+filters, numeric file/parent attributes and the warning that newer selected edits
+will be replaced. **Confirm exact Restore** requires all target file attributes,
+reviewed required parent changes and any applicable backup warning. Its existing
+`native_apply` payload carries only the one-use nonce and typed acknowledgements;
+clients cannot choose policy, target or paths at confirmation. Ordinary Apply
+continues to use its compatible Git patch semantics.
+
+Restore uses the same operation ownership, lock, read-only backup admission,
+current limits/capacity, HA check/reload and raw pre-operation recovery snapshot.
+A shared descriptor-relative installer writes exact raw blobs and is also used by
+explicit rollback. Every returned wait refreshes authority and strict selected
+state; expected state advances only after proven own effects. Known bytes,
+identities and actual numeric attributes are recorded incrementally. Requested
+attributes are never reported as applied before descriptor readback. A runtime
+that silently strips special mode bits refuses exact success and retains known
+output for explicit recovery. An unprovable effect-to-evidence crash gap or
+unknown file/parent/child remains fenced for manual resolution.
+
+Restart/reconnect restores diagnostics and explicit **Inspect Restore**, **Roll
+Back** or **Leave as Is** actions, never an approval or replay. No automatic
+system backup, checkout/reset, live install or additional access channel is added.
+Core-stop/restart, `.storage` and App-service targets remain unqualified/disabled.
+Host fixtures and the disposable actual Vaadin flow establish local behavior;
+deployed Linux ownership/full-mode and HA lifecycle qualification remains pending.
+
+
+History and Restore review use the same HTTP/WebSocket command protocol as the
+other native operations: `/native-history`, `/native-history-diff` and
+`/native-review-restore` accept exact command envelopes, including under the
+existing ingress prefix. Confirmation and recovery retain `/native-apply`,
+`/native-inspect-apply` and `/native-rollback-apply`. The transport regression
+checks every native command's HTTP registration and exercises the complete
+Restore failure/inspection/rollback path over direct and ingress-prefixed HTTP.
+
+The initial complete integration gate reported 1,234 passes and one existing
+metadata consumer-guard failure; separate HTTP probes found the three missing
+route registrations. The correction changes those registrations and the
+approved Manifest consumer set only. Existing final-bundle Vaadin and shared
+executor proofs are reused; independent correction retests establish closure.

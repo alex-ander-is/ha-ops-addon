@@ -404,7 +404,7 @@ def job_action(target):
 
 PREVIEW_CONSUMING_ACTIONS = {"save", "apply"}
 WS_MUTATING_COMMANDS = {
-    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
     "preview",
     "save_preview",
     "apply",
@@ -762,8 +762,8 @@ def native_snapshot(ctx, options):
             selection = None
         prepared = evidence.get("prepared") if isinstance(evidence.get("prepared"),dict) else {}
         return dict(confirmed=selection is not None, selection=selection, prepared=False, source=prepared.get("source"),
-                    error="Native Apply requires explicit recovery" if operation.get("phase") == "recovery_required" else "",
-                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),
+                    error=("Native exact Restore requires explicit recovery" if evidence.get("write_policy")=="restore" else "Native Apply requires explicit recovery") if operation.get("phase") == "recovery_required" else "",
+                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),
                         available=operation.get("phase")=="recovery_required" and not others and not job_is_running(ctx)))
     if operation.get("command") == "native_save":
         evidence = operation.get("evidence") or {}
@@ -1183,6 +1183,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 workflow.apply.clear_review()
                 result = workflow.save.review(ctx.load_options(), envelope_payload["selected"], envelope_payload["subject"],
                                               ctx.read_state().get("operation_generation"), ctx.addon_version())
+            elif command in {"native_history", "native_history_diff", "native_review_restore"}:
+                workflow.save.clear_review(); workflow.apply.clear_review()
+                if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
+                elif command == "native_history_diff":result=workflow.history.diff(ctx,envelope_payload)
+                else:
+                    if set(envelope_payload)!={"commit","selected"}:raise ValueError("Exact historical commit and selected paths required")
+                    result=workflow.history.review(ctx,envelope_payload["commit"],envelope_payload["selected"])
             elif command == "native_review_apply":
                 if set(envelope_payload) != {"selected"}: raise ValueError("Exact selected Apply files required")
                 workflow.save.clear_review()
@@ -1228,7 +1235,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
-            if locked and command in {"native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
+            if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
                 ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.
     if command in {"select_internal_ids", "select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))
@@ -1322,7 +1329,7 @@ def ingress_route(path, *endpoints):
 GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/diff-get", "/internal-ids-diff-get", "/conflict-diff-get", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = (
-    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply",
+    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",

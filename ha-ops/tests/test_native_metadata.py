@@ -248,6 +248,6 @@ def test_frozen_records_and_no_production_caller():
     with pytest.raises(FrozenInstanceError):
         value.entries[0].mode = 0
     for file in Path(metadata.__file__).parent.rglob('*.py'):
-        if file.name not in {'native_metadata.py', 'native_workflow.py', 'native_save.py'}:
+        if file.name not in {'native_metadata.py', 'native_workflow.py', 'native_save.py', 'native_history.py'}:
             assert 'import native_metadata' not in file.read_text()
             assert 'from native_metadata import' not in file.read_text()

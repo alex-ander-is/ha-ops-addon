@@ -1,5 +1,77 @@
 # Native MVP implementation progress
 
+## Reachable history and exact Restore implementation — 2026-11-21
+
+M29–M30 now have a local native command/Vaadin implementation: bounded reachable
+history, chosen first-parent/root raw Git diff, separate Restore Preview and
+confirmation, and exact selected historical raw bytes/existence with same-commit
+UID/GID/full mode and required parent metadata. History is filtered before patch
+reads. Missing target metadata fails closed. Unselected files and the ordinary
+index remain untouched; historical Restore retains a stricter selected/parent
+freshness policy than ordinary compatible-patch Apply.
+
+The shared Apply executor owns admission, raw pre-operation snapshot, capacity,
+HA check/reload and explicit recovery. Exact Restore and rollback share one raw
+installer. Proven file/parent outputs are recorded incrementally, including the
+actual descriptor attributes after chown/chmod. No nonce or raw target approval
+is serialized. Restart/reconnect restores recovery diagnostics and never replays
+writes. Unknown outputs, identities, children or unprovable effect/evidence gaps
+remain fenced rather than being adopted or removed.
+
+The early actual App/WebSocket/Vaadin checkpoint selected an older commit,
+showed its raw diff and Restore warning, required the visibly disabled metadata
+acknowledgement, then injected main validation failure. Selected content/mode
+became the historical target; Inspect and explicit Roll Back restored the newer
+pre-operation content/mode. The omitted eligible file and index fingerprint
+remained unchanged. This early command flow used WebSocket; HTTP fallback
+registration was first probed by the independent integration pass below.
+
+Focused developer evidence: 39 history plus two component-lifecycle checks passed
+in 43.48 s; four additional response/raw-budget cases passed in 2.52 s.
+Six changed shared-attribute/rollback guards passed in 22.63 s. The initial shared Apply matrix passed all 51 existing cases, and the
+initial UI/client checks passed 25 cases. These overlapping scoped runs are not a
+claim of complete-repository execution.
+
+The independent initial integration pass ran the complete sealed repository gate
+once: **1,234 passed, one failed in 171.11 s**, with six workers. The existing
+metadata consumer guard rejected the newly approved history Manifest consumer.
+The final-bundle actual Vaadin flow passed reachable root/normal history,
+mandatory file/backup acknowledgements, cancellation, stale selected-input
+refusal, failed validation/reload diagnostics, explicit rollback, exact success,
+reload without approvals, two-tab lock/review fencing, desktop/mobile layout,
+dark theme and independent disabled-button colors. Separate direct HTTP probes
+exposed missing registrations for the three new routes. The initial independent
+contract and adverse passes completed eight and twelve focused probes cleanly.
+
+Correction return 1 adds the three HTTP route registrations and minimally permits
+`native_history.py` in the existing metadata consumer guard. Real local HTTP
+regressions cover every native command's route/envelope boundary and complete
+History → raw diff → Restore Preview → forced validation failure → Inspect →
+explicit rollback through both direct and ingress-prefixed HTTP. The shared
+Restore executor, frontend and bundle are unchanged by this correction. Final
+acceptance uses the independent correction retests; the initial complete result
+remains recorded as 1,234 passed and one failed. Correction developer checks
+passed all 163 affected history/metadata/client and adjacent HTTP/ingress cases
+in 53.72 s, plus five release-readiness guards in 0.05 s. The complete suite is
+not repeated solely for these route/consumer-set changes.
+
+A focused special-mode case exposed macOS sandbox stripping of set-GID bits.
+The shared helper now records actual readback before claiming an applied mode;
+unsupported exact modes refuse success while retaining explicit rollback of
+known output. Supported modes, raw binary/CRLF/EOL-filter behavior, creation,
+shared parents, deletions, stale inputs/authority, partial writes and restart
+are covered locally. Deployed Linux special-mode success remains unqualified.
+No VM, privilege change, dependency installation, production HA write, version,
+tag or publication is part of this slice. Full backlog task 6 remains IN_PROGRESS.
+
+M29–M30 bring the local implementation boundary count to **27/35 (77.1%)**.
+This is an unweighted step count, not remaining effort or deployment readiness.
+The eight partial/pending steps are M02, M05, M22, M27 and M31–M34. M02 retains
+remaining command qualification; M05 current App/encrypted-auth qualification;
+M22/M27 stop-dependent HA/lab proof; M31–M34 cleanup and native-only switching.
+Full task 6 remains IN_PROGRESS, and this count does not close its user story.
+
+
 ## Reviewed ordinary Apply delivery — 2026-11-21
 
 Local product commit `7319488` adds native ordinary Apply and explicit recovery

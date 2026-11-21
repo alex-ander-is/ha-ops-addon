@@ -107,3 +107,36 @@ const css = () => '', html = () => '', nothing = null;
     assert 'data-testid="native-rollback-apply"' in component
     assert 'native_save' in component and 'Publish reviewed Save?' in component
     assert 'parents_ack:this.parentsAck' in component and 'scope_ack:this.scopeAck' in component
+
+
+def test_native_history_restore_lifecycle_uses_server_review_and_drops_stale_responses():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert = require('node:assert/strict');
+class LitElement { }
+const css = () => '', html = () => '', nothing = null;
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();n.connection='connected';n.config={prepared:true};n.blocked=false;n.dirty=false;
+ let calls=[];
+ n.runCommand=async(command,payload)=>{calls.push({command,payload});return {native_result:{source:'source',scope:'scope',commits:[{commit:'old'}],next_offset:null}};};
+ await n.loadHistory();assert.equal(calls[0].command,'native_history');assert.equal(n.history.commits[0].commit,'old');
+ n.runCommand=async(command,payload)=>{calls.push({command,payload});return {native_result:{commit:'old',paths:['homeassistant/a']}};};
+ await n.chooseHistory('old');assert.equal(calls[1].command,'native_history_diff');
+ n.toggleHistory('homeassistant/a',true);assert.deepEqual([...n.historySelected],['homeassistant/a']);
+ n.blocked=true;const checkbox={checked:false};n.toggleHistory('homeassistant/a',false,checkbox);assert.equal(checkbox.checked,true);n.blocked=false;
+ n.runCommand=async(command,payload)=>{calls.push({command,payload});return {native_result:{review_id:'restore-nonce',write_policy:'restore',file_metadata_required:true}};};
+ await n.reviewRestore();assert.equal(calls[2].command,'native_review_restore');assert.deepEqual(calls[2].payload,{commit:'old',selected:['homeassistant/a']});
+ await n.confirmApply();assert.equal(calls.length,3);
+ n.setApplyAcknowledgement('applyAck',true);await n.confirmApply();assert.equal(calls[3].command,'native_apply');assert.deepEqual(calls[3].payload,{review_id:'restore-nonce',metadata_ack:true,backup_ack:false,parents_ack:false});
+ assert.equal(n.history,null);assert.equal(n.applyReview,null);
+ n.history={commits:[{commit:'old'}]};n.historyDiff={commit:'old',paths:['homeassistant/a']};n.toggleHistory('homeassistant/a',true);
+ let finish;n.runCommand=()=>new Promise(resolve=>{finish=resolve;});const pending=n.reviewRestore();n.disconnectedCallback();finish({native_result:{review_id:'stale'}});await pending;assert.equal(n.applyReview,null);assert.equal(n.historyDiff,null);
+ n.history={commits:[{commit:'old'}]};n.connection='unknown';let sent=0;n.runCommand=async()=>{sent++;};await n.chooseHistory('old');assert.equal(sent,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert 'Confirm exact Restore' in component and 'Restore Preview' in component
+    assert 'unsafeHTML' not in component
