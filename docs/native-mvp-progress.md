@@ -1,5 +1,107 @@
 # Native MVP implementation progress
 
+## Reviewed ordinary Apply delivery — 2026-11-21
+
+Local product commit `7319488` adds native ordinary Apply and explicit recovery
+in the actual Vaadin App. Review holds the exact Git-generated patch and approved
+numeric metadata deltas. Confirm preserves compatible independent content and
+current unapproved UID/GID/full mode, including inode replacement. Selected
+additions/deletions and required parents are reviewed explicitly. The ordinary
+index and omitted live paths remain untouched.
+
+A raw Git-object snapshot retains current pre-write bytes, existence and matching
+file/parent metadata. Failed validation leaves explicit Inspect, Roll Back or
+Leave as Is; startup/reconnect restores diagnostics, never approval or writes.
+Main authorization, read-only backup admission/explicit acknowledgement, current
+limits, per-volume capacity and effective HA check/reload policy are connected.
+Capacity sampling finishes with fresh authority validation before downstream
+writes. No automatic system backup or whole-tree reset is introduced.
+
+Qualification remains local and version-specific. The initial broad matrix
+reported 1,173 passes and three failures: one TMPDIR fixture-environment mismatch
+passed after the documented owned-parent setup, and two client fixtures were
+corrected to provide valid native recovery ownership. Final affected coverage is
+**86 passed**: 51 Apply plus 24 client in 35.26 s, then 11 server in 1.51 s.
+Independent contract probes passed 12 additional semantic-boundary/compatible-edit
+cases; two independent HTTP probes checked held capacity/recovery boundaries.
+The foreman additionally ran five ordinary Apply/metadata/explicit rollback
+acceptance cases, all passed in 18.99 s. These are distinct scoped results,
+not a claim that the final 1,191 collected items ran together. Unchanged broader
+and actual Shared MCP/two-tab/creation/rollback evidence is reused on inspected
+hash/dependency grounds. Final staged release-readiness: five passed in 0.05 s.
+
+The final two independent reviewers are clean. The original failure tester was
+platform-refused, including on a separate evidence-record assignment. Its denied
+requests were not replayed or routed to another agent. Standing foreman fallback
+used three recorded steps: carry existing confirmed evidence into correction,
+run limited ordinary acceptance plus delivery-input inspection, then verify the
+documentation-only correction. These are **not independent tester passes**;
+the third independent adversarial retest is unperformed. Global local commit
+`a068799` explicitly covers blocked/repeatedly blocked testers without another
+consent question solely for reduced independence, retaining safeguards and
+independent review of any foreman-written implementation.
+
+Two runtime correction returns fixed admission/recovery/ownership defects; the
+third return only replaced a task-local fixture path in TESTING with portable
+mktemp/GID/TMPDIR guidance. All 14 other task files were hash-identical during
+that last review, so no functional test/browser/full-suite repetition was needed.
+All original findings/counters and the same team/run were retained. Required
+reviews and the product commit are recorded complete with three disclosed
+foreman exceptions; deployed runtime verification is still required.
+
+Core-stop/restart, protected `.storage`, App/add-on service paths and actual M27
+open-page/reload/reconnect/recovery access remain disabled/unqualified until the
+isolated HA lab check. Current App/encrypted authentication qualification,
+remote-ahead Save command qualification, history/exact Restore, legacy cleanup
+and complete native-only API/UI delivery remain pending. No production HA,
+credentials, remote publication, VM, dependency install, version/tag or release
+was changed. Full backlog task 6 remains IN_PROGRESS.
+
+### Progress accounting after Apply
+
+Of M00–M34, **25/35 steps (71.4%)** have their local implementation boundary
+accepted, up from 18/35 (51.4%) before this story. This is an unweighted step
+count, not an estimate of effort remaining or deployment readiness. Ordinary
+Apply completes M15/M17/M23–M26/M28; exact historical Restore remains M30.
+
+| State | M steps |
+| --- | --- |
+| Accepted local implementation (25) | M00, M01, M03, M04, M06–M21, M23–M26, M28 |
+| Partial or pending (10) | M02, M05, M22, M27, M29–M34 |
+
+M02 retains command qualification for remaining operations; M05 retains current
+App/encrypted authentication qualification. M22/M27 retain stop-dependent HA/lab
+proof. M29/M30 history/Restore and M31–M34 cleanup/native-only switching remain.
+
+### Efficiency and compaction observations
+
+The story used three explicit work periods: 86 min 30 s, then 15 min 24 s,
+then the current delivery/rule-update period recorded in the canonical journal.
+Stopped human-wait time is excluded. The second period corrected the remaining
+runtime defect and completed both available independent retests in about twelve
+minutes; further delivery waited on the reported platform/process decision.
+The current period changed the standing rule, closed the permitted verification,
+reviewed only a documentation delta and delivered the existing implementation.
+Zero new/replacement agents and zero repeat full-suite runs were needed across
+the two added periods. Billed effort, cache/token cost and exact hidden runtime
+settings remain unavailable; different story scope prevents a causal speedup
+claim against the previous 73-minute Save delivery.
+
+The early actual App end-to-end checkpoint at about 19 minutes exposed real
+reload/rollback integration gaps before expansion. Mechanical path/hash/report
+collection worked; missing allowed-test-path setup, a repeated after-wait
+freshness invariant, fixture setup and late documentation cleanup caused rework.
+Retain early integration and instrumental reporting; include release-input
+inspection before the initial seal, inside the existing closeout check.
+
+Confirmed observed compactions are root two and developer one; other lifetime
+counts are unknown. No confirmed 3+ sequence was observed. Track actual repeated
+findings and delivery outcomes without attributing defects or platform refusal
+to compaction. Durable reports, exact cleanup manifests and hash-verified
+source/proof copies are outside release inputs. All current owned test/browser/
+server resources are closed; unknown earlier shared pytest roots were preserved.
+The unrelated preexisting 98-line Backlog history deletion remains unstaged.
+
 ## Reviewed Save interval — 2026-11-21
 
 Local product commit `6bdb6da` delivers one coherent native Save story in the
