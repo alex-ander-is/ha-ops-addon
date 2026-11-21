@@ -1,5 +1,80 @@
 # Native MVP implementation progress
 
+## Retained-team interval — 2026-11-21
+
+The next user-authorized 60-minute period (last started task allowed to finish
+within 90) delivered two independently reviewed increments in about 47 minutes,
+including final bookkeeping. The common start was 07:07:50 UTC; no agent clock
+was reset between steps. Full task 6 remains IN_PROGRESS.
+
+| Local commit | Delivered result | Evidence and limits |
+| --- | --- | --- |
+| `3942ed2` | Git-provided advisory intraline fragments, per-file local choices and associated numeric file/parent metadata in the actual Vaadin App | 140 affected tests passed, zero skipped; three independent clean passes and actual Shared MCP desktop/mobile light/dark, Unicode, literal markup, metadata-only/deleted/binary files and zero-transport/lifecycle checks. Choices confer no Save/Apply authority; canonical raw patch unchanged. |
+| `e7e24ee` | Configured manual/generated deploy-key choice connected to explicit native SSH source Refresh with bounded ephemeral key copies and isolated per-fetch OpenSSH | 310 affected tests passed (307 in 7.57 s plus 3 server cases in 0.49 s), zero skipped; three independent clean passes, distinct own-key real Git bridge/App dispatcher proof and fresh HTTP/WS preflight. No encrypted SSH/changed-host handshake, deployed credentials or current App-image qualification claimed. |
+
+SSH preserves default account user/global known_hosts and accept-new. Custom
+SSH configuration, host aliases/proxies and custom trust routing are explicitly
+unsupported by this adapter. Only explicit Refresh materializes a temporary
+private copy; read-only native operations do not. Existing options loading and
+mode-presence facts remain unchanged. Legacy authentication helpers/frontend
+were not rewritten. Existing NativeGit denied-process-group-cleanup uncertainty
+remains explicitly unverified; this increment adds no process-control framework.
+
+The experiment reused the same six role agents across both steps: **zero new
+agents and zero replacements**. All roles retained their constraints and closed
+findings; no observable compaction was reported. Historical/hidden compaction
+counts were unavailable, so this interval does not establish quality after a
+compaction threshold. No automatic compaction-based replacement was enabled.
+
+One canonical experiment journal references the audit reports, proof scripts,
+logs, screenshots, resources and timings. Backlog carries only the progress link.
+No parallel next-step code was written during verification: preparation of SSH
+references/boundaries ran while M16 was sealed; implementation began only after
+its reviewed local commit. Reports had zero shape retries; intake had one
+sync_evidence shape retry. Both product increments passed their first independent
+round without a correction return; foreman static checks and developer regressions
+resolved issues before sealing.
+
+A tool-level obstacle required one scoped infrastructure change: the audit CLI
+rejected retained teams even with explicit human authorization. Local `.cli`
+commit `5d098b7` adds an explicit same-role/model/effort opt-in only after a prior
+run is committed and idle; default fresh-team enforcement remains. Its 75
+regressions passed in 257.60 s, overlapping product architecture work. No global
+agent-policy default was changed; this trial ends with this interval.
+
+| Measurement | First period | First optimized pilot | Retained-team interval |
+| --- | ---: | ---: | ---: |
+| Root wall time | About 63 min | About 52 min | About 47 min |
+| Delivered contours | Four backend foundations | One local folder-to-Preview flow | Two local display/auth increments |
+| Audit roots / fresh role starts | 4 / 24 | 1 / 6 | 2 / 0 (six retained roles) |
+| Independent correction returns | 2 across four roots | 1 | 0 across two roots |
+
+Rounded current phase estimates are about 12 minutes preparation/architecture/
+risks/handoffs, 21 implementation/focused checks, 9 independent verification,
+and 4–5 delivery/cleanup/reporting. Preparation plus delivery still takes about
+one third of the interval: the earlier target of at most 25% was not met. Two
+separate intakes and the one-time CLI compatibility work remain material costs.
+Keep outcome grouping and concise shared handoffs rather than splitting every
+M label into a root. Retention alone does not eliminate architecture/risk work.
+
+The affected matrices have one execution owner each. The SSH change omits 137
+unchanged scope/metadata cases on inspected dependency grounds; there was no
+full 1,077-test run. Collection counts are not pass counts. New tests/dependencies
+and commands are maintained in TESTING.md; independent reviewers use distinct
+counterexamples without repeating broad matrices. Money, token/cache usage and
+actual model/effort metadata were not exposed to this workflow; role counts and
+wall time are activity measures, not billing estimates.
+
+Recommendation: retain existing teams when context remains relevant, the
+maintained dependency map, one final matrix owner and one fact journal. Improve
+upfront grouping of related acceptance into coherent results and shorten manual
+handoffs; do not claim a controlled speedup from different scopes or long-term
+quality equivalence from this sample. Permanent adoption remains a user decision.
+No publication, release/version/tag, dependency install or live HA change occurred.
+Original unrelated Backlog history deletion stays unstaged. Native operation
+approval, Save/Apply/Restore, final legacy removal and production qualification
+remain pending; no further large write workflow was started in the remainder.
+
 ## Optimized pilot result
 
 Local product commit `02111f4` connects the actual App to recursive Vaadin folder
