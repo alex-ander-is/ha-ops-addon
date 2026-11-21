@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from native_paths import InvalidPath, directory_at
+from native_auth import NativeSSHCommand, validate_ssh_remote
 
 
 class GitFailure(RuntimeError):
@@ -45,7 +46,7 @@ class NativeGit:
         self.timeout, self.output_limit = timeout, output_limit
 
     def _environment(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'SSH_'))}
         env.update(PATH=os.defpath, LC_ALL='C', GIT_CONFIG_NOSYSTEM='1',
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1', GIT_OPTIONAL_LOCKS='0',
                    GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',
@@ -60,9 +61,14 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None):
         """Drain both bounded streams and reap only this command's process group."""
         argv = self._argv(command, framed)
+        environment = self._environment()
+        if ssh_auth is not None:
+            if not isinstance(ssh_auth, NativeSSHCommand):
+                raise GitFailure("Trusted native SSH context required")
+            environment.update(ssh_auth.environment())
         input_stream = None
         if input_bytes is not None:
             if not isinstance(input_bytes, bytes) or len(input_bytes) > self.output_limit:
@@ -71,7 +77,7 @@ class NativeGit:
             input_stream.write(input_bytes)
             input_stream.seek(0)
         try:
-            process = subprocess.Popen(argv, cwd='/', env=self._environment(), stdin=input_stream if input_stream is not None else subprocess.DEVNULL,
+            process = subprocess.Popen(argv, cwd='/', env=environment, stdin=input_stream if input_stream is not None else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         finally:
             if input_stream is not None:
@@ -230,7 +236,9 @@ class NativeGit:
         self._raw(('check-ref-format', 'refs/heads/' + branch), framed=False)
         return branch
 
-    def fetch_branch(self, remote_url, branch, transport='https'):
+    def fetch_branch(self, remote_url, branch, transport='https', ssh_auth=None):
+        if transport == 'ssh':
+            validate_ssh_remote(remote_url)
         branch = self._branch(branch)
         if not isinstance(remote_url, str) or not remote_url or remote_url.startswith('-') or any(c in remote_url for c in '\0\r\n'):
             raise GitFailure('Explicit remote URL required')
@@ -248,12 +256,17 @@ class NativeGit:
             if parsed.scheme != 'https' or not hostname or parsed.username or parsed.password:
                 raise GitFailure('HTTPS remote without embedded credentials required')
             protocol = 'https'
+        elif transport == 'ssh':
+            validate_ssh_remote(remote_url)
+            if not isinstance(ssh_auth, NativeSSHCommand):
+                raise GitFailure('Configured native SSH identity required')
+            protocol = 'ssh'
         else:
-            raise GitFailure('Unsupported transport; production SSH auth adapter is pending')
+            raise GitFailure('Unsupported native transport')
         self._validate_metadata()
         self._raw(('-c', 'protocol.' + protocol + '.allow=always', 'fetch', '--no-tags',
                    '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
-                   '--', remote_url, 'refs/heads/' + branch + ':refs/remotes/origin/' + branch))
+                   '--', remote_url, 'refs/heads/' + branch + ':refs/remotes/origin/' + branch), ssh_auth=ssh_auth if protocol == 'ssh' else None)
         return self.remote_commit(branch)
 
     def remote_commit(self, branch):

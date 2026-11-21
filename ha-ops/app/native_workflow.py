@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 
 from native_git import NativeGit, GitFailure
+from native_auth import validate_ssh_remote
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_scope import NativeScope, Selection
 from native_preview import NativePreview, _observe, _records
@@ -17,7 +18,8 @@ MAX_RESULT = 4 * 1024 * 1024
 
 
 class NativeWorkflow:
-    def __init__(self, data_root='/data/native', worktree_root='/', local_remote=None):
+    def __init__(self, data_root='/data/native', worktree_root='/', local_remote=None, native_auth=None):
+        self.auth = native_auth
         self.data = Path(data_root)
         self.git = NativeGit(worktree_root, self.data / 'repository.git')
         self.paths = NativePaths(worktree_root)
@@ -74,7 +76,9 @@ class NativeWorkflow:
                 self._verify_index(prepared)
                 self._check_configuration(prepared, options)
             if options is not None and not self.local_remote and not str(options.get('repo_url', '')).startswith('https://'):
-                raise GitFailure('Native source requires public HTTPS; configured SSH auth is unsupported in this local pilot')
+                validate_ssh_remote(str(options.get('repo_url', '')))
+                if self.auth is None or self.auth.mode(options) == 'none':
+                    raise GitFailure('Configure a manual or generated SSH deploy key before Refresh')
             result['prepared'] = bool(prepared)
         except Exception as error:
             result['error'] = str(error)
@@ -135,15 +139,23 @@ class NativeWorkflow:
     def prepare(self, options):
         remote = self.local_remote or options.get('repo_url', '')
         branch = str(options.get('repo_branch') or 'main')
-        if not self.local_remote and not remote.startswith('https://'):
-            raise GitFailure('Native source supports HTTPS only; configured SSH auth is unsupported in this local pilot')
+        is_ssh = not self.local_remote and not str(remote).startswith('https://')
+        if is_ssh:
+            validate_ssh_remote(remote)
+        self.git._branch(branch)
         self.git.initialize()
         prior = self._prepared()
         if (self.git.git_dir / 'index').exists():
             if not prior:
                 raise GitFailure('Unrecognized native index; inspect it before Refresh')
             self._verify_index(prior)
-        source = self.git.fetch_branch(remote, branch, transport='local-test' if self.local_remote else 'https')
+        if is_ssh:
+            if self.auth is None:
+                raise GitFailure('Configured native SSH identity required')
+            with self.auth.identity(options) as identity:
+                source = self.git.fetch_branch(remote, branch, transport='ssh', ssh_auth=identity)
+        else:
+            source = self.git.fetch_branch(remote, branch, transport='local-test' if self.local_remote else 'https')
         tree = self._tree(source)
         # Validate controls from this exact revision before changing the index.
         for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse)):

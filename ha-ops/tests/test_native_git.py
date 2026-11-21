@@ -440,3 +440,23 @@ def test_coordinator_backup_known_component_refused_without_slug(fixture, key):
     root, _ = fixture
     with pytest.raises(InvalidPath, match='coordinator'):
         NativePaths(root).validate_live_path(key, allow_missing_leaf=True)
+
+
+def test_native_ssh_environment_is_per_call_and_ambient_agents_are_removed(fixture,monkeypatch):
+    from native_auth import NativeSSHCommand
+    root,repo=fixture
+    for name in ('SSH_AUTH_SOCK','SSH_AGENT_PID','SSH_ASKPASS','SSH_ASKPASS_REQUIRE','GIT_SSH','GIT_SSH_COMMAND'):
+        monkeypatch.setenv(name,'poison')
+    original=native_git.subprocess.Popen
+    seen=[]
+    def capture(*args,**kwargs):
+        seen.append(dict(kwargs['env']))
+        return original(*args,**kwargs)
+    with mock.patch.object(native_git.subprocess,'Popen',capture):
+        repo._raw(('--version',),framed=False,ssh_auth=NativeSSHCommand(('/usr/bin/ssh','-F','/dev/null')))
+        repo._raw(('--version',),framed=False)
+    assert seen[0]['GIT_SSH_COMMAND']=='/usr/bin/ssh -F /dev/null'
+    assert seen[0]['GIT_SSH_VARIANT']=='ssh'
+    assert 'GIT_SSH_COMMAND' not in seen[1] and 'GIT_SSH_VARIANT' not in seen[1]
+    assert all(not key.startswith('SSH_') for env in seen for key in env)
+    assert seen[0].get('HOME')==os.environ.get('HOME')

@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1026 total); remaining
+pytest items including the preview decision guards (1077 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (1026 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 322 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing and page-local file choices; isolated local fixtures, no live HA |
+| Native workflow | `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 373 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -43,7 +43,7 @@ python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
 # Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+python3 -m pytest -n auto ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -149,3 +149,28 @@ explicit unverified environment, not a successful visual or integration check.
 Select one integration owner for this final affected matrix; broaden when
 common command/transport dependencies actually change. Collection counts above
 were checked with `--collect-only`; collection does not execute the full suite.
+
+
+## Native SSH adapter dependencies
+
+The configured SSH slice adds 50 own-key authentication tests and one native
+runner environment regression. It uses installed `ssh-keygen`, `/usr/bin/ssh`
+and Git; no daemon, network connection or package installation is required.
+Tests generate and remove only disposable fixture keys. A trusted local SSH
+bridge parses the selected own key and executes real `git upload-pack`; this
+proves object transfer and framing, not encrypted authentication/host handshake.
+`ssh -G` reads only explicit disposable key/trust configuration for its proof.
+
+Because this slice changes the common NativeGit environment and AppContext
+wiring, the designated final integration owner runs `test_native_git.py`,
+`test_native_auth.py`, `test_native_workflow.py`, `test_native_preview.py`,
+`test_native_ui.py`, `test_client_contract.py`, `test_preview_decisions.py`,
+then only the three
+`test_server.py` selectors matching `default_app_context or git_access_snapshot`.
+This is 236 affected native + 24 client + 47 adjacent-preview + 3 server items.
+The 137 scope/metadata tests prove no Git/process use and their production
+modules are unchanged, so this slice intentionally omits them. Broaden
+only for a changed dependency or a finding; this affected matrix does not claim
+full-repository execution. Collection above was refreshed without running all
+1,077 tests. HTTPS, native Preview, lock/replay and unchanged legacy key helpers
+remain part of the compatibility proof.

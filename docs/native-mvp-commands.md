@@ -11,7 +11,7 @@ mutations use the existing durable command claim and operation lock.
 | Operation | Native command sequence | Effects and remaining proof |
 | --- | --- | --- |
 | Bind/init M03-M04 | `git init --bare --template=<owned empty directory> /data/native/repository.git`; then explicit `G` framing with `core.bare=false` | Owned metadata only; unborn HEAD, no index/live changes. Dormant host fixtures cover init/repeat, no clone/checkout/reset or legacy adoption. |
-| Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> refs/heads/<branch>:refs/remotes/origin/<branch>`; full tracking-ref `rev-parse --verify ...^{commit}` | Objects and one tracking ref only; no force, tags, configured wildcard, FETCH_HEAD or index/live changes. Local-remote fixtures only; App Git/auth pending, SSH unsupported. |
+| Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> refs/heads/<branch>:refs/remotes/origin/<branch>`; full tracking-ref `rev-parse --verify ...^{commit}` | Objects and one tracking ref only; no force, tags, configured wildcard, FETCH_HEAD or index/live changes. Configured manual/generated SSH adapter is locally qualified below; deployed encrypted authentication remains unqualified. |
 | Display Preview M13-M14, dormant | `G cat-file -t R`; exact NUL-framed `G ls-tree -z --full-tree R -- P` and `G ls-files -v --stage -z -- P`; selected tracked `G diff --no-ext-diff --no-textconv --no-renames --no-color --binary --full-index --no-relative --src-prefix=a/ --dst-prefix=b/ R -- P`; selected new `G -C <root> diff --no-index <same diff options> -- /dev/null <relative path>` | Immutable raw bytes for exact selected regular files only. Source must be a full lowercase SHA-1 commit. Selected source/index mode and OID must already match; selected assume-unchanged, skip-worktree, unmerged, missing/divergent entries require preparation elsewhere. New paths must be absent from source and index. No-index alone accepts exit 0/1; all other errors withhold the entire result. No preparation or writes. |
 | Policy/control preparation M10-M18, future | `G read-tree R` without `-u`; exact policy paths `update-index --skip-worktree -- P`; control bytes `hash-object -w --stdin --no-filters`, `update-index --add --cacheinfo <mode>,<oid>,<reserved key>` | Ordinary index/objects only. No live generated ignore files, second index or checkout. Root/nested policy evaluation and App runtime remain gates; reserved keys are `.ha-ops/selection.json` and `.ha-ops/permissions.json`, sourced from `/data`. |
 | Save M18-M19, future | Pin remote `R`; `G read-tree R`; `G add -A -- P`; reviewed exclusions `G rm --cached -- P`; insert approved control blobs; audit cached raw/binary diff against `R`; `write-tree`; `commit-tree <tree> -p R` | Reviewed index and local commit only; live unchanged. Respect repository-only entries and Git ignores, show ignored additions, no force-add. Remote-ahead/source change requires new review; conflict strategy deferred. Add/delete/binary regressions belong to implementation. |
@@ -94,8 +94,9 @@ Existing legacy workflows remain separate and unchanged by native results.
 
 Production roots remain `/` and `/data/native/repository.git`; the disposable
 root and file transport exist only in trusted constructor/harness injection.
-The pilot explicitly refuses configured SSH authentication without reading
-keys. Public HTTPS retains hardened URL/runner validation. Host Git fixtures
+Explicit Refresh supports configured manual/generated SSH identity through the
+bounded adapter described below. Snapshot and Preview never materialize keys.
+Public HTTPS retains hardened URL/runner validation. Host Git fixtures
 qualify this local scenario only: current Dockerfile/App-image, real HTTPS/SSH
 authentication, deployed mounts, services and all live writes remain unqualified.
 
@@ -125,3 +126,50 @@ unchanged baseline preserves choices; a delayed old response cannot restore
 them. Synthetic toggles while disabled are refused and the checkbox is restored
 to its local authoritative value. No M15 token or persistent selection store is
 introduced. Current production auth/App-image/live-write limits remain unchanged.
+
+
+## Configured SSH source Refresh
+
+Explicit **Refresh Git Source** now reuses the App's existing key choice:
+nonempty manual `git_ssh_key` wins; otherwise the existing generated private and
+public pair is required. Manual wrapping whitespace is normalized with exactly
+one terminal LF. There is no fallback after a bad/encrypted manual identity.
+Generated private keys must be bounded, regular, single-link, owned by the
+runtime account, privately permissioned and reachable without symlinks. The
+original file is read through a no-follow descriptor into an owned ephemeral
+0700 directory/0600 copy, closing the validation-to-OpenSSH pathname-swap gap.
+Original bytes/modes are never repaired, replaced or logged. The copy is removed
+after Git and its bounded owned process group finish, including failure/timeout.
+
+Only an accepted explicit Refresh enters this key context, after literal remote,
+branch and existing ordinary-index checks. Constructors, native readiness,
+GET/replay, folders, confirmation, Preview and HTTPS create/read no new private
+key files and run no SSH. Existing already-loaded option/mode-presence handling
+and legacy key helpers are unchanged. No request payload controls key paths,
+SSH commands, environment or transport. Keys never enter argv/environment,
+prepared state, snapshots or client diagnostics; failures use generic messages.
+
+Native Git strips ambient Git/SSH agent/askpass variables, then supplies only a
+trusted per-fetch `GIT_SSH_COMMAND` and `GIT_SSH_VARIANT=ssh`. The command uses an
+absolute executable and shell-quoted fixed arguments: isolated `-F /dev/null`,
+explicit identity, BatchMode, IdentitiesOnly, IdentityAgent none, public-key-only
+authentication, no passwords/certificates/agent forwarding/multiplex/proxies or
+local commands. Literal `ssh://[user@]host[:port]/path` and `[user@]host:path`
+DNS/IPv4 endpoints are supported conservatively. Options, controls, whitespace,
+passwords, encoded delimiters, helper protocols and malformed ports are refused
+before credential access. Custom SSH config aliases, routing/proxies, IPv6 and
+custom trust policy are not imported or silently replaced.
+
+Host checking retains `StrictHostKeyChecking=accept-new` and OpenSSH's normal
+runtime-account user **and** global known_hosts paths. Refresh can append an
+unknown host to that existing trust store; changed known host keys refuse. No
+fresh HOME/trust store, `/dev/null` known_hosts, bypass or host-key removal is
+used. Changing that trust policy requires a separate decision.
+
+Local qualification used the controlled runner's Git 2.54.0 (Apple Git-157) and
+/usr/bin/ssh OpenSSH_10.5p1, LibreSSL 3.3.6, own disposable ssh-keygen keys and a
+trusted test-only bridge executing real local git-upload-pack. This proves
+identity framing, parsing, pack/object transfer and a full pinned OID, **not**
+encrypted SSH authentication or a host-key handshake. Isolated `ssh -G` used
+only disposable key/trust paths and proved configuration. No actual user/App
+key, user repository, production network or current App image was exercised.

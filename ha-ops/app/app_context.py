@@ -21,6 +21,7 @@ import supervisor
 import sync as sync_logic
 import i18n
 from native_workflow import NativeWorkflow
+from native_auth import NativeAuth
 
 
 def _(key, **values):
@@ -53,7 +54,8 @@ class AppContext:
         self.run_lock = threading.Lock()
         self.operation_store = state_store.OperationStore(self.state_path)
         self.docker_api = docker_api.DockerAPI()
-        self.native_workflow = native_workflow or NativeWorkflow(self.data_dir / "native")
+        self.native_workflow = native_workflow or NativeWorkflow(self.data_dir / "native", native_auth=NativeAuth(
+            self.data_dir / "native", self.generated_deploy_key_path, self.generated_deploy_key_pub_path))
 
     def utc_now(self):
         return state_store.utc_now()
