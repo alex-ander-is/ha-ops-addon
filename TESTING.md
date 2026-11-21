@@ -197,7 +197,7 @@ explicitly allow the approved Save adapter; their read-only/schema tests remain.
 
 This story changes common `state.py`, public HTTP/WebSocket commands, startup,
 NativeGit and rendered UI. One designated integration owner therefore runs the
-full 1,106-item repository suite once after sealing, plus the actual Shared MCP
+full 1,140-item repository suite once after sealing, plus the actual Shared MCP
 Save flow. Developer iteration uses focused Save/client/UI/preview checks;
 collection-only counts do not claim full execution. Do not duplicate the entire
 matrix immediately before that final owner gate.

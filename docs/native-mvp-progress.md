@@ -1,5 +1,83 @@
 # Native MVP implementation progress
 
+## Reviewed Save interval — 2026-11-21
+
+Local product commit `6bdb6da` delivers one coherent native Save story in the
+actual Vaadin App: choose files, review exact content and numeric metadata,
+separately acknowledge shared parents and folder/exclusion controls, then confirm
+one publication. Only reviewed files and index-only selection/permission controls
+enter the ordinary index and sole-parent commit. Unchecked eligible live files
+remain unsaved; no live files are written. Native Apply, historical Restore,
+legacy removal and final current-App/production qualification remain pending.
+Full task 6 remains IN_PROGRESS.
+
+Publication binds the actual remote/ref tuple to the reviewed route and combines
+ancestry with an exact expected-source lease. A definitive local stale-lease
+rejection restores only owned staging and permits a new Refresh/Review. Unknown
+publication remains fenced for explicit Inspect without retry. Source/config,
+selected inputs, index and operation ownership are rechecked at effect boundaries.
+Unknown preparation or ref evidence is preserved, including a crash after ref
+creation but before durable ownership is recorded. Restart restores no approval
+and launches no network inspection or publication automatically.
+
+Verification is version-specific, not a claim that every final collected test
+ran together: the initial sealed implementation passed the full **1,115 tests**
+with zero skips in 89.93 s. After correction 1, the affected matrix passed
+**512 tests** (501 in 22.24 s plus 11 server cases in 0.91 s). After correction 2,
+**97 final affected tests** passed (62 Save plus 24 client in 13.34 s, then 11
+server cases in 1.66 s). Unchanged native/preview, State, legacy and UI evidence
+was retained on inspected dependency grounds. Final collection is 1,140 items;
+that is not a new full-suite pass count. The five focused release-readiness
+checks passed before the product commit.
+
+Independent actual Shared MCP/real-bare-Git verification covered exact partial
+Save, omitted eligible storage content, metadata/controls, stale refusal,
+accepted-push response loss followed by non-retrying Inspect, remote races,
+two-tab gray disabled controls, direct competing HTTP 409, reload and mobile dark
+layout. Additional independent HTTP probes covered canonical claim identity,
+changed routes after waits, actual transient transport mismatches and unknown
+ref preservation. All three final reviewers were clean. Qualification used disposable remotes
+and own keys. Production credentials, publication, deployment, live HA writes
+and releases remain unperformed.
+
+The common period began at 08:40:47 UTC; the reviewed code commit and audit
+closure completed at 09:53:58, **73 min 11 s**, followed by final documentation.
+No new story began after the 60-minute boundary. Preparation/architecture/risk
+occupied about 6 minutes, implementation and pre-seal checks about 41; the rest
+was independent review, two consolidated correction returns, cleanup and delivery.
+One report-shape retry cost about a minute: correction reports need cycle paths,
+not the cumulative changed-file list. Only one complete repository matrix ran;
+reviewers used different counterexamples instead of repeating it.
+
+The main avoidable rework was a repeated source-freshness class: checking several
+configuration snapshots did not bind the actual outbound route, and a failed
+ref-creation CAS did not establish cleanup ownership. The second return included
+a mandatory invariant/model review across publication, rollback, Inspect and crash
+gaps. This is a concrete process lesson; passing the original examples did not
+establish the whole guarantee. Different story sizes prevent a controlled speed
+comparison with the previous 47-minute display/auth interval. Billing and token/
+cache telemetry were unavailable.
+
+The same six roles were retained: **zero new agents, zero replacements**, 14 role
+dispatches including both correction/retest rounds. Global `.cli` commit
+`da340bf` permanently records relevant-team retention, concise delta handoffs,
+observed compaction checkpoints and explicit quality tracking at 3+ confirmed
+events. It preserves role separation, findings, clocks and correction limits;
+there is no automatic replacement threshold. Current observed compactions were
+one for the foreman and one for the developer. Hidden/historical counts remain
+unknown and no 3+ sequence was confirmed. Two corrections and the repeated class
+are recorded quality signals, without claiming compaction caused them. One
+oversized optional telemetry read caused the foreman's observed compaction and
+was not repeated.
+
+Reports, scripts, logs, screenshots and hash-verified cleanup evidence are kept
+with this interval's canonical audit journal, outside release inputs. All 58
+registered scratch files were preserved then removed, and owned browser/server
+resources were closed. Unidentified pytest-managed retained fixture directories
+were left untouched as a cleanup exception. The preexisting unrelated 98-line
+Backlog history deletion remains unstaged; unrelated global changes are preserved.
+
+
 ## Retained-team interval — 2026-11-21
 
 The next user-authorized 60-minute period (last started task allowed to finish
