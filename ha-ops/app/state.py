@@ -25,7 +25,7 @@ READINESS_BLOCKED = "blocked"
 READINESS_BLOCKED_MESSAGE = "startup repair not complete; refresh/retry after HA Ops finishes recovery."
 ACTIVE_OPERATION_KEY = "active_operation"
 EFFECTFUL_COMMANDS = frozenset({
-    "preview", "save_preview", "apply", "save", "reset_git_state",
+    "preview", "save_preview", "apply", "save", "native_save", "reset_git_state",
     "retained_devices_delete", "internal_ids_migrate", "deleted_devices_delete",
     "deleted_devices_confirm", "deleted_devices_revert", "rollback",
     "docker_build_cache_prune", "generate_key", "resolve_conflict", "clear_preview", "approve_save_conflicts",
@@ -36,6 +36,9 @@ EFFECTFUL_COMMANDS = frozenset({
 def active_operation_blocks(state, action=None):
     operation = state.get(ACTIVE_OPERATION_KEY)
     if not operation:
+        return False
+    if (isinstance(operation, dict) and operation.get("command") == "native_save"
+            and action == "native_inspect_save" and operation.get("phase") == "recovery_required"):
         return False
     if not isinstance(operation, dict) or operation.get("phase") == "recovery_required":
         return True
@@ -781,6 +784,9 @@ class OperationStore:
             ):
                 current[ACTIVE_OPERATION_KEY] = None
                 current.update(ALL_PREVIEW_CLEAR_UPDATES)
+            elif operation.get("command") == "native_save":
+                current[ACTIVE_OPERATION_KEY] = {**operation, "phase": "recovery_required",
+                    "message": "Native Save interrupted; explicitly Inspect publication. No automatic network or retry."}
             elif operation["phase"] == "accepted":
                 command_id = operation.get("command_id")
                 record = records.get(command_id)
@@ -1003,9 +1009,14 @@ class OperationStore:
                 return False, dict(existing)
             if self._readiness != READINESS_REPAIRED:
                 raise RuntimeError(READINESS_BLOCKED_MESSAGE)
-            if current.get(ACTIVE_OPERATION_KEY):
+            operation = current.get(ACTIVE_OPERATION_KEY) or {}
+            inspection = (command == "native_inspect_save" and operation.get("command") == "native_save"
+                          and operation.get("phase") == "recovery_required"
+                          and payload.get("operation_id") == operation.get("command_id"))
+            if operation and not inspection:
                 raise RuntimeError("Another operation is active or requires recovery.")
-            if any(record.get("status") in {"accepted", "running", "failed_unknown"} for record in records.values()):
+            if any(record.get("status") in {"accepted", "running", "failed_unknown"}
+                   and not (inspection and record.get("command_id") == operation.get("command_id")) for record in records.values()):
                 raise RuntimeError("Another command is active or has an uncertain outcome.")
             cancelling_pending_save = command == "clear_preview" and payload.get("direction") == "save"
             if current.get("save_push_retry_pending") and command not in {"save", "clear_display_state"} and not cancelling_pending_save:
@@ -1020,7 +1031,7 @@ class OperationStore:
                 current.update(validated_updates)
             # Validation and consumption share the same durable claim/reservation.
             claimed_policy = (current.get("preview_backup_refusal") or {}).get("policy_identity") if command == "preview" else (current.get("apply_backup_refusal") or {}).get("policy_identity")
-            if command not in {"native_prepare", "native_confirm_selection", "native_preview"}:
+            if command not in {"native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save"}:
                 current["apply_backup_refusal"] = None
                 current["preview_backup_refusal"] = None
                 current["preview_backup_check"] = None
@@ -1055,6 +1066,31 @@ class OperationStore:
             self._change_sequence += 1
             self._condition.notify_all()
             return True, dict(record)
+
+    def native_save_ownership(self, command_id, accepted_generation, worker_generation=None):
+        with self._condition:
+            current = read_state(self.path, hydrate_diffs=False)
+            operation = current.get(ACTIVE_OPERATION_KEY) or {}
+            record = (current.get("command_records") or {}).get(command_id) or {}
+            if (self._readiness != READINESS_REPAIRED or type(accepted_generation) is not int
+                    or operation.get("command") != "native_save" or operation.get("command_id") != command_id
+                    or record.get("command") != "native_save" or record.get("generation") != accepted_generation
+                    or operation.get("accepted_generation") != accepted_generation
+                    or worker_generation is not None and current.get("operation_generation") != worker_generation):
+                raise RuntimeError("Native Save operation ownership changed; no mutation permitted")
+            return dict(operation)
+
+    def update_native_save_operation(self, command_id, accepted_generation, evidence=None, clear=False, worker_generation=None):
+        with self._condition:
+            operation = self.native_save_ownership(command_id, accepted_generation, worker_generation)
+            return self.write_state({ACTIVE_OPERATION_KEY: None if clear else dict(operation, evidence=evidence)})
+
+    def complete_native_save_operation(self, command_id, accepted_generation, result, worker_generation=None):
+        with self._condition:
+            self.native_save_ownership(command_id, accepted_generation, worker_generation)
+            # Evidence and command result settle in one existing-store replace;
+            # no crash gap with a cleared intent but a still-running command.
+            return self.update_command(command_id, "terminal", result)
 
     def publish_preview_state(self, updates, expected_operation, generation, expected_check=None):
         """Linearize every Preview publication with its original ownership."""

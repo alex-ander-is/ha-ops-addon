@@ -1,5 +1,6 @@
 """Bounded native Git orchestration for the local display-only pilot."""
 from dataclasses import asdict
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import stat
 from native_git import NativeGit, GitFailure
 from native_auth import validate_ssh_remote
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
-from native_scope import NativeScope, Selection
+from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue
 from native_preview import NativePreview, _observe, _records
 from native_metadata import Manifest, Record, capture, _parents
 
@@ -26,6 +27,24 @@ class NativeWorkflow:
         self.scope = NativeScope(data_root, worktree_root)
         self.local_remote = str(local_remote) if local_remote is not None else None
         self.prepared_path = self.data / 'prepared.json'
+        from native_save import NativeSave
+        self.save = NativeSave(self)
+
+    @contextmanager
+    def publication_transport(self, options):
+        remote = self.local_remote or options.get('repo_url', '')
+        branch = str(options.get('repo_branch') or 'main')
+        self.git._branch(branch)
+        if self.local_remote:
+            yield remote, branch, 'local-test', None
+        elif str(remote).startswith('https://'):
+            yield remote, branch, 'https', None
+        else:
+            validate_ssh_remote(remote)
+            if self.auth is None:
+                raise GitFailure('Configured native SSH identity required')
+            with self.auth.identity(options) as identity:
+                yield remote, branch, 'ssh', identity
 
     def _read_file(self, root, path, missing=False):
         parent, _, name = path_bytes(path).rpartition(b'/')
@@ -99,6 +118,7 @@ class NativeWorkflow:
         return result
 
     def confirm(self, payload):
+        self.save.clear_review()
         if set(payload) != {'include', 'exclude'}:
             raise ValueError('Only include and exclude folder lists are accepted')
         selection = Selection(payload['include'], payload['exclude'])
@@ -137,6 +157,7 @@ class NativeWorkflow:
             raise GitFailure('Native index contains staged or unknown entries; Refresh refused')
 
     def prepare(self, options):
+        self.save.clear_review()
         remote = self.local_remote or options.get('repo_url', '')
         branch = str(options.get('repo_branch') or 'main')
         is_ssh = not self.local_remote and not str(remote).startswith('https://')
@@ -208,7 +229,7 @@ class NativeWorkflow:
         except FileNotFoundError:
             return None, None
 
-    def preview(self, options=None):
+    def preview(self, options=None, exact_paths=None):
         selection = self.scope.load()
         if not (self.data / 'selection.json').is_file():
             raise GitFailure('Confirm folder selection first')
@@ -227,10 +248,25 @@ class NativeWorkflow:
         tree = self._tree(source)
         if any(p.startswith(b'addons/') for p in tree) and any(p.startswith('addon_configs') for p in selection.include):
             raise GitFailure('Legacy addons layout is incompatible for selected addon_configs; resolve actual mount mapping explicitly')
-        inventory = self.scope.inventory(selection, max_entries=10000)
+        exact_filter = None if exact_paths is None else {path_bytes(path) for path in exact_paths}
+        if exact_filter is None:
+            inventory = self.scope.inventory(selection, max_entries=10000)
+        else:
+            candidates, issues = [], []
+            for path in sorted(exact_filter):
+                if refusal(path) or not selection.selected(path):
+                    raise GitFailure('Selected Save path is outside confirmed safe scope')
+                try:
+                    if _observe(self.git.root, path)[1]:
+                        candidates.append(os.fsdecode(path))
+                except (OSError, GitFailure) as error:
+                    issues.append(CandidateIssue(os.fsdecode(path), str(error)))
+            inventory = LiveCandidates(tuple(candidates), tuple(issues))
         issues = [asdict(issue) for issue in inventory.issues]
         tracked, blocked = set(), []
         for path in tree:
+            if exact_filter is not None and path not in exact_filter:
+                continue
             # Unrelated index entries are opaque NUL-framed Git identities.
             if path.split(b'/', 1)[0] not in (b'homeassistant', b'addon_configs'):
                 continue

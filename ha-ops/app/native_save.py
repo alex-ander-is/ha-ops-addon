@@ -1,0 +1,466 @@
+"""One reviewed native Save, using Git and the existing operation-store fence."""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import time
+
+from native_git import GitFailure, PublicationLeaseRejected
+from native_metadata import Manifest, Record, _parents
+from native_paths import refusal, path_bytes, directory_at
+from native_preview import _observe
+from native_scope import Selection, SELECTION_KEY
+
+PERMISSIONS = '.ha-ops/permissions.json'
+MAX_REVIEW = 4 * 1024 * 1024
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+
+class NativeSave:
+    def __init__(self, workflow):
+        self.workflow = workflow
+        self.reviewed = None
+        self.epoch = 0
+        self.checkpoint = lambda phase: None  # trusted fixture fault/scheduling seam
+
+    def clear_review(self):
+        self.epoch += 1
+        self.reviewed = None
+
+    def _blob(self, source, key, tree):
+        return self.workflow.git._raw(('show', source + ':' + key)) if key.encode() in tree else None
+
+    def _live(self, paths):
+        w = self.workflow
+        result, total = {}, 0
+        scope = w.scope.load()
+        deadline = time.monotonic() + w.git.timeout
+        for path in paths:
+            raw_path = path_bytes(path)
+            if refusal(raw_path) or not scope.selected(path):
+                raise GitFailure('Selected Save input is outside confirmed safe scope')
+            observed = _observe(w.git.root, raw_path)
+            content_hash = None
+            if observed[1]:
+                parent, _, name = raw_path.rpartition(b'/')
+                with directory_at(w.git.root, parent) as directory:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                    try:
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode):
+                            raise GitFailure('Selected input is not a regular file')
+                        content = hashlib.sha256()
+                        while True:
+                            if time.monotonic() > deadline:
+                                raise GitFailure('Selected input hashing timed out')
+                            chunk = os.read(fd, 65536)
+                            if not chunk: break
+                            total += len(chunk)
+                            if total > 256 * 1024 * 1024:
+                                raise GitFailure('Selected input hashing byte limit exceeded')
+                            content.update(chunk)
+                        content_hash = content.hexdigest()
+                    finally:
+                        os.close(fd)
+            if _observe(w.git.root, raw_path) != observed:
+                raise GitFailure('Selected input changed; Review Save again')
+            result[path] = [observed, content_hash]
+        return result
+
+    def _build(self, options, selected, subject, generation, version):
+        w, g = self.workflow, self.workflow.git
+        if (not isinstance(selected, list) or len(selected) > 2000 or any(not isinstance(p, str) for p in selected)
+                or len(set(selected)) != len(selected)):
+            raise GitFailure('Exact selected file paths required')
+        if (not isinstance(subject, str) or not subject.strip() or len(subject.encode()) > 240
+                or any(ord(c) < 32 or ord(c) == 127 for c in subject)):
+            raise GitFailure('A single bounded commit subject is required')
+        prepared = w._prepared()
+        live_before = self._live(selected)
+        preview = w.preview(options, exact_paths=selected)
+        source = preview['source']
+        tree = w._tree(source)
+        rows = {row['path']: row for row in preview['patches']}
+        if any(path not in rows for path in selected):
+            raise GitFailure('Selected file is no longer eligible; Preview again')
+        selected = sorted(selected)
+        files = [rows[path] for path in selected]
+        live = self._live(selected)
+        if live != live_before:
+            raise GitFailure("Selected input changed across displayed Save evidence")
+        expected = dict(tree)
+        for row in files:
+            path = row['path']; key = path.encode()
+            if row['metadata']['deleted']:
+                expected.pop(key, None)
+                continue
+            oid = g._raw(('hash-object', '--path=' + path, '--', str(g.root / path))).strip()
+            if not re.fullmatch(b'[0-9a-f]{40}', oid):
+                raise GitFailure('Expected selected Git blob identity')
+            mode = tree[key][0] if key in tree else b'100644'
+            matches = re.findall(r'^(?:new file mode|new mode) (100[0-7]{3})$', row['patch'], re.M)
+            if matches:
+                mode = matches[-1].encode()
+            if (key not in tree and mode == b'100755'
+                    and g._raw(('config', '--get', 'core.filemode'), allowed_returncodes=(0, 1)).strip() == b'false'):
+                raise GitFailure('New executable mode cannot be staged under core.filemode=false; Save withheld during review')
+            # A new-file no-index patch may not share add's normalization. Do not
+            # publish a normalized blob that the displayed raw patch did not show.
+            hashes = re.findall(r'^index [0-9a-f]{40}\.\.([0-9a-f]{40})(?: |$)', row['patch'], re.M)
+            if (hashes and hashes[-1].encode() != oid
+                    or not hashes and (key not in tree or oid != tree[key][1])):
+                raise GitFailure('Git normalization/input differs from displayed patch; Save withheld')
+            expected[key] = mode, oid
+        previous_scope_raw = self._blob(source, SELECTION_KEY, tree)
+        previous_scope = Selection.parse(previous_scope_raw) if previous_scope_raw is not None else None
+        scope = w.scope.load()
+        manifest_raw = self._blob(source, PERMISSIONS, tree)
+        previous = Manifest.parse(manifest_raw) if manifest_raw is not None else Manifest()
+        historical = {entry.path: entry for entry in previous.entries}
+        old_files = {entry.path: entry for entry in previous.entries if entry.kind == 'file'}
+        scope_paths = set(tree) | set(old_files)
+        exclusions, ambiguous = [], []
+        for path in sorted(scope_paths):
+            if refusal(path) is not None or path.rsplit(b'/', 1)[-1] == b'.gitignore':
+                continue
+            try:
+                # Exclusions grant deletion authority too: retain opaque names
+                # that ordinary native Preview cannot identify exactly.
+                path_bytes(path)
+                path.decode('utf-8', 'strict')
+                if not scope.selected(path):
+                    if previous_scope is not None and previous_scope.selected(path):
+                        exclusions.append(path)
+                    elif previous_scope is None:
+                        ambiguous.append(os.fsdecode(path))
+            except ValueError:
+                continue  # unrelated opaque repository names confer no ownership
+        for path in exclusions:
+            expected.pop(path, None); old_files.pop(path, None)
+        for row in files:
+            path = row['path'].encode(); current = row['metadata']['after']
+            if current is None:
+                old_files.pop(path, None)
+            else:
+                old_files[path] = Record(path, 'file', current['uid'], current['gid'], int(current['mode'], 8))
+        required = set().union(*(_parents(path) for path in old_files)) if old_files else set()
+        current_parents = {r['path'].encode(): r for row in files for r in row['parents']}
+        changes = []
+        for path in sorted(required & set(current_parents)):
+            row = current_parents[path]
+            if row['after'] is not None and row['after'] != row['before']:
+                changes.append(row)
+        missing = [p for p in required if p not in historical]
+        def compose(acknowledged):
+            entries = dict(old_files)
+            for path in required:
+                prior = historical.get(path)
+                observation = current_parents.get(path, {}).get('after')
+                if acknowledged and observation:
+                    entries[path] = Record(path, 'directory', observation['uid'], observation['gid'], int(observation['mode'], 8))
+                elif prior is not None:
+                    entries[path] = prior
+                else:
+                    return None
+            return Manifest(tuple(entries.values())).encode()
+        preserved, included = compose(False), compose(True)
+        if included is None:
+            raise GitFailure('Required parent metadata unavailable; Save withheld')
+        scope_raw = w._read_file(w.data, b'selection.json')
+        public = dict(source=source, branch=prepared['branch'], subject=subject.strip(), files=files,
+                      parent_changes=changes, parent_required=bool(missing), scope_changed=scope_raw != previous_scope_raw,
+                      previous_scope_document=previous_scope_raw.decode() if previous_scope_raw else None,
+                      previous_permissions=manifest_raw.decode() if manifest_raw else None,
+                      scope_document=scope_raw.decode(), exclusions=[os.fsdecode(p) for p in exclusions],
+                      ambiguous_preserved=ambiguous, permissions_preserved=preserved.decode() if preserved else None,
+                      permissions_with_parents=included.decode(), generation=generation)
+        if len(json.dumps(public).encode()) > MAX_REVIEW:
+            raise GitFailure('Save review limit exceeded')
+        bound = dict(public=public, prepared=prepared, scope=scope_raw, live=live,
+                     index=digest(w._index()), version=version)
+        signature = digest(json.dumps(bound, sort_keys=True, default=lambda v: v.decode() if isinstance(v, bytes) else v).encode())
+        if self._live(selected) != live:
+            raise GitFailure('Selected input changed during Save review')
+        return dict(public=public, signature=signature, selected=selected, subject=subject.strip(),
+                    scope=scope_raw, permissions=(preserved, included), expected=expected, source_tree=tree,
+                    prepared=prepared, live=live, generation=generation, version=version)
+
+    def review(self, options, selected, subject, generation, version):
+        self.clear_review()
+        epoch = self.epoch
+        record = self._build(options, selected, subject, generation, version)
+        if self.epoch != epoch:
+            raise GitFailure("Save review expired during inspection")
+        record['nonce'] = secrets.token_urlsafe(32)
+        self.reviewed = record
+        return dict(record['public'], review_id=record['nonce'])
+
+    def _owner(self, ctx, evidence, recovery=False):
+        return ctx.operation_store.native_save_ownership(evidence['operation_id'], evidence['generation'],
+                                                        None if recovery else evidence['generation'])
+
+    def _operation(self, ctx, evidence):
+        ctx.operation_store.update_native_save_operation(evidence['operation_id'], evidence['generation'],
+                                                         evidence=evidence, worker_generation=evidence['generation'])
+        self.checkpoint(evidence['phase'])
+
+    def _release_ref(self, evidence):
+        g = self.workflow.git
+        ref = 'refs/ha-ops/native-save/' + evidence['operation_id']
+        found = g._raw(('rev-parse', '--verify', '--quiet', ref), allowed_returncodes=(0, 1)).strip()
+        if not found:
+            return
+        commit = found.decode()
+        if (evidence.get('commit') is None or commit != evidence['commit']
+                or g._raw(('rev-list', '--parents', '-n', '1', commit)).split() != [found, evidence['source'].encode()]
+                or ('HA-Ops-Native-Save: ' + evidence['operation_id']).encode() not in g._raw(('cat-file', 'commit', commit))):
+            raise GitFailure('Unknown native Save operation ref; retain recovery fence')
+        g._raw(('update-ref', '-d', ref, commit))
+
+    def _index_tree(self):
+        return self.workflow.git._raw(('write-tree',)).strip().decode()
+
+    def _index_entries(self, skips):
+        entries = {}
+        for row in self.workflow.git._raw(('ls-files', '-v', '--stage', '-z')).split(b'\0'):
+            if not row: continue
+            header, separator, path = row.partition(b'\t'); fields = header.split()
+            if (not separator or len(fields) != 4 or fields[0] != (b'S' if os.fsdecode(path) in skips else b'H')
+                    or fields[3] != b'0'):
+                raise GitFailure('Unknown/conflicted index flags; native Save remains fenced')
+            entries[path] = fields[1], fields[2]
+        return entries
+
+    def _restore_if_owned(self, source, before, expected, skips, owner=lambda: None):
+        w, g = self.workflow, self.workflow.git
+        current = self._index_entries(skips)
+        for path in set(current) | set(before) | set(expected):
+            if current.get(path) not in (before.get(path), expected.get(path)):
+                raise GitFailure('Unknown staging detected; native Save remains fenced')
+        owner()
+        g._raw(('read-tree', source))
+        if skips: g._raw(('update-index', '--skip-worktree', '--') + tuple(skips))
+
+    def _bound_route(self, prepared, remote, branch):
+        if (remote, branch) != (prepared['remote'], prepared['branch']):
+            raise GitFailure('Publication transport differs from reviewed remote/branch; Save withheld')
+
+    def _source_fresh(self, ctx, prepared, finalized=None):
+        """Check fresh configuration and only the operation's known source states."""
+        w = self.workflow
+        w._check_configuration(prepared, ctx.load_options())
+        current = w._prepared()
+        if current != prepared and (finalized is None or current != finalized):
+            raise GitFailure('Native preparation changed; preserve source state and review again')
+        allowed = (prepared['source'],) if finalized is None else (prepared['source'], finalized['source'])
+        if w.git.remote_commit(prepared['branch']) not in allowed:
+            raise GitFailure('Local source changed; publication remains fenced')
+
+    def _finalize(self, ctx, evidence, recovery=False):
+        w, g = self.workflow, self.workflow.git
+        self._owner(ctx, evidence, recovery)
+        commit, source = evidence['commit'], evidence['source']
+        if g._raw(('rev-list', '--parents', '-n', '1', commit)).split() != [commit.encode(), source.encode()]:
+            raise GitFailure('Recorded Save commit ancestry changed')
+        if (self._index_entries(evidence['skip']) != w._tree(commit)
+                or g._raw(('rev-parse', commit + '^{tree}')).strip().decode() != evidence['tree']):
+            raise GitFailure('Owned Save index changed; publication remains fenced')
+        prepared = evidence.get('prepared')
+        if not isinstance(prepared, dict):
+            raise GitFailure('Original prepared identity unavailable; retain recovery fence')
+        value = dict(source=commit, branch=evidence['branch'], remote=evidence['remote'], skip=evidence['skip'])
+        self._source_fresh(ctx, prepared, value)
+        current = g.remote_commit(evidence['branch'])
+        if current not in (source, commit):
+            raise GitFailure('Local source changed; publication remains fenced')
+        if current != commit:
+            self._owner(ctx, evidence, recovery)
+            g._raw(('update-ref', 'refs/remotes/origin/' + evidence['branch'], commit, source))
+        temporary = w.data / ('.prepared-save-' + secrets.token_hex(12))
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w') as output:
+                json.dump(value, output); output.flush(); os.fsync(output.fileno())
+            self._owner(ctx, evidence, recovery)
+            self._source_fresh(ctx, prepared, value)
+            os.replace(temporary, w.prepared_path)
+        finally:
+            if temporary.exists(): temporary.unlink()
+        w._verify_index(value)
+        self._owner(ctx, evidence, recovery)
+        self._release_ref(evidence)
+        return dict(published=True, commit=commit, message='Selected changes saved to Git')
+
+    def execute(self, ctx, options, payload, command_id):
+        record = self.reviewed
+        self.clear_review()
+        if (not record or set(payload) != {'review_id', 'parents_ack', 'scope_ack'}
+                or payload['review_id'] != record['nonce'] or type(payload['parents_ack']) is not bool
+                or type(payload['scope_ack']) is not bool):
+            raise GitFailure('Save review expired; Review Save again')
+        review = record['public']
+        if review['parent_required'] and not payload['parents_ack'] or review['scope_changed'] and not payload['scope_ack']:
+            raise GitFailure('Required parent/folder control group must be explicitly reviewed')
+        generation = ctx.read_state().get('operation_generation')
+        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version())
+        if current['signature'] != record['signature']:
+            raise GitFailure('Reviewed input changed; Review Save again')
+        self._source_fresh(ctx, record['prepared'])
+        with self.workflow.publication_transport(ctx.load_options()) as (remote, branch, transport, identity):
+            self._bound_route(record['prepared'], remote, branch)
+            if self.workflow.git.remote_tip(remote, branch, transport, identity) != review['source']:
+                raise GitFailure('Remote changed; Refresh and review again')
+        self._source_fresh(ctx, record['prepared'])
+        # Network latency must not create an unchecked selected-input gap.
+        if self._live(record['selected']) != record['live']:
+            raise GitFailure('Selected input changed before Save')
+        w, g = self.workflow, self.workflow.git
+        controls = {SELECTION_KEY: record['scope'], PERMISSIONS: record['permissions'][int(payload['parents_ack'])]}
+        expected = dict(record['expected'])
+        for path, raw in controls.items():
+            expected[path.encode()] = b'100644', g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=raw).strip()
+        evidence = dict(kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
+                        remote=record['prepared']['remote'], branch=record['prepared']['branch'], skip=record['prepared']['skip'],
+                        generation=generation, expected=[[base64.b64encode(path).decode(),
+                            list(expected[path][i].decode() for i in (0, 1)) if path in expected else None]
+                            for path in sorted(set(expected) | set(record['source_tree']))
+                            if expected.get(path) != record['source_tree'].get(path)], commit=None,
+                        review_digest=record['signature'])
+        self._operation(ctx, evidence)
+        pushing = False
+        try:
+            for row in review['files']:
+                self._owner(ctx, evidence)
+                if row['metadata']['deleted']:
+                    g._raw(('update-index', '--force-remove', '--', row['path']))
+                else:
+                    g._raw(('add', '--', row['path']))
+            for path in review['exclusions']:
+                self._owner(ctx, evidence)
+                g._raw(('update-index', '--force-remove', '--', path))
+            for path, raw in controls.items():
+                self._owner(ctx, evidence)
+                oid = g._raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=raw).strip().decode()
+                g._raw(('update-index', '--add', '--cacheinfo', '100644,' + oid + ',' + path))
+            self.checkpoint('staged')
+            self._source_fresh(ctx, record['prepared'])
+            self._owner(ctx, evidence)
+            tree = self._index_tree()
+            if w._tree(tree) != expected or self._index_entries(record['prepared']['skip']) != expected:
+                raise GitFailure('Staged tree differs from exact reviewed paths/controls')
+            options_diff = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
+            for row in review['files']:
+                patch = g._raw(('diff', '--cached') + options_diff + (review['source'], '--', row['path'])).decode('utf-8', 'replace')
+                if patch != row['patch']:
+                    raise GitFailure('Staged patch differs from displayed review; Save withheld')
+            if self._live(record['selected']) != record['live'] or w._read_file(w.data, b'selection.json') != record['scope']:
+                raise GitFailure('Reviewed live/scope input changed during staging')
+            if tree == g._raw(('rev-parse', review['source'] + '^{tree}')).strip().decode():
+                ctx.operation_store.complete_native_save_operation(command_id, generation,
+                    dict(ok=True, published=False, commit=review['source'], message='No reviewed changes to save'), worker_generation=generation)
+                return dict(published=False, commit=review['source'], message='No reviewed changes to save')
+            self._owner(ctx, evidence)
+            commit = g._raw(('-c', 'user.name=HA Ops', '-c', 'user.email=ha-ops@localhost',
+                             'commit-tree', tree, '-p', review['source'], '-m', record['subject'],
+                             '-m', 'HA-Ops-Native-Save: ' + command_id)).strip().decode()
+            self._owner(ctx, evidence)
+            g._raw(('update-ref', 'refs/ha-ops/native-save/' + command_id, commit, '0' * 40))
+            evidence.update(phase='committed', commit=commit, tree=tree)
+            self._operation(ctx, dict(evidence))
+            self._source_fresh(ctx, record['prepared'])
+            with w.publication_transport(ctx.load_options()) as (remote, branch, transport, identity):
+                self._bound_route(record['prepared'], remote, branch)
+                if g.remote_tip(remote, branch, transport, identity) != review['source']:
+                    raise GitFailure('Remote changed before publication; Save withheld')
+                self._source_fresh(ctx, record['prepared'])
+                if (self._index_entries(record['prepared']['skip']) != expected
+                        or self._live(record['selected']) != record['live'] or w._read_file(w.data, b'selection.json') != record['scope']):
+                    raise GitFailure('Reviewed input/index changed before publication')
+                evidence['phase'] = 'pushing'
+                self._operation(ctx, dict(evidence))
+                self._source_fresh(ctx, record['prepared'])
+                pushing = True
+                self._owner(ctx, evidence)
+                self._bound_route(record['prepared'], remote, branch)
+                g.publish_child(remote, branch, review['source'], commit, transport, identity)
+                self.checkpoint('published')
+                self._bound_route(record['prepared'], remote, branch)
+                if g.remote_tip(remote, branch, transport, identity) != commit:
+                    raise GitFailure('Publication response not reconciled; Inspect Save publication')
+            result = self._finalize(ctx, evidence)
+            ctx.operation_store.complete_native_save_operation(command_id, generation, dict(ok=True, **result), worker_generation=generation)
+            return result
+        except BaseException as error:
+            if isinstance(error, PublicationLeaseRejected):
+                # Persist the proven no-update result before attempting recovery.
+                # A crash before this write retains the conservative pushing fence.
+                evidence['phase'] = 'rejected_local'
+                self._operation(ctx, dict(evidence))
+                pushing = False
+            if not pushing:
+                self._owner(ctx, evidence)
+                self._restore_if_owned(review['source'], record['source_tree'], expected, record['prepared']['skip'],
+                                       owner=lambda: self._owner(ctx, evidence))
+                self._owner(ctx, evidence)
+                self._release_ref(evidence)
+                ctx.operation_store.complete_native_save_operation(command_id, generation,
+                    dict(ok=False, safe_terminal=True, published=False, lease_rejected=isinstance(error, PublicationLeaseRejected), message='Save not published; owned index restored. Refresh and review again.'), worker_generation=generation)
+            raise
+
+    def inspect(self, ctx, options, operation_id):
+        self.clear_review()
+        operation = ctx.read_state().get('active_operation') or {}
+        evidence = operation.get('evidence') or {}
+        if operation.get('command') != 'native_save' or operation.get('command_id') != operation_id:
+            raise GitFailure('Native Save operation changed; retain recovery fence')
+        if not evidence:
+            generation = operation.get('accepted_generation')
+            ctx.operation_store.native_save_ownership(operation_id, generation)
+            prepared = self.workflow._prepared()
+            if not prepared:
+                raise GitFailure('No prepared source evidence; retain recovery fence')
+            self.workflow._verify_index(prepared)
+            ref = 'refs/ha-ops/native-save/' + operation_id
+            if self.workflow.git._raw(('rev-parse', '--verify', '--quiet', ref), allowed_returncodes=(0, 1)).strip():
+                raise GitFailure('Unexplained operation commit; retain recovery fence')
+            message = 'Save interrupted before write intent; unchanged prepared index verified, no publication was launched.'
+            ctx.operation_store.complete_native_save_operation(operation_id, generation, dict(ok=True, published=False, message=message))
+            return dict(published=False, message=message)
+        if evidence.get('kind') != 'native_save':
+            raise GitFailure('Unknown native intent; retain recovery fence')
+        self._owner(ctx, evidence, recovery=True)
+        if evidence.get('phase') in {'staging', 'committed', 'rejected_local'}:
+            before = self.workflow._tree(evidence['source'])
+            expected = dict(before)
+            for encoded, target in evidence['expected']:
+                path = base64.b64decode(encoded)
+                if target is None: expected.pop(path, None)
+                else: expected[path] = tuple(item.encode() for item in target)
+            self._restore_if_owned(evidence['source'], before, expected, evidence['skip'],
+                                   owner=lambda: self._owner(ctx, evidence, recovery=True))
+            self._owner(ctx, evidence, recovery=True)
+            self._release_ref(evidence)
+            ctx.operation_store.complete_native_save_operation(operation_id, evidence['generation'], dict(ok=True, published=False, message='Abandoned prepublication Save safely restored; review again'))
+            return dict(published=False, message='Abandoned prepublication Save safely restored; review again')
+        if not evidence.get('commit'):
+            raise GitFailure('Publication commit unavailable; keep uncertainty fenced')
+        current_remote = self.workflow.local_remote or options.get('repo_url', '')
+        if current_remote != evidence['remote'] or str(options.get('repo_branch') or 'main') != evidence['branch']:
+            raise GitFailure('Configured route changed; publication remains fenced')
+        self.workflow._check_configuration(evidence['prepared'], ctx.load_options())
+        with self.workflow.publication_transport(ctx.load_options()) as (remote, branch, transport, identity):
+            self._bound_route(evidence, remote, branch)
+            tip = self.workflow.git.remote_tip(remote, branch, transport, identity)
+        if tip == evidence['commit']:
+            result = self._finalize(ctx, evidence, recovery=True)
+            ctx.operation_store.complete_native_save_operation(operation_id, evidence['generation'], dict(ok=True, **result))
+            return result
+        return dict(published=False, commit=evidence['commit'], observed=tip,
+                    message='Publication not observed at the recorded commit; uncertainty remains fenced. Inspect never retries push.')

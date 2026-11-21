@@ -14,8 +14,8 @@ mutations use the existing durable command claim and operation lock.
 | Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> refs/heads/<branch>:refs/remotes/origin/<branch>`; full tracking-ref `rev-parse --verify ...^{commit}` | Objects and one tracking ref only; no force, tags, configured wildcard, FETCH_HEAD or index/live changes. Configured manual/generated SSH adapter is locally qualified below; deployed encrypted authentication remains unqualified. |
 | Display Preview M13-M14, dormant | `G cat-file -t R`; exact NUL-framed `G ls-tree -z --full-tree R -- P` and `G ls-files -v --stage -z -- P`; selected tracked `G diff --no-ext-diff --no-textconv --no-renames --no-color --binary --full-index --no-relative --src-prefix=a/ --dst-prefix=b/ R -- P`; selected new `G -C <root> diff --no-index <same diff options> -- /dev/null <relative path>` | Immutable raw bytes for exact selected regular files only. Source must be a full lowercase SHA-1 commit. Selected source/index mode and OID must already match; selected assume-unchanged, skip-worktree, unmerged, missing/divergent entries require preparation elsewhere. New paths must be absent from source and index. No-index alone accepts exit 0/1; all other errors withhold the entire result. No preparation or writes. |
 | Policy/control preparation M10-M18, future | `G read-tree R` without `-u`; exact policy paths `update-index --skip-worktree -- P`; control bytes `hash-object -w --stdin --no-filters`, `update-index --add --cacheinfo <mode>,<oid>,<reserved key>` | Ordinary index/objects only. No live generated ignore files, second index or checkout. Root/nested policy evaluation and App runtime remain gates; reserved keys are `.ha-ops/selection.json` and `.ha-ops/permissions.json`, sourced from `/data`. |
-| Save M18-M19, future | Pin remote `R`; `G read-tree R`; `G add -A -- P`; reviewed exclusions `G rm --cached -- P`; insert approved control blobs; audit cached raw/binary diff against `R`; `write-tree`; `commit-tree <tree> -p R` | Reviewed index and local commit only; live unchanged. Respect repository-only entries and Git ignores, show ignored additions, no force-add. Remote-ahead/source change requires new review; conflict strategy deferred. Add/delete/binary regressions belong to implementation. |
-| Publication M20-M21, future | Check expected remote and ancestry; push exact approved commit/ref once; inspect remote after uncertain response | Requires both expected-value equality and fast-forward only. Plain push or lease alone does not prove both; exact combined command unresolved and blocks M20. Never retry uncertain push automatically. |
+| Reviewed Save M15/M18-M19 | Read-only selected review; explicit confirmation; exact `G add -- P` / index-only deletion/control blobs; full expected-tree and raw-patch audit; `write-tree`; `commit-tree <tree> -p R` | One ordinary index, selected content/file attributes, separately acknowledged parent attributes and atomic folder/exclusion group. Live files and omitted history are preserved. No force-add or merge. |
+| Publication M20-M21 | Prove recorded C has sole parent R and R is ancestor; exact `push --porcelain --no-tags --recurse-submodules=no --force-with-lease=refs/heads/B:R -- remote C:refs/heads/B`; explicit `ls-remote` inspection | Lease enforces expected R atomically; immutable sole-parent proof enforces fast-forward ancestry. Push launches once. Uncertain response retains fence; Inspect never retries publication. |
 | Ordinary Apply M23-M26, future | `G apply --check --binary <approved patch>`; capture pre-write bytes/current attributes; `G apply --binary <same patch>`; approved metadata deltas | Selected approved patch only, including add/delete/binary. No `--index`, `--cached`, reject, 3way or conflict markers. Preserve compatible edits and unapproved current attributes across inode replacement. Parent/race/attribute proof pending; no blanket whole-file hash refusal. |
 | Recovery M24/M28, future | Qualify `G stash create`; if selected-new-file/index preservation is insufficient, qualify focused `hash-object`/`write-tree`/`commit-tree` and local recovery `update-ref` | Noncleaning retained local snapshot and matching numeric metadata; no live effects during capture. New-file/absence coverage and ordinary-index preservation unresolved. No `stash push`, generic engine or whole-tree reset. |
 | Exact Restore M30, future | Pin reachable `R`; check selected-input freshness; scoped `G restore --source=R --worktree -- P` or qualified Git blob write; install matching reviewed metadata | Selected exact content/existence/attributes; unselected paths unchanged. Distinct Preview/confirmation plus shared HA safeguards/recovery. Deletion/parents/runtime proof pending. |
@@ -105,8 +105,9 @@ authentication, deployed mounts, services and all live writes remain unqualified
 Each eligible exact file now has a **Select file: path** checkbox and associated
 file/parent numeric metadata. Initial selection is empty; the count is local to
 this page. Choices neither hide evidence nor send commands, persist state,
-change folder configuration, stage files, or authorize Save/Apply. M15 operation
-authorization remains deferred. Metadata-only, deleted, binary, new and unchanged
+change folder configuration, stage files, or authorize Save/Apply. A separate
+read-only Review Save and explicit confirmation now provide the bounded native
+Save authorization described below. Metadata-only, deleted, binary, new and unchanged
 files remain available; associated parents are informational observations.
 
 The ordinary raw Git patch and its command flags remain unchanged. A separate
@@ -124,8 +125,8 @@ Choices reset on result replacement, new/failed Preview, scope/source/readiness
 or backend-version change, disconnect/remount and page reload/new tab. An
 unchanged baseline preserves choices; a delayed old response cannot restore
 them. Synthetic toggles while disabled are refused and the checkbox is restored
-to its local authoritative value. No M15 token or persistent selection store is
-introduced. Current production auth/App-image/live-write limits remain unchanged.
+to its local authoritative value. No persistent file-choice store is introduced;
+Save uses a separate one-use, process-local review nonce. Current production auth/App-image/live-write limits remain unchanged.
 
 
 ## Configured SSH source Refresh
@@ -173,3 +174,85 @@ identity framing, parsing, pack/object transfer and a full pinned OID, **not**
 encrypted SSH authentication or a host-key handshake. Isolated `ssh -G` used
 only disposable key/trust paths and proved configuration. No actual user/App
 key, user repository, production network or current App image was exercised.
+
+
+## Reviewed Save and publication
+
+The native card now supports one complete Save story. Choose eligible files in
+Preview, request **Review Save**, inspect exact selected raw patches and numeric
+file attributes, then explicitly confirm publication. Review is read-only:
+no index/object/ref/key changes and no remote query. It binds the full source,
+route, branch, exact confirmed scope bytes, index tree/flags, selected live
+content/attributes/parent observations, subject and backend generation/version.
+Unchecked eligible live edits are not observed or fenced during Save validation.
+Large selected files are streamed under time/aggregate-byte bounds; policy and
+control documents retain their separate small-document limits.
+
+New or changed shared directory attributes have a separate initially-unchecked
+acknowledgement. Existing parent history is preserved when that optional group
+is declined; new required parent records must be acknowledged. A changed folder
+control and every proven old-managed index-only exclusion form one required
+atomic group. No old selection evidence means no inferred ownership/removal;
+ambiguous repository entries remain intact and visible. Unselected metadata
+history and repository-only/policy entries remain unchanged. The readable
+selection/permissions JSON is inserted only into the ordinary index, never a
+live `/.ha-ops` directory. No Save operation changes live bytes or permissions.
+
+Confirmation consumes its nonce once under the existing command claim/run lock.
+Only exact reviewed file/exclusion/control entries are staged and audited against
+the entire expected tree; cached raw patches must equal those shown. Git's
+normalization policy is honored. If a new executable's no-index patch cannot
+match `core.filemode=false` staging, Review refuses visibly rather than changing
+configuration or patch headers. Fixed `diff.autoRefreshIndex=false` prevents
+Git's default empty-diff `update-index --refresh` side effect; raw patch flags
+and bytes remain unchanged ([Git diff configuration](https://www.kernel.org/pub/software/scm/git/docs/git-diff.html)).
+
+Before the first index/object mutation, the existing operation store durably
+records native intent and approved target identities. Owner ID, accepted
+version/generation and repaired readiness gate every mutation, evidence update,
+rollback and publication. Native commands use the canonical identity/generation
+returned by their durable claim. Fresh configured route, exact preparation and
+tracking source are checked after network waits and immediately before push.
+The actual yielded remote/branch tuple is separately bound to the immutable
+reviewed/evidence route before every remote query and push, including Inspect;
+a later valid configuration snapshot cannot authorize a captured other route.
+Unknown preparation is preserved during finalization; only the recorded R and
+exact operation-owned C states permit idempotent local completion. Operation-ref
+creation atomically requires absence, preserving unknown collisions. Failed
+creation never grants cleanup ownership; a found ref without exact successful
+creation/recorded commit evidence stays fenced, even with a matching marker and
+parent. A crash in the unprovable creation-to-record gap retains the ref. Commit C
+has exactly one parent R and an operation
+marker. A guarded temporary operation ref retains C while publication is
+uncertain and is removed after definitive success/known rollback. Success
+atomically records terminal commit evidence and clears the fence; prepared
+source, tracking ref and ordinary index then consistently reference C.
+
+Publication additionally checks the remote tip is R and combines sole-parent /
+ancestry proof with an exact expected-R lease. A lease alone can overwrite a
+sibling; the ancestry proof independently prevents that. No rebase, merge,
+plain force, implicit lease, tag push or automatic retry is used. The sole-ref
+Git porcelain LOCAL `[rejected] (stale info)` status, with exact destination,
+commit/ref framing and exit 1, proves no update was sent. Only that typed result
+permits owned index/ref rollback and a new Refresh/Review. Remote rejections,
+extra/malformed status, transport errors and unqualified output remain uncertain.
+
+A lost response, timeout or crash after durable pushing intent keeps the native
+Save recovery fence and local C. Startup/GET/replay perform no remote/key work
+and never enter the legacy service-branch inspector. **Inspect Save publication**
+is explicit. Observing exactly C finalizes owned local state; R, divergence or
+an unreadable remote remains fenced because a single observation cannot prove
+a delayed push will never complete. Inspect never pushes. Earlier no-write or
+prepublication crashes can be explicitly abandoned after verifying the exact
+prepared/owned index and flags, without network; unknown staging remains fenced.
+All tabs and HTTP/WebSocket mutations honor the same fence. Only one Inspector
+is available at a time; no Retry Publish control exists.
+
+Local own-fixture Git/bare-remote and actual App browser proofs cover partial
+file Save, controls/metadata, deletion/binary/large files, stale selections,
+unsupported opaque exclusion-name preservation, canonical claim settlement,
+source/route changes and owned partial-finalization recovery,
+lease races, rollback/unknown staging, restart and accepted-remote/lost-response
+Inspect. This remains an intermediate native Save implementation: Apply,
+Restore, production credentials/remotes, deployed mounts and current App-image
+qualification are not claimed. No actual user remote was contacted for proof.

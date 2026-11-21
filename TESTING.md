@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1077 total); remaining
+pytest items including the preview decision guards (1140 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (1077 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 373 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch; isolated local fixtures, no live HA |
+| Native workflow | `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 436 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -43,7 +43,7 @@ python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
 # Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+python3 -m pytest -n auto ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -174,3 +174,30 @@ only for a changed dependency or a finding; this affected matrix does not claim
 full-repository execution. Collection above was refreshed without running all
 1,077 tests. HTTPS, native Preview, lock/replay and unchanged legacy key helpers
 remain part of the compatibility proof.
+
+
+## Reviewed native Save dependencies
+
+`test_native_save.py` adds 62 disposable-bare-remote and strict protocol cases for selected-only
+content/metadata, atomic controls/exclusions, no-write Review, parent choices,
+large/binary/deleted files, normalized Git modes, lease/ancestry races, exact
+owner/readiness fencing, replay, startup gaps, rollback and uncertain Inspect.
+The actual HTTP lease-race case proves a strictly qualified local stale-lease
+rejection restores the owned index/ref and permits Refresh/new Review; malformed
+or remote-rejected porcelain, transport failures and unobserved pushes do not.
+Save cases also guard canonical accepted claims, prepared/tracking/configuration
+freshness after network waits and durable phases, unknown operation-ref CAS,
+opaque-name exclusion preservation and idempotent own partial finalization.
+First/final/Inspect actual transport tuples must match the bound route before
+network calls. Unknown ref collisions and unprovable ref-creation crash gaps
+remain preserved/fenced through explicit local Inspect.
+`test_native_preview.py` additionally guards unchanged-file index fingerprints
+with Git's auto-refresh disabled. The original scope/metadata consumer guards
+explicitly allow the approved Save adapter; their read-only/schema tests remain.
+
+This story changes common `state.py`, public HTTP/WebSocket commands, startup,
+NativeGit and rendered UI. One designated integration owner therefore runs the
+full 1,106-item repository suite once after sealing, plus the actual Shared MCP
+Save flow. Developer iteration uses focused Save/client/UI/preview checks;
+collection-only counts do not claim full execution. Do not duplicate the entire
+matrix immediately before that final owner gate.

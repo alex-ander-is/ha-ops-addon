@@ -159,3 +159,32 @@ synthetic change against a disabled checkbox: it must restore its prior value.
 Reload/new tab/reconnect and new/failed Preview must clear choices; unrelated
 baseline updates retain them. Inspect actual native file rows at desktop/mobile
 and with inherited HA dark variables. Choices authorize no Save/Apply operation.
+
+
+### Reviewed native Save and uncertain publication
+
+Use only the existing disposable main App harness and Shared Playwright MCP.
+Confirm include `homeassistant`, exclude none; leave one **eligible displayed**
+file unchecked. Preview, select another file, Review Save, inspect exact patches,
+file attributes and control documents. Parent attributes and a changed folder /
+index-exclusion group require their own initially-unchecked acknowledgements.
+Confirm Save in the separate Vaadin dialog. Inspect the actual local bare remote:
+C has sole parent R, only chosen files/controls changed, and the unchecked live
+change remains live and unsaved. Following Preview must still show that change.
+
+Change a selected live file after Review and confirm: Save must refuse before
+staging/publication and clear the nonce. Reload/new tab/reconnect must show no
+old review/approval. Inspect desktop/mobile light/dark review content and native
+strong-disabled styling. A duplicate command response is diagnostic only; the
+UI must not assume a new review payload or retry publication.
+
+The trusted fixture gate can hold `action:native_save, gate:pushing` through
+`__dev_harness__/arm` / `release`; release within its 30-second timeout. A
+second owned tab must show all native mutations and Inspect disabled, while a
+direct competing HTTP/WebSocket command refuses. The separate fixture gate
+`action:native_save, gate:lost-response` injects one error **after real local
+remote acceptance**. This is scheduling/failure injection, not fake Save data.
+After the fence appears, explicit **Inspect Save publication** observes C and
+finalizes without another push. Inspect while another Inspector runs is disabled
+in every tab. Preserve operation uncertainty when the remote is R/other/unknown;
+never test against a real user remote or substitute a retry for inspection.

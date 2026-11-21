@@ -16,9 +16,14 @@ from native_auth import NativeSSHCommand, validate_ssh_remote
 
 
 class GitFailure(RuntimeError):
-    def __init__(self, reason, stderr=b''):
+    def __init__(self, reason, stderr=b'', stdout=b'', returncode=None):
         super().__init__(reason)
         self.stderr = stderr
+        self.stdout, self.returncode = stdout, returncode
+
+
+class PublicationLeaseRejected(GitFailure):
+    """Git locally rejected the only ref before sending an update."""
 
 
 _OPTIONS = (
@@ -26,7 +31,7 @@ _OPTIONS = (
     'core.excludesFile=' + os.devnull, 'core.attributesFile=' + os.devnull,
     'core.untrackedCache=false', 'core.splitIndex=false', 'core.sparseCheckout=false',
     'gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false',
-    'diff.external=', 'credential.helper=', 'protocol.allow=never',
+    'diff.autoRefreshIndex=false', 'diff.external=', 'credential.helper=', 'protocol.allow=never',
     'http.followRedirects=false', 'fetch.writeCommitGraph=false',
 )
 _CONFIG_KEYS = frozenset(('core.repositoryformatversion', 'core.bare', 'core.filemode',
@@ -108,7 +113,7 @@ class NativeGit:
                 except subprocess.TimeoutExpired as exc:
                     raise GitFailure('Git command timed out') from exc
             if process.returncode not in allowed_returncodes:
-                raise GitFailure('Git command failed', bytes(error))
+                raise GitFailure('Git command failed', bytes(error), bytes(output), process.returncode)
             return bytes(output)
         except BaseException as error:
             primary_failure = error
@@ -276,3 +281,63 @@ class NativeGit:
         if not re.fullmatch(b'[0-9a-f]{40}', result):
             raise GitFailure('Expected a full commit object ID')
         return result.decode('ascii')
+
+    def _publication_protocol(self, remote, branch, transport, ssh_auth):
+        self._branch(branch)
+        if transport == 'local-test':
+            if not isinstance(remote, str) or not Path(remote).is_absolute() or not Path(remote).is_dir():
+                raise GitFailure('Disposable local remote required')
+            protocol = 'file'
+        elif transport == 'ssh':
+            validate_ssh_remote(remote)
+            if not isinstance(ssh_auth, NativeSSHCommand):
+                raise GitFailure('Configured native SSH identity required')
+            protocol = 'ssh'
+        elif transport == 'https':
+            try:
+                parsed = urlsplit(remote)
+                if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                        or any(c in remote for c in '\0\r\n')):
+                    raise ValueError()
+            except (ValueError, TypeError):
+                raise GitFailure('HTTPS remote without embedded credentials required') from None
+            protocol = 'https'
+        else:
+            raise GitFailure('Unsupported publication transport')
+        self._validate_metadata()
+        return ('-c', 'protocol.' + protocol + '.allow=always')
+
+    def remote_tip(self, remote, branch, transport='https', ssh_auth=None):
+        prefix = self._publication_protocol(remote, branch, transport, ssh_auth)
+        ref = 'refs/heads/' + branch
+        output = self._raw(prefix + ('ls-remote', '--refs', '--exit-code', '--', remote, ref),
+                           allowed_returncodes=(0, 2), ssh_auth=ssh_auth)
+        if not output:
+            return None
+        fields = output.strip().split(b'\t')
+        if len(fields) != 2 or fields[1] != ref.encode() or not re.fullmatch(b'[0-9a-f]{40}', fields[0]):
+            raise GitFailure('Expected one exact remote branch value')
+        return fields[0].decode()
+
+    def publish_child(self, remote, branch, source, commit, transport='https', ssh_auth=None):
+        if any(not isinstance(oid, str) or not re.fullmatch('[0-9a-f]{40}', oid) for oid in (source, commit)):
+            raise GitFailure('Full source and commit object IDs required')
+        prefix = self._publication_protocol(remote, branch, transport, ssh_auth)
+        parents = self._raw(('rev-list', '--parents', '-n', '1', commit)).split()
+        if parents != [commit.encode(), source.encode()]:
+            raise GitFailure('Publication commit must have exactly the reviewed source as sole parent')
+        self._raw(('merge-base', '--is-ancestor', source, commit))
+        ref = 'refs/heads/' + branch
+        try:
+            return self._raw(prefix + ('push', '--porcelain', '--no-tags', '--recurse-submodules=no',
+                             '--force-with-lease=' + ref + ':' + source, '--', remote, commit + ':' + ref),
+                             ssh_auth=ssh_auth)
+        except GitFailure as error:
+            # One explicit ref only. Git's LOCAL stale lease status is distinct
+            # from [remote rejected], transport failure, or an unknown response.
+            # Any unqualified framing (including quoted destinations) stays fenced.
+            rejected = (b'To ' + os.fsencode(remote) + b'\n!\t' + commit.encode() + b':'
+                        + ref.encode() + b'\t[rejected] (stale info)\nDone\n')
+            if error.returncode == 1 and error.stdout == rejected:
+                raise PublicationLeaseRejected('Remote changed; Save was not sent. Refresh and review again') from error
+            raise

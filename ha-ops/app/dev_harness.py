@@ -226,10 +226,10 @@ class HarnessScenarioController:
             self.counters["ws_replays_seen"] += 1
             self.events.append({"phase": "ws-replay"})
 
-    def wait_native(self, action):
+    def wait_native(self, action, gate="running"):
         """Pause a real native adapter call using the existing fixture gate."""
         with self._lock:
-            item = self._gates.get((action, "running"))
+            item = self._gates.get((action, gate))
             self.counters["started_jobs"][action] = self.counters["started_jobs"].get(action, 0) + 1
             if item is not None:
                 item["phase"] = "running-held"
@@ -766,7 +766,7 @@ class HarnessScenarioController:
     def _normalize_action(self, action):
         action = str(action or "").replace("-", "_")
         if action not in {
-            "native_prepare", "native_confirm_selection", "native_preview",
+            "native_prepare", "native_confirm_selection", "native_preview", "native_save",
             "preview",
             "save_preview",
             "apply",
@@ -996,6 +996,16 @@ class NativeHarnessWorkflow(NativeWorkflow):
         super().__init__(ctx.data_dir / "native", ctx.dev_harness_root,
                          ctx.dev_harness_root / "remote.git")
         self.controller = ctx.harness_controller
+        self.save.checkpoint = self.save_checkpoint
+
+    def save_checkpoint(self, phase):
+        self.controller.wait_native("native_save", phase)
+        if phase == "published":
+            with self.controller._lock:
+                fault = self.controller._gates.get(("native_save", "lost-response"))
+                if fault and fault.get("armed"):
+                    fault["armed"] = False
+                    raise RuntimeError("Fixture lost response after remote accepted Save; Inspect publication")
 
     def prepare(self, options):
         self.controller.wait_native("native_prepare")
@@ -1005,9 +1015,9 @@ class NativeHarnessWorkflow(NativeWorkflow):
         self.controller.wait_native("native_confirm_selection")
         return super().confirm(payload)
 
-    def preview(self, options=None):
+    def preview(self, options=None, exact_paths=None):
         self.controller.wait_native("native_preview")
-        return super().preview(options)
+        return super().preview(options, exact_paths=exact_paths)
 
 
 def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):

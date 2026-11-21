@@ -448,3 +448,15 @@ def test_index_change_during_word_read_is_refused(fixture):
     with mock.patch.object(repo,'_raw',mutate):
         with pytest.raises(PreviewFailure,match='preparation required'):
             reader.read(source,[path])
+
+
+def test_unchanged_text_diff_never_auto_refreshes_ordinary_index(fixture):
+    root,repo,source,reader=fixture
+    path='homeassistant/configuration.yaml'
+    # Same bytes with fresh stat data triggered Git diff.autoRefreshIndex's
+    # default update-index side effect despite optional-lock suppression.
+    (root/path).write_bytes(b'original\n')
+    before=snapshot(root),snapshot(repo.git_dir)
+    result=reader.read(source,[path]).patches[0]
+    assert result.patch==b''
+    assert (snapshot(root),snapshot(repo.git_dir))==before

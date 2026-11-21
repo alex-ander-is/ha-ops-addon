@@ -241,7 +241,7 @@ def test_undecodable_filename_is_preserved(scope, monkeypatch):
 def test_module_has_no_production_caller():
     app = Path(native_scope.__file__).parent
     for file in app.rglob('*.py'):
-        if file.name not in {'native_scope.py', 'native_workflow.py'}:
+        if file.name not in {'native_scope.py', 'native_workflow.py', 'native_save.py'}:
             assert 'import native_scope' not in file.read_text()
             assert 'from native_scope import' not in file.read_text()
 

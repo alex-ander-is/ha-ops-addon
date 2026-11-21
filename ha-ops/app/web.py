@@ -404,7 +404,7 @@ def job_action(target):
 
 PREVIEW_CONSUMING_ACTIONS = {"save", "apply"}
 WS_MUTATING_COMMANDS = {
-    "native_prepare", "native_confirm_selection", "native_preview",
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save",
     "preview",
     "save_preview",
     "apply",
@@ -751,6 +751,35 @@ UI_STATE_FIELDS = frozenset({
 })
 
 
+def native_snapshot(ctx, options):
+    operation = ctx.read_state().get("active_operation") or {}
+    if operation.get("command") == "native_save":
+        evidence = operation.get("evidence") or {}
+        pending_other = any(record.get("status") in {"accepted", "running", "failed_unknown"}
+                            and record.get("command_id") != operation.get("command_id")
+                            for record in (ctx.read_state().get("command_records") or {}).values())
+        inspect_available = operation.get("phase") == "recovery_required" and not pending_other and not job_is_running(ctx)
+        workflow = ctx.native_workflow
+        try:
+            selection = json.loads(workflow.scope.load().encode())
+        except Exception:
+            selection = None
+        return dict(confirmed=selection is not None, selection=selection, prepared=False,
+                    source=evidence.get("source") or (workflow._prepared() or {}).get("source"),
+                    error="Native Save is fenced. Inspect publication; do not Refresh." if operation.get("phase") == "recovery_required" else "",
+                    save_operation=dict(operation_id=operation.get("command_id"), phase=operation.get("phase"),
+                                        publication_phase=evidence.get("phase"), commit=evidence.get("commit"), inspect_available=inspect_available))
+    snapshot = ctx.native_workflow.snapshot(options)
+    saves = [record for record in (ctx.read_state().get("command_records") or {}).values()
+             if record.get("command") == "native_save" and record.get("status") == "terminal"]
+    if saves:
+        last = max(saves, key=lambda record: record.get("updated_at", ""))
+        result = last.get("result") or {}
+        snapshot["save_status"] = {"command_id": last.get("command_id"),
+            **{key: result.get(key) for key in ("ok", "message", "commit", "published")}}
+    return snapshot
+
+
 def _snapshot_payload(ctx):
     if hasattr(ctx, "debug_snapshot"):
         payload = ctx.debug_snapshot()
@@ -882,7 +911,7 @@ def _snapshot_payload(ctx):
         "backend_version": ctx.addon_version(),
         "text": {key: i18n.t(key) for key in i18n.EN_TEXT},
         "view": {
-            "native": ctx.native_workflow.snapshot(options) if hasattr(ctx, "native_workflow") else None,
+            "native": native_snapshot(ctx, options) if hasattr(ctx, "native_workflow") else None,
             "branch": str(options.get("repo_branch") or "main"),
             "manifest": str(options.get("manifest_path") or "ha-ops.json"),
             "auth_mode": auth_mode,
@@ -930,6 +959,8 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
+    if command == "replay" and hasattr(ctx, "native_workflow"):
+        ctx.native_workflow.save.clear_review()
     if command == "state_get" or command == "replay":
         return command_result(True, "state snapshot", **_snapshot_payload(ctx))
     if command == "debug_snapshot":
@@ -1120,6 +1151,10 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     duplicate=True,
                     command_record=record,
                 )
+            # All subsequent native ownership/settlement uses the claim's
+            # accepted identity, including supported UUID/generation coercions.
+            if command.startswith("native_"):
+                command_id, generation = record["command_id"], record["generation"]
         else:
             return command_result(False, "command_id is required", status=400)
     if command.startswith("native_"):
@@ -1130,20 +1165,45 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 raise RuntimeError("Another command is active or requires recovery")
             ctx.update_command(command_id, "running")
             workflow = ctx.native_workflow
-            if command == "native_confirm_selection":
+            if command == "native_review_save":
+                if set(envelope_payload) != {"selected", "subject"}:
+                    raise ValueError("Selected files and commit subject required")
+                result = workflow.save.review(ctx.load_options(), envelope_payload["selected"], envelope_payload["subject"],
+                                              ctx.read_state().get("operation_generation"), ctx.addon_version())
+            elif command == "native_save":
+                result = workflow.save.execute(ctx, ctx.load_options(), envelope_payload, command_id)
+            elif command == "native_inspect_save":
+                if set(envelope_payload) != {"operation_id"}:
+                    raise ValueError("Exact native Save operation required")
+                result = workflow.save.inspect(ctx, ctx.load_options(), envelope_payload["operation_id"])
+            elif command == "native_confirm_selection":
                 result = workflow.confirm(envelope_payload)
             else:
                 if envelope_payload:
                     raise ValueError("This native command accepts no payload options")
+                workflow.save.clear_review()
                 result = workflow.prepare(ctx.load_options()) if command == "native_prepare" else workflow.preview(ctx.load_options())
-            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete"})
+            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
+                **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {})})
             # Display payload belongs only to this response, never durable approval state.
             return command_result(True, native_result=result, **_snapshot_payload(ctx))
         except Exception as error:
-            ctx.update_command(command_id, "terminal", {"ok": False, "message": str(error)})
+            current = ctx.read_state()
+            operation = current.get("active_operation") or {}
+            lost_owner = command == "native_save" and operation.get("command") == "native_save" and (
+                operation.get("command_id") != command_id or operation.get("accepted_generation") != generation)
+            safe = (command == "native_save" and not operation.get("evidence") and not lost_owner
+                    and current.get("operation_generation") == generation)
+            settled = (current.get("command_records") or {}).get(command_id) or {}
+            # Save may already have atomically settled a proven rollback/success.
+            # Do not erase its publication evidence with an outer diagnostic.
+            if not lost_owner and not (command == "native_save" and settled.get("status") == "terminal"):
+                ctx.update_command(command_id, "terminal", {"ok": False, "message": str(error), "safe_terminal": safe})
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
+            if locked and command in {"native_save", "native_inspect_save"}:
+                ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.
     if command in {"select_internal_ids", "select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))
     if command == "preview":
@@ -1236,7 +1296,7 @@ def ingress_route(path, *endpoints):
 GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/diff-get", "/internal-ids-diff-get", "/conflict-diff-get", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = (
-    "/native-prepare", "/native-confirm-selection", "/native-preview",
+    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",
@@ -1335,6 +1395,8 @@ def write_ws_frame(wfile, payload):
 def create_handler(ctx):
     class Handler(BaseHTTPRequestHandler):
         def send_html(self, content, status=200):
+            if hasattr(ctx, "native_workflow"):
+                ctx.native_workflow.save.clear_review()
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -1497,75 +1559,79 @@ def create_handler(ctx):
                 self.send_header("Connection", "Upgrade")
                 self.send_header("Sec-WebSocket-Accept", websocket_accept(key))
                 self.end_headers()
-                last_sequence = ctx.state_change_sequence() if hasattr(ctx, "state_change_sequence") else 0
-                replay_recorder = getattr(ctx, "dev_harness_record_ws_replay", None)
-                if replay_recorder is not None:
-                    replay_recorder()
-                write_ws_frame(self.wfile, {"type": "ready", **dispatch_command(ctx, "replay")})
-                last_revision = int(_snapshot_payload(ctx).get("state", {}).get("state_revision") or 0)
-                while True:
-                    try:
-                        if getattr(self, "connection", None) is not None:
-                            readable, writable_ready, exceptional_ready = select.select([self.connection], [], [], 0.5)
-                            if not readable:
-                                raise socket.timeout()
-                        message = read_ws_frame(self.rfile)
-                    except (socket.timeout, TimeoutError):
-                        next_sequence = (
-                            ctx.wait_for_state_change(last_sequence, timeout=0)
-                            if hasattr(ctx, "wait_for_state_change")
-                            else last_sequence
+                try:
+                    last_sequence = ctx.state_change_sequence() if hasattr(ctx, "state_change_sequence") else 0
+                    replay_recorder = getattr(ctx, "dev_harness_record_ws_replay", None)
+                    if replay_recorder is not None:
+                        replay_recorder()
+                    write_ws_frame(self.wfile, {"type": "ready", **dispatch_command(ctx, "replay")})
+                    last_revision = int(_snapshot_payload(ctx).get("state", {}).get("state_revision") or 0)
+                    while True:
+                        try:
+                            if getattr(self, "connection", None) is not None:
+                                readable, writable_ready, exceptional_ready = select.select([self.connection], [], [], 0.5)
+                                if not readable:
+                                    raise socket.timeout()
+                            message = read_ws_frame(self.rfile)
+                        except (socket.timeout, TimeoutError):
+                            next_sequence = (
+                                ctx.wait_for_state_change(last_sequence, timeout=0)
+                                if hasattr(ctx, "wait_for_state_change")
+                                else last_sequence
+                            )
+                            if next_sequence != last_sequence:
+                                last_sequence = next_sequence
+                                for frame in ws_state_frames(ctx, base_revision=last_revision):
+                                    write_ws_frame(self.wfile, frame)
+                                    last_revision = int(frame.get("revision") or last_revision)
+                            continue
+                        if message is None:
+                            return
+                        try:
+                            payload = json.loads(message)
+                        except json.JSONDecodeError as exc:
+                            write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": str(exc)})
+                            continue
+                        command = payload.get("command") or payload.get("type")
+                        result = dispatch_command(ctx, command, payload)
+                        write_ws_frame(
+                            self.wfile,
+                            {
+                                "id": payload.get("id"),
+                                "type": "replay" if command == "replay" else "result",
+                                **result,
+                            },
                         )
-                        if next_sequence != last_sequence:
-                            last_sequence = next_sequence
+                        if command in {
+                            "state_get",
+                            "replay",
+                            "save_preview",
+                            "preview",
+                            "save",
+                            "apply",
+                            "diff_get",
+                                                                                                            "select_internal_ids",
+                            "select_retained_device",
+                            "acknowledge_recovery",
+                            "retry_interrupted_save",
+                            "deleted_devices_preview",
+                            "retained_devices_preview",
+                            "retained_devices_delete",
+                            "internal_ids_preview",
+                            "internal_ids_migrate",
+                            "deleted_devices_delete",
+                            "deleted_devices_confirm",
+                            "deleted_devices_revert",
+                        }:
+                            # Sample before building the snapshot. A job may finish while
+                            # frames are sent; sampling afterward would lose its notification.
+                            last_sequence = ctx.state_change_sequence() if hasattr(ctx, "state_change_sequence") else last_sequence
                             for frame in ws_state_frames(ctx, base_revision=last_revision):
                                 write_ws_frame(self.wfile, frame)
                                 last_revision = int(frame.get("revision") or last_revision)
-                        continue
-                    if message is None:
-                        return
-                    try:
-                        payload = json.loads(message)
-                    except json.JSONDecodeError as exc:
-                        write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": str(exc)})
-                        continue
-                    command = payload.get("command") or payload.get("type")
-                    result = dispatch_command(ctx, command, payload)
-                    write_ws_frame(
-                        self.wfile,
-                        {
-                            "id": payload.get("id"),
-                            "type": "replay" if command == "replay" else "result",
-                            **result,
-                        },
-                    )
-                    if command in {
-                        "state_get",
-                        "replay",
-                        "save_preview",
-                        "preview",
-                        "save",
-                        "apply",
-                        "diff_get",
-                                                                                                        "select_internal_ids",
-                        "select_retained_device",
-                        "acknowledge_recovery",
-                        "retry_interrupted_save",
-                        "deleted_devices_preview",
-                        "retained_devices_preview",
-                        "retained_devices_delete",
-                        "internal_ids_preview",
-                        "internal_ids_migrate",
-                        "deleted_devices_delete",
-                        "deleted_devices_confirm",
-                        "deleted_devices_revert",
-                    }:
-                        # Sample before building the snapshot. A job may finish while
-                        # frames are sent; sampling afterward would lose its notification.
-                        last_sequence = ctx.state_change_sequence() if hasattr(ctx, "state_change_sequence") else last_sequence
-                        for frame in ws_state_frames(ctx, base_revision=last_revision):
-                            write_ws_frame(self.wfile, frame)
-                            last_revision = int(frame.get("revision") or last_revision)
+                finally:
+                    if hasattr(ctx, "native_workflow"):
+                        ctx.native_workflow.save.clear_review()
 
             ingress_shell = re.fullmatch(r"/api/hassio_ingress/[^/]+/?", parsed.path) is not None
             if ("/api/" in parsed.path and not ingress_shell) or parsed.path.endswith(".json"):

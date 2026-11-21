@@ -1,0 +1,778 @@
+"""Reviewed native Save against disposable bare remotes; no live service calls."""
+import io
+import json
+from email.message import Message
+from pathlib import Path
+import subprocess
+import uuid
+from unittest import mock
+import pytest
+from test_native_workflow import workflow, git, fingerprint
+from app_context import AppContext
+from native_git import GitFailure, NativeGit, PublicationLeaseRejected
+from native_metadata import Manifest
+import web
+
+
+@pytest.fixture
+def save_fixture(workflow,tmp_path):
+    w,root,source=workflow
+    remote=tmp_path/'remote.git'
+    subprocess.run(['git','clone','--bare',str(source),str(remote)],check=True,capture_output=True)
+    w.local_remote=str(remote)
+    ctx=AppContext(data_dir=w.data.parent,config_dir=root/'homeassistant',addon_configs_dir=root/'addon_configs',native_workflow=w)
+    ctx.load_options=lambda:{'repo_branch':'main','repo_url':str(remote),'time_zone':'UTC'}
+    ctx.addon_version=lambda:'fixture'
+    ctx.get_installed_addons=lambda:[]
+    ctx.list_releases=lambda:[]
+    ctx.repair_startup_state()
+    w.prepare(ctx.load_options())
+    w.confirm({'include':['homeassistant'],'exclude':[]})
+    return ctx,w,root,remote
+
+
+def command(ctx,name,payload=None,command_id=None):
+    return web.dispatch_command(ctx,name,dict(command=name,command_id=command_id or str(uuid.uuid4()),generation=ctx.read_state()['operation_generation'],payload=payload or {}))
+
+
+def review(ctx,paths):
+    result=command(ctx,'native_review_save',dict(selected=paths,subject='Save selected fixture changes'))
+    assert result['ok'],result
+    return result['native_result']
+
+
+def save(ctx,review,parents=True,scope=True):
+    return command(ctx,'native_save',dict(review_id=review['review_id'],parents_ack=parents,scope_ack=scope))
+
+
+def tip(remote):
+    return git(remote,'rev-parse','refs/heads/main').strip().decode()
+
+
+def test_selected_save_publishes_exact_tree_controls_and_preserves_live(save_fixture):
+    ctx,w,root,remote=save_fixture
+    source=tip(remote)
+    before=fingerprint(root)
+    before_data=fingerprint(w.data)
+    result=review(ctx,['homeassistant/configuration.yaml','homeassistant/new.yaml','homeassistant/nested/deleted.yaml'])
+    assert fingerprint(w.data)==before_data
+    assert result['scope_changed'] and result['parent_required']
+    outcome=save(ctx,result)
+    assert outcome['ok'],outcome
+    commit=tip(remote)
+    assert commit!=source
+    assert git(remote,'rev-list','--parents','-n','1',commit).split()==[commit.encode(),source.encode()]
+    assert git(remote,'show',commit+':homeassistant/configuration.yaml')==b'new <script>\n'
+    assert git(remote,'show',commit+':homeassistant/new.yaml')==b'added\n'
+    assert b'homeassistant/nested/deleted.yaml' not in git(remote,'ls-tree','-r','--name-only',commit)
+    assert git(remote,'show',commit+':README.md')==b'repository only\n'
+    assert git(remote,'show',commit+':.gitignore')==b'*.tmp\n'
+    assert json.loads(git(remote,'show',commit+':.ha-ops/selection.json'))['include']==['homeassistant']
+    manifest=Manifest.parse(git(remote,'show',commit+':.ha-ops/permissions.json'))
+    assert {r.path for r in manifest.entries if r.kind=='file'}=={b'homeassistant/configuration.yaml',b'homeassistant/new.yaml'}
+    assert fingerprint(root)==before
+    assert ctx.read_state()['active_operation'] is None
+    assert w.snapshot(ctx.load_options())['source']==commit
+    assert any(p['path']=='homeassistant/nested/keep.tmp' and p['patch'] for p in w.preview(ctx.load_options())['patches'])
+
+
+def test_partial_save_omitted_edit_does_not_invalidate_and_parent_group_required(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml'])
+    assert not save(ctx,result,parents=False)['ok']
+    assert ctx.read_state()['active_operation'] is None
+    result=review(ctx,['homeassistant/new.yaml'])
+    (root/'homeassistant/configuration.yaml').write_text('unselected changed after review\n')
+    outcome=save(ctx,result)
+    assert outcome['ok'],outcome
+    assert git(remote,'show','main:homeassistant/configuration.yaml')==b'old\n'
+    assert (root/'homeassistant/configuration.yaml').read_text()=='unselected changed after review\n'
+
+
+def test_selected_stale_scope_and_replay_refuse_without_index_writes(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/configuration.yaml'])
+    before=fingerprint(w.data)
+    (root/'homeassistant/configuration.yaml').write_text('selected stale\n')
+    assert not save(ctx,result)['ok']
+    assert fingerprint(w.data)==before
+    assert ctx.read_state()['active_operation'] is None
+    assert not save(ctx,result)['ok']
+
+
+def test_lost_publication_response_fences_restart_and_explicit_inspect_never_pushes(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml'])
+    def checkpoint(phase):
+        if phase=='published':raise GitFailure('Injected lost response')
+    w.save.checkpoint=checkpoint
+    failed=save(ctx,result)
+    assert not failed['ok']
+    operation=ctx.read_state()['active_operation']
+    assert operation['command']=='native_save' and operation['phase']=='recovery_required'
+    commit=tip(remote)
+    assert commit==operation['evidence']['commit']
+    assert not command(ctx,'native_prepare')['ok']
+    assert not command(ctx,'native_review_save',dict(selected=[],subject='blocked'))['ok']
+    view=web.dispatch_command(ctx,'state_get')['view']['native']
+    assert view['save_operation']['commit']==commit and 'Inspect' in view['error']
+    with mock.patch.object(ctx,'inspect_interrupted_save',side_effect=AssertionError('legacy inspector')):
+        with mock.patch.object(w,'publication_transport',side_effect=AssertionError('startup network')):
+            ctx.repair_startup_state()
+    with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspect push')):
+        inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+    assert inspected['ok'],inspected
+    assert inspected['native_result']['published']
+    assert ctx.read_state()['active_operation'] is None
+    assert w.snapshot(ctx.load_options())['source']==commit
+
+
+def test_prepublication_owned_failure_restores_index_without_live_write(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml'])
+    source=tip(remote);before=fingerprint(root)
+    def checkpoint(phase):
+        if phase=='staged':raise GitFailure('Injected before commit')
+    w.save.checkpoint=checkpoint
+    assert not save(ctx,result)['ok']
+    assert tip(remote)==source
+    assert fingerprint(root)==before
+    assert w.snapshot(ctx.load_options())['prepared']
+    assert ctx.read_state()['active_operation'] is None
+
+
+def test_unchecked_mutation_during_validation_is_not_observed_or_bound(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml'])
+    original=w.preview
+    def changed(options=None,exact_paths=None):
+        assert exact_paths==['homeassistant/new.yaml']
+        (root/'homeassistant/configuration.yaml').write_text('unchecked changed inside validation\n')
+        return original(options,exact_paths=exact_paths)
+    with mock.patch.object(w,'preview',changed):
+        outcome=save(ctx,result)
+    assert outcome['ok'],outcome
+    assert git(remote,'show','main:homeassistant/configuration.yaml')==b'old\n'
+
+
+def test_no_patch_hybrid_input_is_refused_before_index_write(save_fixture):
+    ctx,w,root,remote=save_fixture
+    (root/'homeassistant/configuration.yaml').write_text('old\n')
+    original=w.preview
+    def changed(options=None,exact_paths=None):
+        output=original(options,exact_paths=exact_paths)
+        (root/'homeassistant/configuration.yaml').write_text('changed after no-patch evidence\n')
+        return output
+    before=fingerprint(w.data)
+    with mock.patch.object(w,'preview',changed):
+        rejected=command(ctx,'native_review_save',dict(selected=['homeassistant/configuration.yaml'],subject='stale hybrid'))
+    assert not rejected['ok']
+    assert fingerprint(w.data)==before
+
+
+def test_large_selected_file_has_streamed_freshness_and_readonly_review(save_fixture):
+    ctx,w,root,remote=save_fixture
+    seed=remote.parent/'large-seed'
+    subprocess.run(['git','clone',str(remote),str(seed)],check=True,capture_output=True)
+    git(seed,'config','user.name','Fixture');git(seed,'config','user.email','fixture@example.invalid')
+    original=b'unchanged configuration line\n'*50000
+    (seed/'homeassistant/large.yaml').write_bytes(original)
+    git(seed,'add','.');git(seed,'commit','-m','Large HA file');git(seed,'push','origin','main')
+    (root/'homeassistant/large.yaml').write_bytes(original.replace(b'configuration',b'config change',1))
+    w.prepare(ctx.load_options())
+    before=fingerprint(w.data)
+    result=review(ctx,['homeassistant/large.yaml'])
+    assert fingerprint(w.data)==before
+    assert save(ctx,result)['ok']
+    assert git(remote,'show','main:homeassistant/large.yaml')==(root/'homeassistant/large.yaml').read_bytes()
+
+
+def test_stale_worker_cannot_overwrite_or_clear_different_native_save_owner(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    replacement=None
+    def checkpoint(phase):
+        nonlocal replacement
+        if phase=='staged':
+            operation=ctx.read_state()['active_operation']
+            replacement={**operation,'command_id':str(uuid.uuid4()),'evidence':{'kind':'other-native-owner'}}
+            ctx.write_state({'active_operation':replacement})
+    w.save.checkpoint=checkpoint
+    assert not save(ctx,result)['ok']
+    assert ctx.read_state()['active_operation']==replacement
+    assert tip(remote)==source
+
+
+def test_restart_prepublication_explicit_inspect_restores_without_network(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    def crash(phase):
+        if phase=='committed':raise SystemExit('simulated crash')
+    w.save.checkpoint=crash
+    # Bypass the caught-error rollback to model process death after durable intent.
+    with mock.patch.object(w.save,'_restore_if_owned',side_effect=SystemExit('process gone')):
+        with pytest.raises(SystemExit):save(ctx,result)
+    operation=ctx.read_state()['active_operation']
+    assert operation['evidence']['phase']=='committed'
+    ctx.repair_startup_state()
+    with mock.patch.object(w,'publication_transport',side_effect=AssertionError('Inspect prepush network')):
+        inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+    assert inspected['ok'],inspected
+    assert tip(remote)==source and w.snapshot(ctx.load_options())['prepared']
+    assert ctx.read_state()['active_operation'] is None
+    assert not git(w.git.git_dir,'for-each-ref','--format=%(refname)','refs/ha-ops/native-save/').strip()
+
+
+def test_new_control_only_and_proven_exclusion_only_save(save_fixture):
+    ctx,w,root,remote=save_fixture
+    first=review(ctx,[])
+    assert first['scope_changed'] and not first['files']
+    assert save(ctx,first,parents=False)['ok']
+    first_tip=tip(remote)
+    w.confirm({'include':['homeassistant'],'exclude':['homeassistant/nested']})
+    second=review(ctx,[])
+    assert second['scope_changed'] and 'homeassistant/nested/deleted.yaml' in second['exclusions']
+    assert not save(ctx,second,parents=False,scope=False)['ok']
+    second=review(ctx,[])
+    assert save(ctx,second,parents=False)['ok']
+    assert tip(remote)!=first_tip
+    assert b'homeassistant/nested/deleted.yaml' not in git(remote,'ls-tree','-r','--name-only','main')
+    assert b'homeassistant/nested/.gitignore' in git(remote,'ls-tree','-r','--name-only','main')
+    assert (root/'homeassistant/nested/keep.tmp').exists()
+
+
+def test_git_publication_lease_is_combined_with_sole_parent_proof(save_fixture):
+    ctx,w,root,remote=save_fixture
+    g=w.git;source=tip(remote);tree=git(remote,'rev-parse',source+'^{tree}').strip().decode()
+    def commit(subject):
+        return g._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',source,'-m',subject)).strip().decode()
+    left,right=commit('left sibling'),commit('right sibling')
+    g.publish_child(str(remote),'main',source,left,'local-test')
+    assert tip(remote)==left
+    with pytest.raises(GitFailure,match='sole parent'):
+        g.publish_child(str(remote),'main',left,right,'local-test')
+    assert tip(remote)==left
+    # The exact same immutable sibling would pass a lease-only push: native
+    # publication adds its independent sole-parent/ancestry obligation.
+    g._raw(('-c','protocol.file.allow=always','push','--porcelain','--force-with-lease=refs/heads/main:'+left,'--',str(remote),right+':refs/heads/main'))
+    assert tip(remote)==right
+
+
+def test_push_not_observed_at_source_never_releases_uncertainty(save_fixture):
+    ctx,w,root,remote=save_fixture
+    source=tip(remote);result=review(ctx,['homeassistant/new.yaml'])
+    with mock.patch.object(w.git,'publish_child',side_effect=GitFailure('not observed')):
+        assert not save(ctx,result)['ok']
+    operation=ctx.read_state()['active_operation']
+    assert operation['evidence']['phase']=='pushing' and tip(remote)==source
+    with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspect retry')):
+        inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+    assert inspected['ok'] and not inspected['native_result']['published']
+    assert ctx.read_state()['active_operation']['command_id']==operation['command_id']
+
+
+def test_control_only_review_does_not_read_unchecked_live_content(save_fixture):
+    ctx,w,root,remote=save_fixture
+    original=w._read_file
+    def read(binding,path,*args,**kwargs):
+        assert Path(binding)!=w.git.root,'unchecked live content read'
+        return original(binding,path,*args,**kwargs)
+    with mock.patch.object(w,'_read_file',read):
+        result=review(ctx,[])
+    assert result['files']==[]
+
+
+def test_save_nonce_one_use_duplicate_id_and_injected_commit_payload_refused(save_fixture):
+    ctx,w,root,remote=save_fixture
+    result=review(ctx,['homeassistant/new.yaml'])
+    bad=command(ctx,'native_save',dict(review_id=result['review_id'],parents_ack=True,scope_ack=True,commit='a'*40))
+    assert not bad['ok'] and ctx.read_state()['active_operation'] is None
+    result=review(ctx,['homeassistant/new.yaml']);command_id=str(uuid.uuid4())
+    payload=dict(review_id=result['review_id'],parents_ack=True,scope_ack=True)
+    first=command(ctx,'native_save',payload,command_id=command_id)
+    assert first['ok'],first
+    with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('duplicate publication')):
+        duplicate=command(ctx,'native_save',payload,command_id=command_id)
+    assert duplicate['duplicate'] and duplicate['ok']
+    assert not save(ctx,result)['ok']
+
+
+@pytest.mark.parametrize('filemode',[True,False])
+def test_new_executable_mode_policy_is_qualified_at_review(save_fixture,filemode):
+    ctx,w,root,remote=save_fixture
+    w.git._raw(('config','core.filemode','true' if filemode else 'false'))
+    (root/'homeassistant/new.yaml').chmod(0o755)
+    before=fingerprint(w.data)
+    result=command(ctx,'native_review_save',dict(selected=['homeassistant/new.yaml'],subject='new executable'))
+    if filemode:
+        assert result['ok'],result
+        assert save(ctx,result['native_result'])['ok']
+        assert git(remote,'ls-tree','main','homeassistant/new.yaml').startswith(b'100755 ')
+    else:
+        assert not result['ok'] and 'core.filemode=false' in result['message']
+        assert fingerprint(w.data)==before
+
+
+def test_declined_existing_parent_changes_preserve_history_and_unselected_file_attrs(save_fixture):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml','homeassistant/new.yaml']))['ok']
+    before_manifest=Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json'))
+    before={r.path:r for r in before_manifest.entries}
+    (root/'homeassistant').chmod(0o750)
+    (root/'homeassistant/new.yaml').chmod(0o600)
+    (root/'homeassistant/configuration.yaml').write_text('selected second version\n')
+    reviewed=review(ctx,['homeassistant/configuration.yaml'])
+    assert reviewed['parent_changes'] and not reviewed['parent_required']
+    assert save(ctx,reviewed,parents=False)['ok']
+    after={r.path:r for r in Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json')).entries}
+    assert after[b'homeassistant']==before[b'homeassistant']
+    assert after[b'homeassistant/new.yaml']==before[b'homeassistant/new.yaml']
+    assert (root/'homeassistant').stat().st_mode & 0o777==0o750
+
+
+def test_remote_advance_before_save_refuses_without_staging(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);before=fingerprint(w.data)
+    source=tip(remote);tree=git(remote,'rev-parse',source+'^{tree}').strip().decode()
+    advanced=w.git._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',source,'-m','remote advance')).strip().decode()
+    w.git.publish_child(str(remote),'main',source,advanced,'local-test')
+    # New immutable local object is fixture-owned; Save must not alter index/ref.
+    before=fingerprint(w.data)
+    refused=save(ctx,reviewed)
+    assert not refused['ok'] and 'Remote changed' in refused['message']
+    assert fingerprint(w.data)==before and tip(remote)==advanced
+
+
+def test_save_review_nonce_expires_on_replay_and_scope_reconfirmation(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml'])
+    web.dispatch_command(ctx,'replay')
+    assert not save(ctx,reviewed)['ok']
+    reviewed=review(ctx,['homeassistant/new.yaml'])
+    w.confirm({'include':['homeassistant'],'exclude':[]})
+    assert not save(ctx,reviewed)['ok']
+
+
+@pytest.mark.parametrize('dispatched',[False,True])
+def test_earliest_no_write_intent_restart_inspect_locally_abandons(save_fixture,dispatched):
+    ctx,w,root,remote=save_fixture
+    operation_id=str(uuid.uuid4());generation=ctx.read_state()['operation_generation']
+    ctx.claim_command(operation_id,'native_save',generation,{'review_id':'interrupted'})
+    if dispatched:ctx.update_command(operation_id,'running')
+    before=fingerprint(w.data)
+    ctx.repair_startup_state()
+    assert ctx.read_state()['active_operation']['command']=='native_save'
+    with mock.patch.object(w,'publication_transport',side_effect=AssertionError('early Inspect network')):
+        outcome=command(ctx,'native_inspect_save',dict(operation_id=operation_id))
+    assert outcome['ok'],outcome
+    assert 'no publication was launched' in outcome['native_result']['message']
+    assert ctx.read_state()['active_operation'] is None
+    assert fingerprint(w.data)==before
+
+
+def test_binary_selected_content_publishes_exact_bytes_without_live_writes(save_fixture):
+    ctx,w,root,remote=save_fixture
+    seed=remote.parent/'binary-seed'
+    subprocess.run(['git','clone',str(remote),str(seed)],capture_output=True,check=True)
+    git(seed,'config','user.name','Fixture');git(seed,'config','user.email','fixture@example.invalid')
+    (seed/'homeassistant/tracked.bin').write_bytes(b'\0old binary\xff')
+    git(seed,'add','.');git(seed,'commit','-m','Binary source');git(seed,'push','origin','main')
+    (root/'homeassistant/tracked.bin').write_bytes(b'\0changed binary\xfe')
+    (root/'homeassistant/new.bin').write_bytes(b'\0new binary\xfd')
+    w.prepare(ctx.load_options());before=fingerprint(root)
+    outcome=save(ctx,review(ctx,['homeassistant/tracked.bin','homeassistant/new.bin']))
+    assert outcome['ok'],outcome
+    assert git(remote,'show','main:homeassistant/tracked.bin')==b'\0changed binary\xfe'
+    assert git(remote,'show','main:homeassistant/new.bin')==b'\0new binary\xfd'
+    assert fingerprint(root)==before and not (root/'.ha-ops').exists()
+
+
+def test_unknown_external_staging_is_never_reset_by_failure_or_inspect(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    def changed(phase):
+        if phase=='staged':
+            oid=w.git._raw(('rev-parse',source+':README.md')).strip().decode()
+            w.git._raw(('update-index','--add','--cacheinfo','100644,'+oid+',external-owned.txt'))
+            raise GitFailure('injected external staging')
+    w.save.checkpoint=changed
+    assert not save(ctx,reviewed)['ok']
+    before=w._index();operation=ctx.read_state()['active_operation']
+    assert operation['phase']=='recovery_required'
+    assert not command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))['ok']
+    assert w._index()==before and tip(remote)==source
+
+
+def test_remote_race_at_actual_push_rejects_exact_lease_without_overwrite(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    tree=git(remote,'rev-parse',source+'^{tree}').strip().decode()
+    advanced=w.git._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',source,'-m','concurrent remote commit')).strip().decode()
+    original=w.git.publish_child
+    attempted=[];before=w._index();command_id=str(uuid.uuid4())
+    def race(remote_url,branch,expected,commit,transport='https',ssh_auth=None):
+        attempted.append(commit)
+        original(remote_url,branch,source,advanced,transport,ssh_auth)
+        return original(remote_url,branch,expected,commit,transport,ssh_auth)
+    body=json.dumps(dict(command='native_save',command_id=command_id,
+        generation=ctx.read_state()['operation_generation'],payload=dict(review_id=reviewed['review_id'],parents_ack=True,scope_ack=True))).encode()
+    handler=web.create_handler(ctx);request=handler.__new__(handler)
+    request.path='/native-save';request.rfile=io.BytesIO(body);request.wfile=io.BytesIO()
+    request.headers=Message()
+    for key,value in {'Content-Type':'application/json','Content-Length':str(len(body)), 'Accept':'application/json','X-Requested-With':'fetch'}.items():request.headers[key]=value
+    statuses=[];request.send_response=statuses.append
+    request.send_header=lambda *args:None;request.end_headers=lambda:None
+    with mock.patch.object(w.git,'publish_child',race):request.do_POST()
+    outcome=json.loads(request.wfile.getvalue())
+    assert statuses==[409] and not outcome['ok'],outcome
+    assert 'not sent' in outcome['message']
+    assert len(attempted)==1 and tip(remote)==advanced and attempted[0]!=advanced
+    assert w._index()==before and ctx.read_state()['active_operation'] is None
+    record=ctx.read_state()['command_records'][command_id]
+    assert record['status']=='terminal' and record['result']['lease_rejected'] and record['result']['published'] is False
+    assert not w.git._raw(('for-each-ref','--format=%(refname)','refs/ha-ops/native-save/')).strip()
+    with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('automatic publication retry')):
+        assert command(ctx,'native_prepare')['ok']
+        assert review(ctx,['homeassistant/new.yaml'])['source']==advanced
+        assert not command(ctx,'native_save',dict(review_id=reviewed['review_id'],parents_ack=True,scope_ack=True),command_id)['ok']
+    assert tip(remote)==advanced
+
+
+def test_exact_confirmed_scope_document_bytes_are_bound(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    path=w.data/'selection.json'
+    path.write_bytes(path.read_bytes()+b'\n')
+    before=w._index()
+    outcome=save(ctx,reviewed)
+    assert not outcome['ok'] and tip(remote)==source
+    assert w._index()==before
+
+
+def test_begin_repair_gap_immediately_revokes_save_worker_ownership(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    def repair(phase):
+        if phase=='staging':ctx.operation_store.begin_repair()
+    w.save.checkpoint=repair
+    before=w._index()
+    assert not save(ctx,reviewed)['ok']
+    assert w._index()==before and tip(remote)==source
+    assert ctx.read_state()['active_operation']['command']=='native_save'
+
+
+def test_terminal_success_records_commit_atomically_with_cleared_fence(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml'])
+    completed=ctx.operation_store.complete_native_save_operation
+    observed=[]
+    def inspect(*args,**kwargs):
+        result=completed(*args,**kwargs)
+        state=ctx.read_state();record=state['command_records'][args[0]]
+        observed.append((state['active_operation'],record['status'],record['result'].get('commit')))
+        return result
+    with mock.patch.object(ctx.operation_store,'complete_native_save_operation',inspect):
+        assert save(ctx,reviewed)['ok']
+    assert observed==[(None,'terminal',tip(remote))]
+
+
+@pytest.mark.parametrize('variant', ['exact','remote','extra','wrong_commit','wrong_ref','wrong_destination','bad_exit','truncated'])
+def test_only_exact_local_porcelain_lease_rejection_is_proven_not_sent(variant):
+    g=NativeGit();source='a'*40;commit='b'*40;remote='/fixture/remote.git'
+    output=('To '+remote+'\n!\t'+commit+':refs/heads/main\t[rejected] (stale info)\nDone\n').encode()
+    if variant=='remote':output=output.replace(b'[rejected]',b'[remote rejected]')
+    if variant=='extra':output+=b'!\tother:refs/heads/other\t[rejected] (stale info)\n'
+    if variant=='wrong_commit':output=output.replace(commit.encode(),source.encode())
+    if variant=='wrong_ref':output=output.replace(b'refs/heads/main',b'refs/heads/other')
+    if variant=='wrong_destination':output=output.replace(remote.encode(),b'/other')
+    if variant=='truncated':output=output[:-1]
+    failure=GitFailure('Git command failed',b'arbitrary stderr',output,2 if variant=='bad_exit' else 1)
+    def raw(args,**kwargs):
+        if 'rev-list' in args:return (commit+' '+source+'\n').encode()
+        if 'merge-base' in args:return b''
+        raise failure
+    with mock.patch.object(g,'_publication_protocol',return_value=()), mock.patch.object(g,'_raw',raw):
+        with pytest.raises(GitFailure) as caught:g.publish_child(remote,'main',source,commit,'local-test')
+    assert isinstance(caught.value,PublicationLeaseRejected)==(variant=='exact')
+
+
+def test_durable_local_rejection_can_finish_owned_rollback_without_network(save_fixture):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote);before=w._index()
+    with mock.patch.object(w.git,'publish_child',side_effect=PublicationLeaseRejected('proven local stale lease')), mock.patch.object(w.save,'_restore_if_owned',side_effect=GitFailure('interrupted owned rollback')):
+        assert not save(ctx,reviewed)['ok']
+    operation=ctx.read_state()['active_operation']
+    assert operation['evidence']['phase']=='rejected_local'
+    with mock.patch.object(w.git,'remote_tip',side_effect=AssertionError('local rollback network')), mock.patch.object(w.git,'publish_child',side_effect=AssertionError('rollback push')):
+        assert command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))['ok']
+    assert ctx.read_state()['active_operation'] is None and w._index()==before and tip(remote)==source
+
+
+@pytest.mark.parametrize('representation', ['string_generation', 'uppercase_command_id'])
+def test_native_save_claim_normalization_never_strands_safe_refusal(save_fixture, representation):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source, index = tip(remote), w._index()
+    (root / 'homeassistant/new.yaml').write_text('selected became stale\n')
+    request = dict(command='native_save', command_id=str(uuid.uuid4()),
+                   generation=ctx.read_state()['operation_generation'],
+                   payload=dict(review_id=reviewed['review_id'], parents_ack=True, scope_ack=True))
+    if representation == 'string_generation':
+        request['generation'] = str(request['generation'])
+    else:
+        request['command_id'] = request['command_id'].upper()
+    refused = web.dispatch_command(ctx, 'native_save', request)
+    assert not refused['ok']
+    assert tip(remote) == source and w._index() == index
+    assert ctx.read_state()['active_operation'] is None
+    assert command(ctx, 'native_prepare')['ok']
+
+
+@pytest.mark.parametrize('phase,target', [('committed', 'tracking'), ('committed', 'prepared'),
+                                         ('published', 'tracking'), ('published', 'prepared')])
+def test_native_save_preserves_changed_source_state_at_publication_boundaries(save_fixture, phase, target):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source = tip(remote)
+    tree = w.git._raw(('rev-parse', source + '^{tree}')).strip().decode()
+    alternate = w.git._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                            'commit-tree', tree, '-p', source, '-m', 'Concurrent source state')).strip().decode()
+    def changed(checkpoint):
+        if checkpoint == phase:
+            if target == 'tracking':
+                w.git._raw(('update-ref', 'refs/remotes/origin/main', alternate, source))
+            else:
+                value = w._prepared()
+                value['source'] = alternate
+                w.prepared_path.write_text(json.dumps(value))
+    w.save.checkpoint = changed
+    outcome = save(ctx, reviewed)
+    assert not outcome['ok']
+    if phase == 'committed':
+        assert tip(remote) == source
+    if target == 'tracking':
+        assert w.git.remote_commit('main') == alternate
+    else:
+        assert w._prepared()['source'] == alternate
+    if phase == 'published':
+        assert ctx.read_state()['active_operation'] is not None
+
+
+@pytest.mark.parametrize('changed_input', ['source_ref', 'prepared', 'options'])
+def test_changed_source_or_route_after_staging_never_publishes(save_fixture, changed_input):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source = tip(remote)
+    options = ctx.load_options()
+    ctx.load_options = lambda: dict(options)
+    tree = w.git._raw(('rev-parse', source + '^{tree}')).strip().decode()
+    other = w.git._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit-tree', tree, '-p', source, '-m', 'independent source change')).strip().decode()
+    def change(phase):
+        if phase != 'staged':
+            return
+        if changed_input == 'source_ref':
+            w.git._raw(('update-ref', 'refs/remotes/origin/main', other, source))
+        elif changed_input == 'prepared':
+            value = json.loads(w.prepared_path.read_text())
+            value['branch'] = 'different-prepared-branch'
+            w.prepared_path.write_text(json.dumps(value))
+        else:
+            options['repo_branch'] = 'different-configured-branch'
+    w.save.checkpoint = change
+    outcome = save(ctx, reviewed)
+    assert tip(remote) == source, 'Publication crossed a changed reviewed source/route'
+    assert not outcome['ok']
+
+
+def test_existing_unowned_operation_ref_is_never_overwritten_or_deleted(save_fixture):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source = tip(remote)
+    reference = []
+    def change(phase):
+        if phase == 'staged':
+            operation_id = ctx.read_state()['active_operation']['command_id']
+            reference.append('refs/ha-ops/native-save/' + operation_id)
+            w.git._raw(('update-ref', reference[0], source))
+    w.save.checkpoint = change
+    outcome = save(ctx, reviewed)
+    actual = w.git._raw(('rev-parse', '--verify', '--quiet', reference[0]), allowed_returncodes=(0, 1)).strip()
+    assert actual == source.encode(), 'Unowned operation-ref evidence was overwritten and deleted'
+    assert tip(remote) == source
+    assert not outcome['ok']
+
+
+def test_exclusion_does_not_publish_removal_of_refused_nonutf8_paths(save_fixture):
+    ctx, w, root, remote = save_fixture
+    source = remote.parent / 'source'
+    blob = subprocess.run(['git', '-C', str(source), 'hash-object', '-w', '--stdin'],
+        input=b'opaque fixture\n', capture_output=True, check=True).stdout.strip()
+    names = [b'homeassistant/nested/nonutf8-\xff', b'homeassistant/nested/nonutf8-\xfe']
+    for name in names:
+        subprocess.run(['git', '-C', str(source), 'update-index', '-z', '--index-info'],
+            input=b'100644 ' + blob + b'\t' + name + b'\0', capture_output=True, check=True)
+    git(source, 'commit', '-m', 'Opaque managed names')
+    git(source, 'push', str(remote), 'main')
+    w.prepare(ctx.load_options())
+    assert len([r for r in w.preview(ctx.load_options())['blocked'] if 'nonutf8' in r['path']]) == 2
+    assert save(ctx, review(ctx, []), parents=False)['ok']
+    w.confirm({'include': ['homeassistant'], 'exclude': ['homeassistant/nested']})
+    before = tip(remote)
+    reviewed = command(ctx, 'native_review_save', dict(selected=[], subject='Exclude folder'))
+    if reviewed['ok']:
+        save(ctx, reviewed['native_result'], parents=False)
+    names_after = git(remote, 'ls-tree', '-r', '-z', '--name-only', 'main')
+    assert all(name in names_after.split(b'\0') for name in names), 'Refused non-UTF8 paths were published as removals'
+
+
+@pytest.mark.parametrize('wait_number', [1, 2])
+@pytest.mark.parametrize('changed_input', ['tracking', 'prepared', 'options'])
+def test_source_and_route_are_rechecked_after_each_prepublication_network_wait(save_fixture,wait_number,changed_input):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    options=ctx.load_options();ctx.load_options=lambda:dict(options)
+    tree=w.git._raw(('rev-parse',source+'^{tree}')).strip().decode()
+    alternate=w.git._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',source,'-m','external source state')).strip().decode()
+    original=w.git.remote_tip;calls=[]
+    def waited(*args,**kwargs):
+        result=original(*args,**kwargs);calls.append(result)
+        if len(calls)==wait_number:
+            if changed_input=='tracking':w.git._raw(('update-ref','refs/remotes/origin/main',alternate,source))
+            elif changed_input=='prepared':
+                changed=w._prepared();changed['source']=alternate;w.prepared_path.write_text(json.dumps(changed))
+            else:options['repo_branch']='different-after-network'
+        return result
+    with mock.patch.object(w.git,'remote_tip',waited),mock.patch.object(w.git,'publish_child',side_effect=AssertionError('stale source publication')):
+        assert not save(ctx,reviewed)['ok']
+    assert tip(remote)==source and len(calls)==wait_number
+    if changed_input=='prepared':assert w._prepared()['source']==alternate
+    if changed_input=='tracking':assert w.git.remote_commit('main')==alternate
+
+
+@pytest.mark.parametrize('partial', ['tracking', 'prepared'])
+def test_inspect_resumes_only_known_own_partial_finalization(save_fixture,partial):
+    ctx,w,root,remote=save_fixture
+    reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    raw=w.git._raw;verify=w._verify_index
+    def interrupted_raw(args,**kwargs):
+        result=raw(args,**kwargs)
+        if partial=='tracking' and args[:2]==('update-ref','refs/remotes/origin/main'):
+            raise GitFailure('interrupted after own tracking transition')
+        return result
+    def interrupted_verify(prepared):
+        result=verify(prepared)
+        if partial=='prepared' and prepared['source']!=source:
+            raise GitFailure('interrupted after own preparation transition')
+        return result
+    with mock.patch.object(w.git,'_raw',interrupted_raw),mock.patch.object(w,'_verify_index',interrupted_verify):
+        assert not save(ctx,reviewed)['ok']
+    commit=tip(remote);operation=ctx.read_state()['active_operation']
+    assert commit!=source and operation['evidence']['phase']=='pushing'
+    assert w.git.remote_commit('main')==commit
+    assert w._prepared()['source']==(commit if partial=='prepared' else source)
+    with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspect repeated publication')):
+        result=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+    assert result['ok'] and result['native_result']['published']
+    assert ctx.read_state()['active_operation'] is None and w._prepared()['source']==commit
+
+
+def test_save_never_publishes_to_unreviewed_transient_transport_branch(save_fixture):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source = tip(remote)
+    git(remote, 'update-ref', 'refs/heads/unreviewed-target', source)
+    original_options = ctx.load_options()
+    armed, reads = [False], [0]
+    def options():
+        if armed[0]:
+            reads[0] += 1
+            if reads[0] == 2:
+                return {**original_options, 'repo_branch': 'unreviewed-target'}
+        return dict(original_options)
+    ctx.load_options = options
+    def checkpoint(phase):
+        if phase == 'committed':
+            armed[0] = True
+    w.save.checkpoint = checkpoint
+    outcome = save(ctx, reviewed)
+    assert git(remote, 'rev-parse', 'refs/heads/unreviewed-target').strip().decode() == source
+    if outcome['ok']:
+        assert w._prepared()['source'] == tip(remote)
+
+
+def test_failed_operation_ref_create_never_deletes_matching_marker_unknown_ref(save_fixture):
+    ctx, w, root, remote = save_fixture
+    reviewed = review(ctx, ['homeassistant/new.yaml'])
+    source = tip(remote)
+    reference, unknown = [], []
+    def collision(phase):
+        if phase == 'staged':
+            operation_id = ctx.read_state()['active_operation']['command_id']
+            reference.append('refs/ha-ops/native-save/' + operation_id)
+            tree = w.git._raw(('rev-parse', source + '^{tree}')).strip().decode()
+            other = w.git._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                'commit-tree', tree, '-p', source, '-m', 'Other local evidence',
+                '-m', 'HA-Ops-Native-Save: ' + operation_id)).strip().decode()
+            unknown.append(other)
+            w.git._raw(('update-ref', reference[0], other))
+    w.save.checkpoint = collision
+    outcome = save(ctx, reviewed)
+    actual = w.git._raw(('rev-parse', '--verify', '--quiet', reference[0]), allowed_returncodes=(0, 1)).strip()
+    assert actual == unknown[0].encode()
+    assert not outcome['ok'] and tip(remote) == source
+    operation=ctx.read_state()['active_operation']
+    assert operation and operation['evidence']['commit'] is None
+    with mock.patch.object(w.git,'remote_tip',side_effect=AssertionError('collision recovery network')):
+        assert not command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))['ok']
+    assert w.git._raw(('rev-parse',reference[0])).strip()==unknown[0].encode()
+
+
+@pytest.mark.parametrize('transport_number',[1,2])
+def test_save_binds_first_and_final_actual_transport_before_network(save_fixture,transport_number):
+    from contextlib import contextmanager
+    ctx,w,root,remote=save_fixture;reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    original=w.publication_transport;query=w.git.remote_tip;entered=[];queries=[]
+    @contextmanager
+    def transport(options):
+        with original(options) as (url,branch,mode,identity):
+            entered.append(branch)
+            yield url,('unreviewed-target' if len(entered)==transport_number else branch),mode,identity
+    def queried(url,branch,*args):
+        queries.append(branch)
+        assert branch=='main'
+        return query(url,branch,*args)
+    with mock.patch.object(w,'publication_transport',transport),mock.patch.object(w.git,'remote_tip',queried),mock.patch.object(w.git,'publish_child',side_effect=AssertionError('mismatched route publication')):
+        assert not save(ctx,reviewed)['ok']
+    assert len(queries)==transport_number-1 and tip(remote)==source
+
+
+def test_inspect_binds_actual_transport_before_remote_query(save_fixture):
+    from contextlib import contextmanager
+    ctx,w,root,remote=save_fixture;reviewed=review(ctx,['homeassistant/new.yaml'])
+    def lost(phase):
+        if phase=='published':raise GitFailure('lost publication response')
+    w.save.checkpoint=lost;assert not save(ctx,reviewed)['ok']
+    operation=ctx.read_state()['active_operation'];commit=tip(remote)
+    @contextmanager
+    def transport(options):yield str(remote),'unreviewed-target','local-test',None
+    with mock.patch.object(w,'publication_transport',transport),mock.patch.object(w.git,'remote_tip',side_effect=AssertionError('mismatched Inspect query')):
+        result=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+    assert not result['ok'] and tip(remote)==commit
+    assert ctx.read_state()['active_operation']['command_id']==operation['command_id']
+
+
+def test_unproven_ref_creation_crash_gap_remains_preserved_and_fenced(save_fixture):
+    ctx,w,root,remote=save_fixture;reviewed=review(ctx,['homeassistant/new.yaml']);source=tip(remote)
+    original=w.git._raw;created=[]
+    def crash(args,**kwargs):
+        result=original(args,**kwargs)
+        if args[0]=='update-ref' and args[1].startswith('refs/ha-ops/native-save/') and len(args)==4:
+            created.append((args[1],args[2]));raise GitFailure('interrupted before durable ref ownership')
+        return result
+    with mock.patch.object(w.git,'_raw',crash):assert not save(ctx,reviewed)['ok']
+    operation=ctx.read_state()['active_operation'];ref,commit=created[0]
+    assert operation['evidence']['commit'] is None and original(('rev-parse',ref)).strip()==commit.encode()
+    with mock.patch.object(w.git,'remote_tip',side_effect=AssertionError('unproven ref recovery network')):
+        assert not command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))['ok']
+    assert original(('rev-parse',ref)).strip()==commit.encode() and tip(remote)==source

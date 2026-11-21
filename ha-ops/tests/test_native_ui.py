@@ -70,6 +70,23 @@ const css = () => '', html = () => '', nothing = null;
  local.result=payload;local.toggleFile('homeassistant/a',true);local.connection='unknown';local.updated(new Map([['connection','connected']]));assert.equal(local.selectedFiles.size,0);
  local.connection='connected';local.result=payload;local.toggleFile('homeassistant/a',true);
  await local.act('native_preview');assert.equal(local.result,null);assert.equal(local.selectedFiles.size,0);
+ const saving=new HaOpsNativePreview();saving.connection='connected';saving.blocked=false;saving.result=payload;saving.dirty=false;
+ saving.toggleFile('homeassistant/a',true);let requests=[];
+ saving.runCommand=async(command,body)=>{requests.push({command,body});return {native_result:{review_id:'nonce',parent_required:true,scope_changed:true,message:'published'}};};
+ await saving.reviewSave();assert.equal(requests[0].command,'native_review_save');assert.deepEqual(requests[0].body.selected,['homeassistant/a']);
+ assert.equal(saving.parentsAck,false);assert.equal(saving.scopeAck,false);
+ await saving.confirmSave();assert.equal(requests.length,1);
+ saving.blocked=true;const ack={checked:true};saving.setSaveAcknowledgement('parents',true,ack);assert.equal(ack.checked,false);assert.equal(saving.parentsAck,false);
+ saving.saveConfirmOpen=true;saving.updated(new Map([['blocked',false]]));assert.equal(saving.saveConfirmOpen,false);
+ saving.blocked=false;saving.setSaveAcknowledgement('parents',true);saving.setSaveAcknowledgement('scope',true);
+ await saving.confirmSave();assert.equal(requests[1].command,'native_save');assert.deepEqual(requests[1].body,{review_id:'nonce',parents_ack:true,scope_ack:true});assert.equal(saving.saveReview,null);assert.equal(saving.result,null);
+ const inspect=new HaOpsNativePreview();inspect.connection='connected';inspect.blocked=true;inspect.config={save_operation:{operation_id:'operation',phase:'recovery_required',inspect_available:false}};let inspected=0;
+ inspect.runCommand=async()=>{inspected++;return {native_result:{message:'observed'}};};await inspect.inspectSave();assert.equal(inspected,0);
+ inspect.config.save_operation.inspect_available=true;await inspect.inspectSave();assert.equal(inspected,1);
+ inspect.runCommand=async()=>({duplicate:true,command_record:{status:'terminal',result:{message:'Recorded publication',commit:'abc'}}});await inspect.inspectSave();assert.ok(inspect.saveMessage.includes('abc'));assert.ok(inspect.saveMessage.includes('No publication was repeated'));
+ inspect.runCommand=async()=>({duplicate:true,command_record:{status:'running'}});await inspect.inspectSave();assert.ok(inspect.saveMessage.includes('already accepted'));
+ const lateReview=new HaOpsNativePreview();lateReview.connection='connected';lateReview.result=payload;lateReview.blocked=false;lateReview.dirty=false;let finishReview;
+ lateReview.runCommand=()=>new Promise(resolve=>{finishReview=resolve;});const pendingReview=lateReview.reviewSave();lateReview.disconnectedCallback();finishReview({native_result:{review_id:'stale'}});await pendingReview;assert.equal(lateReview.saveReview,null);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
@@ -85,4 +102,6 @@ const css = () => '', html = () => '', nothing = null;
         assert token in component
     assert 'overflow-wrap:anywhere' in component
     assert 'folderState(row.path).indeterminate' in component
-    assert 'native_save' not in source and 'native_apply' not in source
+    assert 'native_apply' not in source
+    assert 'native_save' in component and 'Publish reviewed Save?' in component
+    assert 'parents_ack:this.parentsAck' in component and 'scope_ack:this.scopeAck' in component
