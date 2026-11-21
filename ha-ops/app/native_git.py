@@ -66,8 +66,14 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None):
         """Drain both bounded streams and reap only this command's process group."""
+        blob_input = tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
+        blob_output = len(command) == 3 and tuple(command[:2]) == ('cat-file', 'blob') and isinstance(command[2], str) and re.fullmatch('[0-9a-f]{40}', command[2])
+        if blob_io_limit is not None and (type(blob_io_limit) is not int or not 0 < blob_io_limit <= 8*1024*1024 or not (blob_input or blob_output)):
+            raise GitFailure('Trusted bounded raw snapshot blob command required')
+        input_limit = blob_io_limit if blob_io_limit is not None and blob_input else self.output_limit
+        stdout_limit = blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
         argv = self._argv(command, framed)
         environment = self._environment()
         if ssh_auth is not None:
@@ -76,7 +82,7 @@ class NativeGit:
             environment.update(ssh_auth.environment())
         input_stream = None
         if input_bytes is not None:
-            if not isinstance(input_bytes, bytes) or len(input_bytes) > self.output_limit:
+            if not isinstance(input_bytes, bytes) or len(input_bytes) > input_limit:
                 raise GitFailure('Bounded Git input required')
             input_stream = tempfile.TemporaryFile()
             input_stream.write(input_bytes)
@@ -105,7 +111,7 @@ class NativeGit:
                             selector.unregister(key.fileobj)
                             continue
                         target = output if key.fileobj is process.stdout else error
-                        if len(target) + len(chunk) > self.output_limit:
+                        if len(target) + len(chunk) > (stdout_limit if key.fileobj is process.stdout else self.output_limit):
                             raise GitFailure('Git output limit exceeded')
                         target.extend(chunk)
                 try:

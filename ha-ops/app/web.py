@@ -404,7 +404,7 @@ def job_action(target):
 
 PREVIEW_CONSUMING_ACTIONS = {"save", "apply"}
 WS_MUTATING_COMMANDS = {
-    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save",
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
     "preview",
     "save_preview",
     "apply",
@@ -753,6 +753,18 @@ UI_STATE_FIELDS = frozenset({
 
 def native_snapshot(ctx, options):
     operation = ctx.read_state().get("active_operation") or {}
+    if operation.get("command") == "native_apply":
+        evidence = operation.get("evidence") or {}
+        others = any(row.get("status") in {"accepted","running","failed_unknown"} and row.get("command_id") != operation.get("command_id") for row in (ctx.read_state().get("command_records") or {}).values())
+        try:
+            selection = json.loads(ctx.native_workflow.scope.load().encode())
+        except Exception:
+            selection = None
+        prepared = evidence.get("prepared") if isinstance(evidence.get("prepared"),dict) else {}
+        return dict(confirmed=selection is not None, selection=selection, prepared=False, source=prepared.get("source"),
+                    error="Native Apply requires explicit recovery" if operation.get("phase") == "recovery_required" else "",
+                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),
+                        available=operation.get("phase")=="recovery_required" and not others and not job_is_running(ctx)))
     if operation.get("command") == "native_save":
         evidence = operation.get("evidence") or {}
         pending_other = any(record.get("status") in {"accepted", "running", "failed_unknown"}
@@ -960,7 +972,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
         finally:
             release_action_slot(ctx, locked)
     if command == "replay" and hasattr(ctx, "native_workflow"):
-        ctx.native_workflow.save.clear_review()
+        ctx.native_workflow.save.clear_review(); ctx.native_workflow.apply.clear_review()
     if command == "state_get" or command == "replay":
         return command_result(True, "state snapshot", **_snapshot_payload(ctx))
     if command == "debug_snapshot":
@@ -1168,8 +1180,18 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             if command == "native_review_save":
                 if set(envelope_payload) != {"selected", "subject"}:
                     raise ValueError("Selected files and commit subject required")
+                workflow.apply.clear_review()
                 result = workflow.save.review(ctx.load_options(), envelope_payload["selected"], envelope_payload["subject"],
                                               ctx.read_state().get("operation_generation"), ctx.addon_version())
+            elif command == "native_review_apply":
+                if set(envelope_payload) != {"selected"}: raise ValueError("Exact selected Apply files required")
+                workflow.save.clear_review()
+                result = workflow.apply.review(ctx,envelope_payload["selected"])
+            elif command == "native_apply":
+                result = workflow.apply.execute(ctx,envelope_payload,command_id)
+            elif command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
+                if set(envelope_payload) != {"operation_id"}: raise ValueError("Exact Apply operation required")
+                result = (workflow.apply.inspect(ctx,envelope_payload["operation_id"]) if command == "native_inspect_apply" else workflow.apply.resolve(ctx,envelope_payload["operation_id"],command=="native_rollback_apply"))
             elif command == "native_save":
                 result = workflow.save.execute(ctx, ctx.load_options(), envelope_payload, command_id)
             elif command == "native_inspect_save":
@@ -1181,10 +1203,12 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             else:
                 if envelope_payload:
                     raise ValueError("This native command accepts no payload options")
-                workflow.save.clear_review()
+                workflow.save.clear_review(); workflow.apply.clear_review()
                 result = workflow.prepare(ctx.load_options()) if command == "native_prepare" else workflow.preview(ctx.load_options())
-            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
-                **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {})})
+            settled = (ctx.read_state().get("command_records") or {}).get(command_id) or {}
+            if not (command == "native_apply" and settled.get("status") == "terminal"):
+                ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
+                    **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {})})
             # Display payload belongs only to this response, never durable approval state.
             return command_result(True, native_result=result, **_snapshot_payload(ctx))
         except Exception as error:
@@ -1192,17 +1216,19 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             operation = current.get("active_operation") or {}
             lost_owner = command == "native_save" and operation.get("command") == "native_save" and (
                 operation.get("command_id") != command_id or operation.get("accepted_generation") != generation)
-            safe = (command == "native_save" and not operation.get("evidence") and not lost_owner
+            lost_owner = lost_owner or (command == "native_apply" and operation.get("command") == "native_apply" and (operation.get("command_id") != command_id or operation.get("accepted_generation") != generation))
+            lost_owner = lost_owner or (command == "native_apply" and (ctx.operation_store.readiness_snapshot()["status"] != "repaired" or current.get("operation_generation") != generation))
+            safe = (command in {"native_save", "native_apply"} and not operation.get("evidence") and not lost_owner
                     and current.get("operation_generation") == generation)
             settled = (current.get("command_records") or {}).get(command_id) or {}
             # Save may already have atomically settled a proven rollback/success.
             # Do not erase its publication evidence with an outer diagnostic.
-            if not lost_owner and not (command == "native_save" and settled.get("status") == "terminal"):
+            if not lost_owner and not (command in {"native_save", "native_apply"} and settled.get("status") == "terminal"):
                 ctx.update_command(command_id, "terminal", {"ok": False, "message": str(error), "safe_terminal": safe})
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
-            if locked and command in {"native_save", "native_inspect_save"}:
+            if locked and command in {"native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
                 ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.
     if command in {"select_internal_ids", "select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))
@@ -1296,7 +1322,7 @@ def ingress_route(path, *endpoints):
 GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/diff-get", "/internal-ids-diff-get", "/conflict-diff-get", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = (
-    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save",
+    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",
@@ -1396,7 +1422,7 @@ def create_handler(ctx):
     class Handler(BaseHTTPRequestHandler):
         def send_html(self, content, status=200):
             if hasattr(ctx, "native_workflow"):
-                ctx.native_workflow.save.clear_review()
+                ctx.native_workflow.save.clear_review(); ctx.native_workflow.apply.clear_review()
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -1602,6 +1628,10 @@ def create_handler(ctx):
                                 **result,
                             },
                         )
+                        if command.startswith("native_") and result.get("ok") and isinstance(result.get("state"),dict):
+                            # Native caller installs this returned baseline. The
+                            # next unlocked-state patch must start at that revision.
+                            last_revision = max(last_revision,int(result.get("revision") or result.get("state_revision") or result["state"].get("state_revision") or 0))
                         if command in {
                             "state_get",
                             "replay",
@@ -1631,7 +1661,7 @@ def create_handler(ctx):
                                 last_revision = int(frame.get("revision") or last_revision)
                 finally:
                     if hasattr(ctx, "native_workflow"):
-                        ctx.native_workflow.save.clear_review()
+                        ctx.native_workflow.save.clear_review(); ctx.native_workflow.apply.clear_review()
 
             ingress_shell = re.fullmatch(r"/api/hassio_ingress/[^/]+/?", parsed.path) is not None
             if ("/api/" in parsed.path and not ingress_shell) or parsed.path.endswith(".json"):

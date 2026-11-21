@@ -188,3 +188,26 @@ After the fence appears, explicit **Inspect Save publication** observes C and
 finalizes without another push. Inspect while another Inspector runs is disabled
 in every tab. Preserve operation uncertainty when the remote is R/other/unknown;
 never test against a real user remote or substitute a retry for inspection.
+
+
+### Native ordinary Apply
+
+Use only the owned disposable harness and Shared MCP. Refresh/confirm folders,
+Preview, choose ordinary HA files and Review Apply. Verify the live-to-Git raw
+patch, separate file and parent attribute groups, initially unapproved required
+creation groups and typed backup warnings. Confirm only after explicit groups.
+Arm `native_apply/fail-validation` through the existing fixture arm route to
+return one failure from the actual main core-check adapter; rollback then uses
+the configured main rollback reload policy. No actual HA endpoint is contacted.
+Check a compatible post-review append and 0640 survive Apply and are restored by
+explicit Roll Back, with omitted eligible paths and ordinary index unchanged.
+Also select a source-only file with manifest creation/parent attributes plus a
+live-only deletion: rollback removes only the owned empty new parents and
+restores exact deleted-file prewrite bytes/attributes. Unknown children/inodes
+remain fenced. Hold `native_apply/before_live_write` for two-tab disabled/API
+claim checks. Review must survive ordinary unlocked-state updates without
+automatic replay; real reload/reconnect must clear its authority.
+
+`.storage`, Core stop/restart and App-service paths remain unqualified/disabled.
+Do not substitute fake native result projection or direct Playwright/CDP. Record
+owned PID/root/session/tab IDs and close only those resources after proof.

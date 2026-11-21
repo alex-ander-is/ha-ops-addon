@@ -102,6 +102,8 @@ const css = () => '', html = () => '', nothing = null;
         assert token in component
     assert 'overflow-wrap:anywhere' in component
     assert 'folderState(row.path).indeterminate' in component
-    assert 'native_apply' not in source
+    assert 'native_apply' in source
+    assert 'data-testid="native-review-apply"' in component
+    assert 'data-testid="native-rollback-apply"' in component
     assert 'native_save' in component and 'Publish reviewed Save?' in component
     assert 'parents_ack:this.parentsAck' in component and 'scope_ack:this.scopeAck' in component

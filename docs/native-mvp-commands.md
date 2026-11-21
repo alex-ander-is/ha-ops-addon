@@ -16,8 +16,8 @@ mutations use the existing durable command claim and operation lock.
 | Policy/control preparation M10-M18, future | `G read-tree R` without `-u`; exact policy paths `update-index --skip-worktree -- P`; control bytes `hash-object -w --stdin --no-filters`, `update-index --add --cacheinfo <mode>,<oid>,<reserved key>` | Ordinary index/objects only. No live generated ignore files, second index or checkout. Root/nested policy evaluation and App runtime remain gates; reserved keys are `.ha-ops/selection.json` and `.ha-ops/permissions.json`, sourced from `/data`. |
 | Reviewed Save M15/M18-M19 | Read-only selected review; explicit confirmation; exact `G add -- P` / index-only deletion/control blobs; full expected-tree and raw-patch audit; `write-tree`; `commit-tree <tree> -p R` | One ordinary index, selected content/file attributes, separately acknowledged parent attributes and atomic folder/exclusion group. Live files and omitted history are preserved. No force-add or merge. |
 | Publication M20-M21 | Prove recorded C has sole parent R and R is ancestor; exact `push --porcelain --no-tags --recurse-submodules=no --force-with-lease=refs/heads/B:R -- remote C:refs/heads/B`; explicit `ls-remote` inspection | Lease enforces expected R atomically; immutable sole-parent proof enforces fast-forward ancestry. Push launches once. Uncertain response retains fence; Inspect never retries publication. |
-| Ordinary Apply M23-M26, future | `G apply --check --binary <approved patch>`; capture pre-write bytes/current attributes; `G apply --binary <same patch>`; approved metadata deltas | Selected approved patch only, including add/delete/binary. No `--index`, `--cached`, reject, 3way or conflict markers. Preserve compatible edits and unapproved current attributes across inode replacement. Parent/race/attribute proof pending; no blanket whole-file hash refusal. |
-| Recovery M24/M28, future | Qualify `G stash create`; if selected-new-file/index preservation is insufficient, qualify focused `hash-object`/`write-tree`/`commit-tree` and local recovery `update-ref` | Noncleaning retained local snapshot and matching numeric metadata; no live effects during capture. New-file/absence coverage and ordinary-index preservation unresolved. No `stash push`, generic engine or whole-tree reset. |
+| Ordinary Apply M23-M26, isolated qualification | `G apply --check --binary <approved patch>`; capture pre-write bytes/current attributes; `G apply --binary <same patch>`; approved metadata deltas | Selected approved patch only, including add/delete/binary. No `--index`, `--cached`, reject, 3way or conflict markers. Preserve compatible edits and unapproved current attributes across inode replacement. Current compatible-edit/file-parent/absence fixtures qualify ordinary paths; stop-dependent gates remain. No blanket whole-file hash refusal. |
+| Apply recovery M24/M28, isolated qualification | `hash-object -w --stdin --no-filters`, `mktree`, `commit-tree`; absent-only owned recovery ref | Stash-create prototype omitted untracked/full attributes. Small raw file/absence and parent manifest preserve current prewrite bytes/07777/UID/GID without ordinary-index changes. No stash push or whole-tree reset. |
 | Exact Restore M30, future | Pin reachable `R`; check selected-input freshness; scoped `G restore --source=R --worktree -- P` or qualified Git blob write; install matching reviewed metadata | Selected exact content/existence/attributes; unselected paths unchanged. Distinct Preview/confirmation plus shared HA safeguards/recovery. Deletion/parents/runtime proof pending. |
 
 The foundation is unimported by production. Disposable host proofs do not
@@ -253,6 +253,54 @@ file Save, controls/metadata, deletion/binary/large files, stale selections,
 unsupported opaque exclusion-name preservation, canonical claim settlement,
 source/route changes and owned partial-finalization recovery,
 lease races, rollback/unknown staging, restart and accepted-remote/lost-response
-Inspect. This remains an intermediate native Save implementation: Apply,
-Restore, production credentials/remotes, deployed mounts and current App-image
-qualification are not claimed. No actual user remote was contacted for proof.
+Inspect. This Save slice does not qualify Restore, production credentials/remotes, deployed mounts or the current App image. Native ordinary Apply is described below. No actual user remote was contacted for proof.
+
+
+### Native ordinary Apply and explicit recovery
+
+Choose file rows, then **Review Apply**. Git generates the immutable current-live
+to pinned-source patch; the server verifies its NUL-framed Git path set. Confirm
+consumes one page-local nonce. Existing metadata approval covers displayed delta
+fields only; unapproved current attributes and independent compatible hunks stay.
+New files require same-source numeric creation attributes and a separate required
+parent acknowledgement. Source manifest policy maps exactly one homeassistant
+target to the actual native homeassistant mount; default and per-target main
+lifecycle policies for Apply AND rollback are bound across waits. Core-stop,
+restart, storage and App-service paths fail closed pending actual M27 lab access.
+
+Backup admission uses the existing read-only classifier, never auto-creation.
+Missing/stale status requires a fresh review-bound explicit continuation;
+unavailable status cannot be acknowledged. Capacity checks cover metadata and
+each affected live volume, including source target sizes, required directories,
+replacement, snapshot, rollback and journal reserve. Raw recovery is bounded to
+8 MiB/file and 16 MiB aggregate capture/target data, with existing default 1 MiB
+Git policy/command limits unchanged. This bounds payload memory, not total Python
+or OS process memory; deployment resources remain unqualified.
+
+No live write starts until raw blobs, file/absence and parent manifests, commit,
+successful absent-only ref CAS, readback and durable ownership are proven. Git
+apply uses binary/check flags without index/cached/3way/reject. The ordinary
+index stays byte-identical. Validation and reload use actual main adapters;
+postconditions run after the last blocking hook. Failures retain the snapshot
+and fence with **Inspect Apply**, **Roll Back**, **Leave as Is**. Recovery restores
+only known outputs/owned identities, exact current prewrite bytes and attributes;
+unknown edits, children, replaced refs or unproven creation gaps remain fenced.
+No automatic replay, service action or rollback occurs at restart/reconnect.
+Terminal resolution is durable before optional expected-value ref retirement.
+
+Actual local App/MCP fixtures prove compatible edits/0640, required new parent
+attributes, eligible omitted files, forced main validation failure and explicit
+rollback. Fake Supervisor qualifies adapter orchestration only. Real HA, deployed
+permissions/capacity, Core-stop access, Restore and full native MVP are not claimed.
+
+Apply recovery rechecks exact known target bytes, attributes, inode and parent
+state after the final wait before each destructive step. New directory identity
+is established immediately after successful mkdir, before any Git/guard wait.
+Current worker version/capacity/deletion limits are rechecked; a fresh explicit
+recovery binds the new worker version/generation while old consent stays consumed.
+Only the same pinned effective lifecycle policy governs post-validation actions.
+
+Capacity admission finishes by refreshing operation ownership, actual bindings,
+source/scope/index, current worker version, effective policies and deletion limits.
+The final freshness check contains no capacity tail. Recovery retains the same
+near-effect exact file/parent expectations; unknown changed state stays fenced.

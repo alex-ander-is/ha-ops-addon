@@ -226,6 +226,8 @@ class AppContext:
             fence = self.operation_store.reconcile_startup_fence()
             if fence and fence.get("command") == "native_save":
                 self.native_workflow.save.clear_review()
+            if fence and fence.get("command") == "native_apply":
+                self.native_workflow.apply.clear_review()
             if fence and fence.get("command") == "save":
                 self.inspect_interrupted_save()
             if fence and fence.get("command") == "apply":

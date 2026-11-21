@@ -25,7 +25,7 @@ READINESS_BLOCKED = "blocked"
 READINESS_BLOCKED_MESSAGE = "startup repair not complete; refresh/retry after HA Ops finishes recovery."
 ACTIVE_OPERATION_KEY = "active_operation"
 EFFECTFUL_COMMANDS = frozenset({
-    "preview", "save_preview", "apply", "save", "native_save", "reset_git_state",
+    "preview", "save_preview", "apply", "save", "native_save", "native_apply", "native_rollback_apply", "native_leave_apply", "reset_git_state",
     "retained_devices_delete", "internal_ids_migrate", "deleted_devices_delete",
     "deleted_devices_confirm", "deleted_devices_revert", "rollback",
     "docker_build_cache_prune", "generate_key", "resolve_conflict", "clear_preview", "approve_save_conflicts",
@@ -39,6 +39,9 @@ def active_operation_blocks(state, action=None):
         return False
     if (isinstance(operation, dict) and operation.get("command") == "native_save"
             and action == "native_inspect_save" and operation.get("phase") == "recovery_required"):
+        return False
+    if (isinstance(operation, dict) and operation.get("command") == "native_apply"
+            and action in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"} and operation.get("phase") == "recovery_required"):
         return False
     if not isinstance(operation, dict) or operation.get("phase") == "recovery_required":
         return True
@@ -784,9 +787,10 @@ class OperationStore:
             ):
                 current[ACTIVE_OPERATION_KEY] = None
                 current.update(ALL_PREVIEW_CLEAR_UPDATES)
-            elif operation.get("command") == "native_save":
+            elif operation.get("command") in {"native_save", "native_apply"}:
                 current[ACTIVE_OPERATION_KEY] = {**operation, "phase": "recovery_required",
-                    "message": "Native Save interrupted; explicitly Inspect publication. No automatic network or retry."}
+                    "message": ("Native Apply interrupted; explicitly Inspect Apply. No automatic live writes or rollback."
+                                if operation.get("command") == "native_apply" else "Native Save interrupted; explicitly Inspect publication. No automatic network or retry.")}
             elif operation["phase"] == "accepted":
                 command_id = operation.get("command_id")
                 record = records.get(command_id)
@@ -1013,6 +1017,11 @@ class OperationStore:
             inspection = (command == "native_inspect_save" and operation.get("command") == "native_save"
                           and operation.get("phase") == "recovery_required"
                           and payload.get("operation_id") == operation.get("command_id"))
+            inspection = inspection or (command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"}
+                          and operation.get("command") == "native_apply" and operation.get("phase") == "recovery_required"
+                          and payload.get("operation_id") == operation.get("command_id"))
+            if command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"} and not inspection:
+                raise RuntimeError("Native Apply recovery changed; inspect current state before resolving")
             if operation and not inspection:
                 raise RuntimeError("Another operation is active or requires recovery.")
             if any(record.get("status") in {"accepted", "running", "failed_unknown"}
@@ -1031,7 +1040,7 @@ class OperationStore:
                 current.update(validated_updates)
             # Validation and consumption share the same durable claim/reservation.
             claimed_policy = (current.get("preview_backup_refusal") or {}).get("policy_identity") if command == "preview" else (current.get("apply_backup_refusal") or {}).get("policy_identity")
-            if command not in {"native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save"}:
+            if command not in {"native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
                 current["apply_backup_refusal"] = None
                 current["preview_backup_refusal"] = None
                 current["preview_backup_check"] = None
@@ -1049,7 +1058,7 @@ class OperationStore:
             }
             records[canonical_id] = record
             current["command_records"] = records
-            if command in EFFECTFUL_COMMANDS:
+            if command in EFFECTFUL_COMMANDS and not inspection:
                 current[ACTIVE_OPERATION_KEY] = {
                     "command_id": canonical_id,
                     "command": command,
@@ -1090,6 +1099,29 @@ class OperationStore:
             self.native_save_ownership(command_id, accepted_generation, worker_generation)
             # Evidence and command result settle in one existing-store replace;
             # no crash gap with a cleared intent but a still-running command.
+            return self.update_command(command_id, "terminal", result)
+
+    def native_apply_ownership(self, command_id, accepted_generation, worker_generation):
+        with self._condition:
+            current = read_state(self.path, hydrate_diffs=False)
+            operation = current.get(ACTIVE_OPERATION_KEY) or {}
+            record = (current.get("command_records") or {}).get(command_id) or {}
+            if (self._readiness != READINESS_REPAIRED or type(accepted_generation) is not int
+                    or operation.get("command") != "native_apply" or operation.get("command_id") != command_id
+                    or record.get("command") != "native_apply" or record.get("generation") != accepted_generation
+                    or operation.get("accepted_generation") != accepted_generation
+                    or current.get("operation_generation") != worker_generation):
+                raise RuntimeError("Native Apply operation ownership changed; no effects permitted")
+            return dict(operation)
+
+    def update_native_apply_operation(self, command_id, accepted_generation, evidence, worker_generation):
+        with self._condition:
+            operation = self.native_apply_ownership(command_id, accepted_generation, worker_generation)
+            return self.write_state({ACTIVE_OPERATION_KEY: dict(operation, evidence=evidence)})
+
+    def complete_native_apply_operation(self, command_id, accepted_generation, result, worker_generation):
+        with self._condition:
+            self.native_apply_ownership(command_id, accepted_generation, worker_generation)
             return self.update_command(command_id, "terminal", result)
 
     def publish_preview_state(self, updates, expected_operation, generation, expected_check=None):

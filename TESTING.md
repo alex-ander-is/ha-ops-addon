@@ -18,7 +18,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1140 total); remaining
+pytest items including the preview decision guards (1191 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +28,7 @@ pytest items including the preview decision guards (1140 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 436 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
+| Native workflow | `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 487 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -43,7 +43,7 @@ python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
 # Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+python3 -m pytest -n auto ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -201,3 +201,47 @@ full 1,140-item repository suite once after sealing, plus the actual Shared MCP
 Save flow. Developer iteration uses focused Save/client/UI/preview checks;
 collection-only counts do not claim full execution. Do not duplicate the entire
 matrix immediately before that final owner gate.
+
+
+## Native ordinary Apply dependencies
+
+`test_native_apply.py` has 51 isolated Git/mount/fake-Supervisor cases. It covers
+immutable live-to-Git patches, compatible edits, file/parent delta groups,
+required creation metadata, additions/deletions, raw snapshots, explicit rollback,
+unknown children/inodes/refs, capacity/backup admission, source lifecycle policy,
+phase/generation fencing, startup and exact native WebSocket revision baselines.
+The raw snapshot allowance is private to exact hash-object/cat-file blob commands:
+8 MiB per file, 16 MiB aggregate before/target sets; normal 1 MiB command/policy
+bounds remain. Each metadata/live volume reserves file+parent blocks/inodes.
+
+Create a fresh `mktemp`-owned scratch parent and set its primary group before
+creating fixtures. Scope `TMPDIR` to the test process and keep pytest's basetemp
+in a child directory; write the log outside the scratch parent:
+
+```sh
+ha_ops_scratch="$(mktemp -d "${TMPDIR:-/tmp}/ha-ops-tests.XXXXXX")"
+ha_ops_log="$(mktemp "${TMPDIR:-/tmp}/ha-ops-test-log.XXXXXX")"
+chgrp "$(id -g)" "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 -m pytest -p no:cacheprovider \
+  --basetemp="$ha_ops_scratch/pytest" ha-ops/tests/test_native_apply.py >"$ha_ops_log" 2>&1
+```
+
+After the process exits, record its status and retain the external log. Verify
+that the scratch path still identifies the exact directory you created and own,
+then remove only that scratch parent and its fixture children. Do not clean a
+shared pytest or temporary root. Changes touch common NativeGit, State and
+HTTP/WebSocket startup/locking, so the designated integration owner runs the full
+repository once after seal, with actual Shared MCP ordinary/creation rollback
+and two-tab checks. Developer runs focused checks only. Core-stop/restart,
+`.storage`, App-service mounts and real M27 ingress qualification stay disabled.
+
+Correction guards recheck full file bytes/attributes/inodes and safe parents after
+waits immediately before rollback rename/unlink/attribute effects; mkdir identity
+is captured before a guard wait. Worker version, fresh capacity/limits and pinned
+effective lifecycle policy remain fenced. Generic effectful client matrices give
+native recovery commands their valid original Apply owner and exact payload.
+
+After-capacity freshness regressions mutate the pinned preparation, current
+deletion limit, effective lifecycle policy or worker version at the final returned
+capacity boundary. Pure capacity sampling has no nested guard; admission always
+finishes with a capacity-free fresh authority check before target effects.

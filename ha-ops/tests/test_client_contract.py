@@ -159,6 +159,20 @@ class ClientContractTests(unittest.TestCase):
                 "addons", "select_internal_ids", "select_retained_device",
             }
             for command in sorted(commands - {"save"}):
+                if command in {"native_leave_apply", "native_rollback_apply"}:
+                    with self.subTest(command=command), tempfile.TemporaryDirectory() as recovery_directory:
+                        recovery = state.OperationStore(Path(recovery_directory) / "state.json")
+                        owner = str(uuid.uuid4())
+                        recovery.claim_command(owner, "native_apply", 0, {})
+                        recovery.update_command(owner, "running")
+                        recovery.update_command(owner, "terminal", {"ok": False})
+                        recovery.write_state({"save_push_retry_pending": True, "save_push_retry_commit": "pending"})
+                        prior = recovery.read_state()
+                        with self.assertRaisesRegex(RuntimeError, "Save push retry"):
+                            recovery.claim_command(str(uuid.uuid4()), command, 0, {"operation_id": owner})
+                        self.assertEqual(recovery.read_state()["command_records"], prior["command_records"])
+                        self.assertEqual(recovery.read_state()["active_operation"], prior["active_operation"])
+                    continue
                 with self.subTest(command=command), self.assertRaisesRegex(RuntimeError, "Save push retry"):
                     store.claim_command(str(uuid.uuid4()), command, before["operation_generation"], {})
             after = store.read_state()
@@ -207,7 +221,14 @@ class ClientContractTests(unittest.TestCase):
                 path = Path(directory) / "state.json"
                 store = state.OperationStore(path)
                 command_id = str(uuid.uuid4())
-                store.claim_command(command_id, command, 0, {})
+                payload = {}
+                if command in {"native_leave_apply", "native_rollback_apply"}:
+                    owner = str(uuid.uuid4())
+                    store.claim_command(owner, "native_apply", 0, {})
+                    store.update_command(owner, "running")
+                    store.update_command(owner, "terminal", {"ok": False})
+                    payload = {"operation_id": owner}
+                store.claim_command(command_id, command, 0, payload)
                 store.update_command(command_id, "running")
                 restarted = state.OperationStore(path)
                 restarted.reconcile_startup_fence()

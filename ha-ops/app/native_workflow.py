@@ -29,6 +29,8 @@ class NativeWorkflow:
         self.prepared_path = self.data / 'prepared.json'
         from native_save import NativeSave
         self.save = NativeSave(self)
+        from native_apply import NativeApply
+        self.apply = NativeApply(self)
 
     @contextmanager
     def publication_transport(self, options):
@@ -119,6 +121,7 @@ class NativeWorkflow:
 
     def confirm(self, payload):
         self.save.clear_review()
+        self.apply.clear_review()
         if set(payload) != {'include', 'exclude'}:
             raise ValueError('Only include and exclude folder lists are accepted')
         selection = Selection(payload['include'], payload['exclude'])
@@ -158,6 +161,7 @@ class NativeWorkflow:
 
     def prepare(self, options):
         self.save.clear_review()
+        self.apply.clear_review()
         remote = self.local_remote or options.get('repo_url', '')
         branch = str(options.get('repo_branch') or 'main')
         is_ssh = not self.local_remote and not str(remote).startswith('https://')

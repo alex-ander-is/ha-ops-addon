@@ -142,12 +142,19 @@ def seed_fixture_root(root):
 class FakeSupervisor:
     def __init__(self):
         self.calls = []
+        self.core_check_failures = 0
+        self.allow_native_validation = False
 
     def call(self, method, path, payload=None, timeout=None):
         method = str(method or "GET").upper()
         path = str(path or "")
         record = {"method": method, "path": path, "payload": payload, "timeout": timeout}
         self.calls.append(record)
+        if path == "/core/check" and self.core_check_failures:
+            self.core_check_failures -= 1
+            return {"result":"error", "message":"Fixture forced validation failure"}
+        if self.allow_native_validation and path in {"/core/check", "/core/api/services/homeassistant/reload_all", "/core/api/services/frontend/reload_themes"}:
+            return {"result":"ok"}
         if (method, path) in ALLOWED_FAKE_READS or (method == "GET" and path.startswith("/addons/") and path.endswith("/info")):
             return self._fake_response(path)
         if method != "GET" or any(path.startswith(prefix) for prefix in FORBIDDEN_LIVE_RISK_PREFIXES):
@@ -766,7 +773,7 @@ class HarnessScenarioController:
     def _normalize_action(self, action):
         action = str(action or "").replace("-", "_")
         if action not in {
-            "native_prepare", "native_confirm_selection", "native_preview", "native_save",
+            "native_prepare", "native_confirm_selection", "native_preview", "native_save", "native_apply",
             "preview",
             "save_preview",
             "apply",
@@ -826,13 +833,13 @@ class DevHarnessContext(app_context.AppContext):
         return self.fake_supervisor.call("POST", "/core/restart")
 
     def core_reload_yaml(self):
-        return self.fake_supervisor.call("POST", "/core/reload")
+        return super().core_reload_yaml()
 
     def core_reload_lovelace(self):
         return self.fake_supervisor.call("POST", "/core/reload_lovelace")
 
     def core_reload_themes(self):
-        return self.fake_supervisor.call("POST", "/core/reload_themes")
+        return super().core_reload_themes()
 
     def create_ha_backup(self, name_prefix, backup_location=None):
         return self.fake_supervisor.call("POST", "/backups/new/full")
@@ -996,7 +1003,17 @@ class NativeHarnessWorkflow(NativeWorkflow):
         super().__init__(ctx.data_dir / "native", ctx.dev_harness_root,
                          ctx.dev_harness_root / "remote.git")
         self.controller = ctx.harness_controller
+        ctx.fake_supervisor.allow_native_validation = True
         self.save.checkpoint = self.save_checkpoint
+        def apply_checkpoint(phase):
+            self.controller.wait_native("native_apply", phase)
+            if phase == "validating":
+                with self.controller._lock:
+                    fault = self.controller._gates.get(("native_apply", "fail-validation"))
+                    if fault and fault.get("armed"):
+                        fault["armed"] = False
+                        ctx.fake_supervisor.core_check_failures = 1
+        self.apply.checkpoint = apply_checkpoint
 
     def save_checkpoint(self, phase):
         self.controller.wait_native("native_save", phase)
