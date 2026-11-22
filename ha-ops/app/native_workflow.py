@@ -16,6 +16,9 @@ from native_metadata import Manifest, Record, capture, _parents
 
 MAX_PATHS = 2000
 MAX_RESULT = 4 * 1024 * 1024
+# Binary entries/stat padding and standard extensions exceed framed path rows.
+# Preserve the 1MiB Git/control budgets with a separate bounded observation.
+MAX_INDEX_BYTES = 8 * 1024 * 1024
 
 
 class NativeWorkflow:
@@ -26,6 +29,7 @@ class NativeWorkflow:
         self.paths = NativePaths(worktree_root)
         self.scope = NativeScope(data_root, worktree_root)
         self.local_remote = str(local_remote) if local_remote is not None else None
+        self.setup_error = ""
         self.prepared_path = self.data / 'prepared.json'
         from native_save import NativeSave
         self.save = NativeSave(self)
@@ -51,18 +55,31 @@ class NativeWorkflow:
                 yield remote, branch, 'ssh', identity
 
     def _read_file(self, root, path, missing=False):
+        return self._read_bounded_file(root,path,missing,1024*1024)
+
+    def _index_snapshot(self):
+        return self._read_bounded_file(self.git.git_dir,b'index',True,MAX_INDEX_BYTES)
+
+    def _read_bounded_file(self, root, path, missing, limit):
         parent, _, name = path_bytes(path).rpartition(b'/')
         try:
             with directory_at(root, parent) as fd:
                 leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 try:
                     info = os.fstat(leaf)
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
                         raise GitFailure('Bounded regular file required')
-                    raw = os.read(leaf, 1024 * 1024 + 1)
-                    if len(raw) > 1024 * 1024:
+                    raw=bytearray()
+                    while len(raw)<=limit:
+                        part=os.read(leaf,min(65536,limit+1-len(raw)))
+                        if not part:break
+                        raw.extend(part)
+                    if len(raw) > limit:
                         raise GitFailure('File limit exceeded')
-                    return raw
+                    fields=lambda value:(value.st_dev,value.st_ino,value.st_mode,value.st_size,value.st_mtime_ns,value.st_ctime_ns,value.st_uid,value.st_gid,value.st_nlink)
+                    if fields(info)!=fields(os.fstat(leaf)) or fields(info)!=fields(os.stat(name,dir_fd=fd,follow_symlinks=False)):
+                        raise GitFailure('Native input changed during bounded read')
+                    return bytes(raw)
                 finally:
                     os.close(leaf)
         except FileNotFoundError:
@@ -103,6 +120,7 @@ class NativeWorkflow:
                 if self.auth is None or self.auth.mode(options) == 'none':
                     raise GitFailure('Configure a manual or generated SSH deploy key before Refresh')
             result['prepared'] = bool(prepared)
+            if not prepared and self.setup_error:result['error']=self.setup_error
         except Exception as error:
             result['error'] = str(error)
         return result
@@ -161,33 +179,7 @@ class NativeWorkflow:
         if seen != expected or not skip <= set(expected) or any(p.rsplit(b'/', 1)[-1] != b'.gitignore' for p in skip):
             raise GitFailure('Native index contains staged or unknown entries; Refresh refused')
 
-    def prepare(self, options):
-        self.save.clear_review()
-        self.apply.clear_review()
-        remote = self.local_remote or options.get('repo_url', '')
-        branch = str(options.get('repo_branch') or 'main')
-        is_ssh = not self.local_remote and not str(remote).startswith('https://')
-        if is_ssh:
-            validate_ssh_remote(remote)
-        self.git._branch(branch)
-        self.git.initialize()
-        prior = self._prepared()
-        if (self.git.git_dir / 'index').exists():
-            if not prior:
-                raise GitFailure('Unrecognized native index; inspect it before Refresh')
-            self._verify_index(prior)
-        if is_ssh:
-            if self.auth is None:
-                raise GitFailure('Configured native SSH identity required')
-            with self.auth.identity(options) as identity:
-                source = self.git.fetch_branch(remote, branch, transport='ssh', ssh_auth=identity)
-        else:
-            source = self.git.fetch_branch(remote, branch, transport='local-test' if self.local_remote else 'https')
-        tree = self._tree(source)
-        # Validate controls from this exact revision before changing the index.
-        for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse)):
-            if key in tree:
-                parser(self.git._raw(('show', source + ':' + key.decode())))
+    def _preparation_skips(self, tree):
         skips = []
         for path, entry in tree.items():
             # Preparation observes policy presence only inside the safe managed
@@ -204,9 +196,74 @@ class NativeWorkflow:
                     continue  # Unavailable policy will fence affected additions.
                 if not exists:
                     skips.append(os.fsdecode(path))
+        return skips
+
+    def prepare(self, options, freshness=None, allow_unprepared_index=False):
+        if allow_unprepared_index and freshness is None:raise GitFailure("Trusted startup freshness required")
+        guard=freshness or (lambda:None)
+        self.prepared_authority=None
+        guard()
+        self.save.clear_review()
+        self.apply.clear_review()
+        remote = self.local_remote or options.get('repo_url', '')
+        branch = str(options.get('repo_branch') or 'main')
+        is_ssh = not self.local_remote and not str(remote).startswith('https://')
+        if is_ssh:
+            validate_ssh_remote(remote)
+        self.git._branch(branch)
+        self.git.initialize()
+        index_before=self._index_snapshot()
+        prepared_before=self._read_file(self.data,b'prepared.json',missing=True)
+        prior = self._prepared()
+        if allow_unprepared_index and prior and index_before is None:
+            raise GitFailure('Prepared native source lacks its index; preserve partial state')
+        if index_before is not None:
+            if prior:
+                self._verify_index(prior)
+                if allow_unprepared_index and self.git.remote_commit(prior['branch'])!=prior['source']:
+                    raise GitFailure('Prepared native source differs from tracking authority; preserve staging')
+            elif allow_unprepared_index:
+                # The owned directory is insufficient provenance. Only exact
+                # source-derived read-tree/skip states qualify interrupted work.
+                baseline=self.git.remote_commit(branch)
+                try:self._verify_index(dict(source=baseline,skip=[]))
+                except GitFailure:
+                    self._verify_index(dict(source=baseline,skip=self._preparation_skips(self._tree(baseline))))
+            else:
+                raise GitFailure('Unrecognized native index; inspect it before Refresh')
+        guard()
+        def inputs_unchanged(index):
+            if self._index_snapshot()!=index or self._read_file(self.data,b'prepared.json',missing=True)!=prepared_before:
+                raise GitFailure('Native preparation inputs changed; preserve unknown staging')
+        inputs_unchanged(index_before)
+        if is_ssh:
+            if self.auth is None:
+                raise GitFailure('Configured native SSH identity required')
+            with self.auth.identity(options) as identity:
+                guard()
+                source = self.git.fetch_branch(remote, branch, transport='ssh', ssh_auth=identity)
+        else:
+            source = self.git.fetch_branch(remote, branch, transport='local-test' if self.local_remote else 'https')
+        guard()
+        tree = self._tree(source)
+        # Validate controls from this exact revision before changing the index.
+        for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse)):
+            if key in tree:
+                parser(self.git._raw(('show', source + ':' + key.decode())))
+        skips = self._preparation_skips(tree)
+        guard()
+        inputs_unchanged(index_before)
         self.git._raw(('read-tree', source))
+        guard()
+        own_index=self._index_snapshot()
+        self._verify_index(dict(source=source,skip=[]))
+        guard();inputs_unchanged(own_index)
         if skips:
             self.git._raw(('update-index', '--skip-worktree', '--') + tuple(skips))
+        guard()
+        own_index=self._index_snapshot()
+        self._verify_index(dict(source=source,skip=skips))
+        guard();inputs_unchanged(own_index)
         value = dict(source=source, branch=branch, remote=remote, skip=skips)
         temporary = self.data / 'prepared.tmp'
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -215,11 +272,23 @@ class NativeWorkflow:
                 json.dump(value, output)
                 output.flush()
                 os.fsync(output.fileno())
+            guard()
+            inputs_unchanged(own_index)
             os.replace(temporary, self.prepared_path)
+            self.prepared_authority=(own_index,json.dumps(value).encode())
+            guard()
+            self._expect_prepared_authority(self.prepared_authority)
         finally:
             if temporary.exists():
                 temporary.unlink()
-        return self.snapshot()
+        self.setup_error=""
+        result=self.snapshot()
+        self._expect_prepared_authority(self.prepared_authority)
+        return result
+
+    def _expect_prepared_authority(self, authority):
+        if (self._index_snapshot(),self._read_file(self.data,b'prepared.json',missing=True))!=authority:
+            raise GitFailure('Qualified index/prepared authority changed after wait; preserve staging')
 
     def _check_configuration(self, prepared, options):
         if options is not None and (prepared['remote'] != (self.local_remote or options.get('repo_url', ''))

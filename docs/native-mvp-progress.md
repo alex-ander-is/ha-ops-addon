@@ -1,5 +1,127 @@
 # Native MVP implementation progress
 
+## Native 3.x private-state transition implementation — 2026-11-22
+
+The approved [first-start contract](native-mvp-transition.md) now has a local
+implementation. Every startup validates persistent SSH storage and the standard
+link; a complete generated pair leaves legacy work before cleanup. Manual
+options and useful settings/direct-auth stay intact. Supported 3.x alone plans
+and discards proven obsolete private roots, establishes a generation barrier
+above all old accepted generations, initializes owned native Git and leaves
+folder selection empty/unconfirmed. Current 2.x never activates that cleanup.
+No live file/service, remote history or deployed installation changes.
+
+An early actual `server.main` checkpoint used real bare Git/private/live roots,
+own keys and a replaced listener. Developer checks passed four startup/resume
+cases in 1.36 s. An independent root fixture also verified exact auth/live/options
+preservation, fresh source, stale-generation refusal, safe failure/resume and a
+completed restart preserving new selection with no fetch. `run.sh` wiring is
+checked separately; this is actual host Python-entrypoint evidence, not an
+Alpine/s6 image run.
+
+Architecture clarified local completion versus source readiness before sealing:
+fatal missing-key startup would hide the existing Generate Key action. Missing
+source/key or a narrowly typed reaped fetch refusal can now finish local cleanup/
+init/barrier with Git unprepared, exposing existing setup and explicit Refresh.
+Unsafe auth/storage, uncertain workers, unknown index/lock/prepared effects and
+other failures remain fatal. Completed restarts never automatically fetch or
+clean again, before or after explicit Refresh. Ordinary native fetch error text
+was retained after an initial adjacent test exposed an unintended message change.
+
+The final focused transition/auth/workflow/Git/client matrix passed **253 cases
+in 17.42 s**; existing server startup/key/path/display selectors passed **22
+cases in 1.72 s**. Three final protected-root/adjacent startup checks passed in 0.98 s after
+path hardening. New transition coverage has 70 collected
+cases. Five Linux parser checks passed in 0.13 s; the final remote-control/old
+local-history authority case passed in 0.70 s. Complete collection is 1,308; the designated integration owner runs the complete sealed
+suite once and independent reviewers establish final acceptance. No clean final
+review or complete execution result is inferred from focused checks.
+
+The initial independent integration pass ran the complete repository gate once:
+**1,308 passed in 174.11 s**. Actual `server.main` with a real HTTP listener and
+Shared MCP verified visible unprepared setup, enabled Generate Key/Refresh,
+private canonical key generation, stale-generation/source-consuming refusal,
+explicit local Git Refresh and a completed no-fetch restart preserving new
+selection/recovery. The independent contract pass was clean with ten focused
+checks. These initial results did not establish final adversarial closure.
+
+Independent failure probes confirmed three classes: a stable mount strictly
+below `/data` could contain a cleanup candidate; falsy/null JSON authorities
+could be treated as absent (including a reused-generation selection proof);
+and typed source refusal could admit unknown temporary objects/packs. Correction
+return 1 now rejects mounted private ancestors while retaining the `/data`
+backing mount, requires every existing private JSON authority to be an object,
+and fences object/pack/quarantine/graph temp families and directories. Missing
+files remain distinct; null journal/prepared refusals and legitimate settled
+fetch/remote-ref controls remain intact. All 105 corrected transition cases
+passed in 14.04 s. Final acceptance still requires independent correction
+retests; the original full result remains recorded without a duplicate full run.
+New complete collection is 1,343 cases.
+
+Correction-1 independent contract and integration retests were clean. Failure
+retests closed the mount and JSON classes but found the same unsettled-Git-resource
+class on normal successful fetch and ordinary retry: the predicate had been
+attached only to source-unavailable fallback. The mandatory model review revised
+that invariant to common incomplete-transition resource authority before a
+second correction return; no task, scope or correction counter was reset.
+
+Correction 2 now uses the existing trusted freshness callback for owned metadata
+and temporary/lock settlement before storage reuse, after waits and before
+prepared/source-prepared/complete publication, independent of fetch outcome.
+Successful fetch does not adopt or clean an unknown retained temporary. Added
+independent retry/success proofs and source-prepared/phase/publication controls
+preserve unknown resources and keep startup fenced. Completed ordinary 3.x
+restart remains its distinct preservation path. Independent correction-2
+acceptance is still required; initial full/rendered evidence remains reused.
+Transition collection is now 113 cases, complete collection 1,351.
+
+Correction-2 integration/failure retests closed the temporary-resource bypasses.
+Contract review then found an adjacent semantic-index case: a valid new staged
+row survived initial refusal but was discarded by the old unprepared-index retry
+bypass. The final model review required trusted source/prepared index provenance
+before replacement. Correction 3 reuses `_verify_index` and the same skip-policy
+calculation, pins index/prepared inputs across waits, and preserves unknown
+staging/flags/ref or partial prepared state. Clean interrupted own preparation
+still resumes. This exhausted the original three-return allowance; independent final
+verification followed, with no scope/counter reset or completion claim.
+
+Developer shared transition/workflow/auth/Git/client coverage passed 309 cases in
+30.79 s, followed by four focused partial/prepared/source-change checks in 3.34 s.
+Transition collection is 121 cases, total 1,359. Integration executed the fresh full gate: **1,359 passed in 183.66 s**.
+Independent contract/failure probes still found two defects: a late metadata wait
+could insert staging after semantic qualification, and the raw index snapshot
+incorrectly reused the 1 MiB control limit for a supported 16,000-row source.
+
+The user explicitly authorized one additional correction cycle and 30 minutes
+under the updated global verification policy, preserving the same run/team and
+counting return 4/4. The candidate now retains an immutable exact index/prepared
+witness through all later metadata/publication waits, with a pure filesystem
+check last; missing-source setup binds file absence too. Raw index reads have a
+separate 8 MiB budget, stable descriptor/leaf observations and short-read handling
+while control/Git framing remain 1 MiB. Two integrated independent reproductions,
+late publication/absence controls and nearest legitimate preparation/startup
+checks pass locally. Independent capacity, late-freshness and minimal actual
+startup/prepare/restart delta reviews remain pending. The previous 1,359-pass
+run and unchanged browser/Apply/Save/Restore evidence are reused; no automatic
+full-module/full-suite/browser rerun or count-based quality claim is made.
+Current inventory is 1,368 cases (127 transition), not a new full execution.
+
+The local importer preserves only available old SSH sources. Installed 2.6.4
+lacks this new module; a qualified available-source pre-upgrade trust handoff
+remains a deployment prerequisite. Removed-container-only trust is unavailable,
+not claimed preserved. Linux mount/container-image qualification remains open;
+macOS mount inventory is trusted test injection. Public fd-safe deletion uses
+immediate recorded-identity checks under the pre-serve/no-concurrent-App-writer
+boundary; it does not claim atomic protection against hostile same-UID changes
+between immediate syscalls. No custom deletion framework or new access channel.
+
+The overall local boundary count remains **27/35 (77.1%, unweighted)**. This
+slice advances startup/cleanup preparation; it does not complete all M31 or the
+native-only M32–M34 product. M02, M05, M22/M27 and final deployment qualification
+remain as recorded. Full backlog task 6 remains IN_PROGRESS. No version bump,
+tag, push, installation, production handoff, dependency or VM change occurred.
+
+
 ## Reachable history and exact Restore implementation — 2026-11-21
 
 M29–M30 now have a local native command/Vaadin implementation: bounded reachable

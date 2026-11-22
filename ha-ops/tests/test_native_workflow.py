@@ -421,3 +421,36 @@ def test_file_rows_keep_all_eligible_metadata_and_exact_parent_associations(work
     assert [r['path'] for r in deleted['parents']]==['homeassistant','homeassistant/nested']
     assert rows['homeassistant/new.yaml']['metadata']['before'] is None
     assert not any('selected' in row for row in result['patches'])
+
+
+def test_contract_bounded_source_does_not_gain_a_smaller_raw_index_limit(workflow):
+    w,root,source=workflow
+    blob=git(source,'rev-parse','HEAD:homeassistant/configuration.yaml').strip()
+    rows=b''.join(b'100644 '+blob+b'\tdoc'+str(n).zfill(5).encode()+b'\n' for n in range(16000))
+    subprocess.run(['git','-C',str(source),'update-index','--index-info'],input=rows,capture_output=True,check=True)
+    git(source,'commit','-m','Bounded repository-only entries')
+    tree=git(source,'ls-tree','-r','-z','HEAD')
+    listed=git(source,'ls-files','-v','--stage','-z')
+    assert len(tree)<1024*1024 and len(listed)<1024*1024
+    assert (source/'.git/index').stat().st_size>1024*1024
+    result=w.prepare({})
+    assert result['prepared'],result
+
+
+def test_index_snapshot_budget_is_separate_from_control_files(workflow):
+    from native_git import GitFailure
+    from native_workflow import MAX_INDEX_BYTES
+    w,root,source=workflow;w.data.mkdir(parents=True)
+    control=w.data/'control.json'
+    with control.open('wb') as stream:stream.truncate(1024*1024+1)
+    with pytest.raises(GitFailure):w._read_file(w.data,b'control.json')
+    w.git.git_dir.mkdir()
+    index=w.git.git_dir/'index'
+    with index.open('wb') as stream:stream.truncate(MAX_INDEX_BYTES+1)
+    with pytest.raises(GitFailure):w._index_snapshot()
+
+
+def test_bounded_index_observation_retries_short_reads(workflow):
+    w,root,source=workflow;w.prepare({});expected=(w.git.git_dir/'index').read_bytes();read=os.read
+    with mock.patch('native_workflow.os.read',side_effect=lambda fd,size:read(fd,min(size,17))):
+        assert w._index_snapshot()==expected

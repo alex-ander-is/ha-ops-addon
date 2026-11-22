@@ -22,6 +22,10 @@ class GitFailure(RuntimeError):
         self.stdout, self.returncode = stdout, returncode
 
 
+class SourceUnavailable(GitFailure):
+    """A completed, reaped fetch command refused its source; no index effect."""
+
+
 class PublicationLeaseRejected(GitFailure):
     """Git locally rejected the only ref before sending an update."""
 
@@ -275,9 +279,14 @@ class NativeGit:
         else:
             raise GitFailure('Unsupported native transport')
         self._validate_metadata()
-        self._raw(('-c', 'protocol.' + protocol + '.allow=always', 'fetch', '--no-tags',
-                   '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
-                   '--', remote_url, 'refs/heads/' + branch + ':refs/remotes/origin/' + branch), ssh_auth=ssh_auth if protocol == 'ssh' else None)
+        try:
+            self._raw(('-c', 'protocol.' + protocol + '.allow=always', 'fetch', '--no-tags',
+                       '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
+                       '--', remote_url, 'refs/heads/' + branch + ':refs/remotes/origin/' + branch), ssh_auth=ssh_auth if protocol == 'ssh' else None)
+        except GitFailure as error:
+            if error.returncode is not None and error.returncode > 0 and not getattr(error,'cleanup_unverified',False):
+                raise SourceUnavailable('Git command failed') from None
+            raise
         return self.remote_commit(branch)
 
     def remote_commit(self, branch):

@@ -1,5 +1,6 @@
 import os
 import socket
+from native_paths import directory_at
 
 
 def generated_deploy_key_exists(key_path, pub_path):
@@ -43,7 +44,8 @@ def git_env(options, work_dir, generated_key_path, generated_pub_path):
 
 
 def generate_deploy_key(work_dir, key_path, pub_path, run_command, log):
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with directory_at(work_dir) as directory:os.fchmod(directory,0o700)
     comment = f"ha-ops@{socket.gethostname()}"
     temp_key_path = work_dir / "generated_deploy_key.new"
     temp_pub_path = work_dir / "generated_deploy_key.new.pub"

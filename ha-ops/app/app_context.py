@@ -38,6 +38,8 @@ class AppContext:
         host="0.0.0.0",
         port=8099,
         native_workflow=None,
+        startup_ssh_path=Path("/root/.ssh"),
+        startup_mount_inventory=None,
     ):
         self.host = host
         self.port = port
@@ -49,13 +51,17 @@ class AppContext:
         self.config_dir = Path(config_dir)
         self.addon_configs_dir = Path(addon_configs_dir)
         self.addon_config_path = Path(addon_config_path)
-        self.generated_deploy_key_path = self.work_dir / "generated_deploy_key"
-        self.generated_deploy_key_pub_path = self.work_dir / "generated_deploy_key.pub"
+        self.auth_dir = self.data_dir / "auth"
+        self.ssh_dir = self.auth_dir / "ssh"
+        self.startup_ssh_path = Path(startup_ssh_path)
+        self.startup_mount_inventory = startup_mount_inventory
+        self.generated_deploy_key_path = self.ssh_dir / "generated_deploy_key"
+        self.generated_deploy_key_pub_path = self.ssh_dir / "generated_deploy_key.pub"
         self.run_lock = threading.Lock()
         self.operation_store = state_store.OperationStore(self.state_path)
         self.docker_api = docker_api.DockerAPI()
         self.native_workflow = native_workflow or NativeWorkflow(self.data_dir / "native", native_auth=NativeAuth(
-            self.data_dir / "native", self.generated_deploy_key_path, self.generated_deploy_key_pub_path))
+            self.auth_dir, self.generated_deploy_key_path, self.generated_deploy_key_pub_path))
 
     def utc_now(self):
         return state_store.utc_now()
@@ -697,7 +703,7 @@ class AppContext:
 
     def generate_deploy_key(self):
         return git_auth.generate_deploy_key(
-            self.work_dir,
+            self.ssh_dir,
             self.generated_deploy_key_path,
             self.generated_deploy_key_pub_path,
             self.run_command,

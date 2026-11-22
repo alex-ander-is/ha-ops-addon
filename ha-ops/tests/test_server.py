@@ -1152,6 +1152,7 @@ class ServerTests(unittest.TestCase):
         server.ADDON_CONFIGS_DIR = root / "addon_configs"
         server.DATA_DIR.mkdir(parents=True, exist_ok=True)
         server.WORK_DIR.mkdir(parents=True, exist_ok=True)
+        server.context().ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         server.RELEASES_DIR.mkdir(parents=True, exist_ok=True)
         server.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         server.ADDON_CONFIGS_DIR.mkdir(parents=True, exist_ok=True)

@@ -21,6 +21,7 @@ import supervisor
 import sync as sync_logic
 import targets as target_model
 import web
+import native_transition
 
 
 _CTX = app_context.create_default_context()
@@ -116,8 +117,12 @@ _MODULE_EXPORTS = {
 
 
 def _refresh_generated_key_paths():
-    _CTX.generated_deploy_key_path = _CTX.work_dir / "generated_deploy_key"
-    _CTX.generated_deploy_key_pub_path = _CTX.work_dir / "generated_deploy_key.pub"
+    _CTX.auth_dir = _CTX.data_dir / "auth"
+    _CTX.ssh_dir = _CTX.auth_dir / "ssh"
+    _CTX.generated_deploy_key_path = _CTX.ssh_dir / "generated_deploy_key"
+    _CTX.generated_deploy_key_pub_path = _CTX.ssh_dir / "generated_deploy_key.pub"
+    if _CTX.native_workflow.auth is not None:
+        _CTX.native_workflow.auth = app_context.NativeAuth(_CTX.auth_dir,_CTX.generated_deploy_key_path,_CTX.generated_deploy_key_pub_path)
 
 
 def _context_func(name):
@@ -297,8 +302,10 @@ def main(ctx=None):
     ctx = ctx or _CTX
     try:
         ctx.log(f"Starting HA Ops { ctx.addon_version() } on {ctx.host}:{ctx.port}")
-        ctx.releases_dir.mkdir(parents=True, exist_ok=True)
-        ctx.repair_startup_state()
+        if not native_transition.startup(ctx):
+            ctx.releases_dir.mkdir(parents=True, exist_ok=True)
+            ctx.work_dir.mkdir(parents=True, exist_ok=True)
+            ctx.repair_startup_state()
         ctx.log_state_summary("Startup state")
         httpd = ThreadingHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
         httpd.serve_forever()

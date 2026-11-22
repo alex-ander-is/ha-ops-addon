@@ -3,14 +3,16 @@
 Run commands from the repository root with the dependencies pinned in
 `requirements-dev.txt` (pytest 8.4.2 and pytest-xdist 3.8.0).
 
-## Full verification
+## Publication hook and verification selection
 
 ```sh
 python3 -m pytest -n auto ha-ops/tests
 ```
 
-The pre-push hook runs this entire suite. Focused groups below shorten the
-development feedback loop; they do not replace that gate. `-n auto` already
+The pre-push hook runs this entire suite when a push is authorized. For local
+development, review and commit, select proofs from acceptance criteria, failure
+class and changed dependencies under the global verification policy; reuse
+applicable recorded evidence. A full run needs an explicit impact reason. `-n auto` already
 uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
@@ -18,7 +20,7 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1238 total); remaining
+pytest items including the preview decision guards (1368 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
@@ -28,7 +30,7 @@ pytest items including the preview decision guards (1238 total); remaining
 | Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
 | Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
 | Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 534 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
+| Native workflow | `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 664 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -43,7 +45,7 @@ python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
 # Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+python3 -m pytest -n auto ha-ops/tests/test_native_transition.py ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -124,9 +126,9 @@ changes rather than treating those timings as a performance threshold.
 
 For test maintenance, preserve each safety assertion and scenario until
 redundancy is demonstrated at the same boundary. Check stable collection and
-run focused groups independently after moving imports or fixtures. Run the
-full suite for scheduling/isolation changes, and avoid rerunning it immediately
-before an authorized push when the unchanged hook will run the same gate.
+run focused groups independently after moving imports or fixtures. Broaden for concrete scheduling/isolation dependencies and state which proof
+requires the expansion. Avoid duplicating applicable recorded runs or the
+unchanged hook immediately before an authorized push.
 
 
 ## Native display change dependencies
@@ -196,9 +198,9 @@ with Git's auto-refresh disabled. The original scope/metadata consumer guards
 explicitly allow the approved Save adapter; their read-only/schema tests remain.
 
 This story changes common `state.py`, public HTTP/WebSocket commands, startup,
-NativeGit and rendered UI. One designated integration owner therefore runs the
-full 1,140-item repository suite once after sealing, plus the actual Shared MCP
-Save flow. Developer iteration uses focused Save/client/UI/preview checks;
+NativeGit and rendered UI. That slice assigned one integration owner its
+full 1,140-item repository run and actual Shared MCP Save flow. Future checks
+follow current impact-based selection, rather than repeating this historical gate. Developer iteration uses focused Save/client/UI/preview checks;
 collection-only counts do not claim full execution. Do not duplicate the entire
 matrix immediately before that final owner gate.
 
@@ -229,10 +231,10 @@ TMPDIR="$ha_ops_scratch" python3 -m pytest -p no:cacheprovider \
 After the process exits, record its status and retain the external log. Verify
 that the scratch path still identifies the exact directory you created and own,
 then remove only that scratch parent and its fixture children. Do not clean a
-shared pytest or temporary root. Changes touch common NativeGit, State and
-HTTP/WebSocket startup/locking, so the designated integration owner runs the full
-repository once after seal, with actual Shared MCP ordinary/creation rollback
-and two-tab checks. Developer runs focused checks only. Core-stop/restart,
+shared pytest or temporary root. The original common NativeGit, State and
+HTTP/WebSocket change used a complete integration run plus Shared MCP
+ordinary/creation rollback and two-tab checks. Later changes select affected
+proofs and reuse unchanged boundaries under the current verification policy. Core-stop/restart,
 `.storage`, App-service mounts and real M27 ingress qualification stay disabled.
 
 Correction guards recheck full file bytes/attributes/inodes and safe parents after
@@ -259,10 +261,9 @@ history/Restore selection and stale asynchronous review lifetime through the
 production component methods. Rendered Shared MCP evidence is still required.
 
 Use the owned primary-GID scratch/TMPDIR setup above. Developer iteration runs
-focused history/UI cases and changed shared Apply guards. One designated final
-integration owner runs the complete repository suite once after the sealed
-snapshot, plus actual Vaadin History, Restore Preview/confirmation/cancel and
-validation-failure/explicit-rollback flows. Other reviewers use focused probes.
+focused history/UI cases and changed shared Apply guards. The original integration gate used the complete repository plus actual Vaadin
+History, Restore Preview/confirmation/cancel and validation-failure/rollback
+flows. Future corrections select affected proofs and reuse applicable evidence.
 
 This macOS sandbox silently strips requested set-GID bits, even for the current
 UID/primary GID. The special-mode regression requires either exact successful
@@ -290,3 +291,83 @@ Correction verification therefore targets `test_native_history.py`,
 HTTP/ingress/envelope selectors. Reuse the initial unchanged executor/UI/full
 coverage; do not repeat the entire suite solely for the route tuple and the
 approved metadata consumer-set correction. New collection is 1,238 cases.
+
+## Native 3.x startup transition dependencies
+
+`test_native_transition.py` uses own keys, a local bare remote, private storage,
+real startup and the production HTTP command handler. It checks actual
+`server.main` with only the listener replaced: 2.x non-cleanup, 3.x auth-first
+cleanup/fresh Git/live fingerprints, exact generation barrier, source-unprepared
+setup/Generate Key/explicit Refresh, failure/resume, completed restart with no
+fetch and preserved new selection/recovery. `run.sh` source wiring is checked
+separately; these are host-entrypoint proofs, not an Alpine/s6 image run.
+
+Adverse cases cover SSH links/collisions/private modes, partial pairs and stale
+handoff markers, protected/outside/mounted/replaced cleanup roots, unknown new
+resources, corrupt generations, durable-phase interruption, partial deletion,
+fetch/index/publication waits and unknown/unsettled source failures. Existing
+native auth/workflow/Git/client plus server startup/key/path/display groups are
+the affected regression contour. The recorded complete integration runs cover current 2.x and ordinary native
+Save/Apply/Restore. Select new checks from changed behavior and acceptance
+criteria, using the owned primary-GID TMPDIR/PYCACHE setup above; complete
+modules or the repository are not automatic correction or local-commit gates.
+
+Mount inventory is a trusted constructor injection in macOS fixtures. Production
+uses stable Linux kernel mount inventory and descriptor-safe stdlib deletion;
+macOS results do not qualify Linux mounts or the actual container image. Tests
+always inject an owned temporary SSH home; no fixture may bootstrap the host's
+real `/root/.ssh`. Real socket tests require the approved host execution path;
+production HTTP-handler tests can use owned byte streams without a listener.
+The old-container trust handoff remains a separately qualified deployment
+prerequisite, not an action performed by this test or development run.
+
+
+The first transition seal's complete gate passed all 1,308 cases in 174.11 s,
+plus actual main/HTTP/Shared MCP setup, Generate Key, explicit Refresh and restart.
+Independent failure probes then exposed three additional classes: mounted
+ancestors below private data, non-object JSON authorities, and unknown Git temp
+resources during source-refusal admission. Correction regressions retain those
+proofs and their controls, broaden object/pack/graph/quarantine temp shapes,
+preserve legitimate `/data` backing mounts and settled `tmp_branch` refs, and
+require refusal/no listener for corrupt state. `test_native_transition.py` now
+has 105 cases; complete collection is 1,343. Correction iteration/review reuses
+unchanged initial full-suite and rendered source; independent retests establish
+closure without automatically repeating the complete gate.
+
+
+Correction 1 closed the mounted-ancestor and corrupt-authority probes, but two
+whole-class retests still admitted Git temporaries after a successful fetch or
+ordinary retry. Correction 2 therefore moves settlement into the common
+incomplete-transition freshness guard. Added normal-success/retry, source-prepared
+resume, phase and prepared/complete publication-wait cases retain unknown files
+and forbid completion. An explicit test-owned inspected-file removal permits
+resume, while completed ordinary 3.x restart keeps its preservation behavior.
+Transition coverage is now 113 cases; complete collection is 1,351. The initial
+1,308-case full gate/rendered source and unchanged integration paths are reused;
+correction retests are focused and independent, not a duplicate complete run.
+
+
+The final correction extends settlement from temp/lock filenames to index
+semantics. A valid unexpected staged index on retry must remain unchanged;
+existing prepared/source-derived baselines and skip flags are qualified through
+Git's existing verifier. Added returned-fetch, changed-ref/flag, unknown prepared
+and partial-index guards retain the interrupted-own-index positive control.
+That correction executed the complete affected modules and integration ran
+1,359 cases successfully in 183.66 s. Its independent probes nevertheless found
+the two defects below; execution count did not establish adversarial closure.
+
+
+The user authorized one additional correction (4/4) under the updated global
+verification policy. Its candidate proof map is deliberately targeted:
+
+| Acceptance boundary | Current proof / evidence owner |
+| --- | --- |
+| Preserve qualified staging through final metadata/publication waits | Integrated independent late-metadata reproduction, index/prepared/removal publication controls, setup-absence control; failure reviewer independently qualifies late freshness |
+| Preserve supported source capacity with separately bounded raw index reads | Integrated 16,000-row source reproduction, unchanged 1 MiB control limit, 8 MiB index ceiling and short-read controls; contract reviewer independently qualifies capacity |
+| Keep legitimate preparation/resume/startup working | Clean interrupted index, changed-route resume, ordinary real preview and missing-source/key/reaped-refusal startup selectors; integration reviewer owns minimal actual startup/prepare/restart |
+| Unchanged Apply/Save/Restore, transports and visible setup | Reuse sealed correction-3 1,359-pass execution and prior actual Shared MCP evidence; no full module, repository or browser rerun for this delta |
+
+Local developer checks passed the two reproductions and nearest guards/positive
+controls (logs retained outside release inputs). Final independent delta reviews
+remain pending. Collection is 1,368 items, including 127 transition items; these
+are inventory figures, not a quality claim or an executed full run.

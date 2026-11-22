@@ -365,3 +365,63 @@ metadata consumer-guard failure; separate HTTP probes found the three missing
 route registrations. The correction changes those registrations and the
 approved Manifest consumer set only. Existing final-bundle Vaadin and shared
 executor proofs are reused; independent correction retests establish closure.
+
+## Native 3.x startup transition
+
+The [first-start contract](native-mvp-transition.md) governs the approved
+2.6.4→3.0 private-state transition. Persistent `/root/.ssh`→`/data/auth/ssh`
+bootstrap runs on every container start; only supported `3.x.y` activates the
+one-time local cleanup/init/generation barrier. Current 2.x retains legacy
+startup repair and never activates that cleanup. The version gate is not a
+release request.
+
+Fresh source preparation uses existing `NativeWorkflow.prepare`, hardened
+fetch, `read-tree` without `-u` and the ordinary index. Its trusted startup
+freshness callback runs after fetch and before index flags, prepared-state and
+completion publication. Only a positive-exit fetch refusal with verified worker
+cleanup gets the typed setup-unavailable outcome; metadata/ownership/unknown
+partial effects remain fatal. Missing source/key or that safe refusal leaves
+local transition complete and Git unprepared so existing Generate Key/explicit
+Refresh are reachable. Completed restarts never refetch or clean new native
+state. Old command generations and approvals are discarded, not migrated.
+
+The generated pair and temporary fetch identities use persistent auth storage;
+manual option bytes and direct-access authorization are preserved. Trust that
+was only in the old removed container cannot be reconstructed. Qualifying a
+pre-upgrade handoff for the installed 2.6.4 image remains a deployment prerequisite;
+the new importer is not already present in that old image. No production
+handoff, Git migration commit, remote-ref deletion, install or live write is
+performed by this implementation task.
+
+
+Transition correction guards treat mounted ancestors strictly below `/data` as
+outside the disposable private-storage boundary; the `/data` backing mount is
+allowed. Existing private JSON authorities must be objects, so persisted
+null/falsy values never reset the generation or masquerade as missing markers.
+A safely reaped source refusal also requires absence of unsettled Git temporary
+object, pack, quarantine and graph resources, including directories. Settled
+fetched objects/tracking refs remain compatible with local setup completion.
+
+
+The temporary/lock predicate is part of the common incomplete-transition
+freshness guard, including metadata validation followed by a fresh authority
+check. It gates resumed storage, successful fetch, prepared/source-prepared and
+complete publication as well as source-unavailable fallback. A later successful
+fetch cannot qualify retained unknown temporary resources. Completed ordinary
+3.x startup remains a preservation path; no automatic cleanup was added.
+
+
+Startup index replacement also requires semantic provenance: the existing
+`_verify_index` qualifies a prepared baseline or exact current source-derived
+read-tree/skip state. Directory ownership or a valid index file alone is not a
+bypass. Unknown staging and partial prepared/index states are preserved. Exact
+index/prepared inputs are rechecked after fetch and before replacement/publication;
+clean interrupted source preparation remains resumable.
+
+
+Final startup publication retains the semantically qualified exact index and
+prepared bytes across every subsequent metadata wait, ending each guard with a
+pure filesystem comparison. Source-unavailable setup likewise binds their
+absence. Unknown changes refuse without replacing staging. Raw index reads use
+a separate bounded 8 MiB allowance for binary-entry/stat overhead; Git framing
+and control JSON retain 1 MiB bounds. No new command or access channel is added.
