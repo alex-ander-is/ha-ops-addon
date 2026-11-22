@@ -6,6 +6,56 @@ HA Ops-specific commands and product constraints.
 
 HA Ops task backlog: `./Backlog.md`.
 
+## Approved 2.6.4 to 3.0.0 transition
+
+The user approved this transition contract on November 22, 2026. It supersedes
+older native-MVP instructions that prohibit all migration or require retaining
+obsolete local Git work and recovery through this one-time major transition.
+Ordinary operation and recovery rules still apply after the transition.
+
+- Preserve state that the completed 3.0 product actually uses: Git connection
+  settings, configured SSH identity and trust, and compatible user-configurable
+  safeguards. Keep policy implemented in code rather than migrating it as data.
+- Store persistent SSH files in `/data/auth/ssh`. On every container start,
+  ensure `/root/.ssh` points to that directory. Leave an already correct link
+  alone; create a missing link; handle an existing directory or different link
+  explicitly without losing useful authentication data. Never blindly replace
+  or recursively delete an unknown SSH target. Keep private directories `0700`
+  and private files `0600`; preserve the existing deploy-key identity.
+- Preserve manual keys in the existing protected App option. Move the generated
+  key pair out of legacy `/data/work` before cleaning that directory. Do not log
+  keys or put authentication material in Git. Trust stored only in the old
+  container needs a pre-upgrade handoff; first-start code must not claim it can
+  recover files from a container that has already been removed.
+- Discard obsolete HA Ops-owned local Git repositories, auxiliary worktrees,
+  refs, staging, unpublished local work, previews, exports, diff artifacts,
+  legacy recovery, local release snapshots and transient operation/UI state.
+  Preserve useful authentication/settings before removing old resources. Prove
+  that cleanup targets belong to private App storage and never follow a cleanup
+  path into live mounts, shared storage or an unknown external location.
+- Initialize fresh Git metadata under `/data/native/repository.git` and fetch
+  the configured remote branch. Do not adopt old local Git history or staging.
+  Index preparation must not check out, reset, clean or write the live worktree.
+- Start with no folders or Apps selected. Do not infer or propose selection from
+  old state. Require a new user selection and review; never migrate approvals,
+  nonces or permission to replay a command.
+- Leave live Home Assistant files, ownership, modes and services unchanged until
+  an explicitly approved Apply. Do not prune shared Docker resources, system
+  backups or certificates as App-private cleanup. Remote branches and published
+  history remain unchanged unless separately authorized.
+- A Git migration commit is justified only by useful tracked content requiring
+  conversion. Analyze actual candidates first; do not invent a migration commit
+  for local storage relocation, missing historical metadata or an empty tree
+  selection. Any publication retains its separate authorization boundary.
+- Determine whether direct-access authorization remains useful from the final
+  M27 capability decision. Preserve it if that access remains; remove it only
+  when the corresponding feature is retired. Do not silently discard auth while
+  that decision remains unresolved.
+- Make the transition resumable and one-time. A later 3.0 restart must preserve
+  newly created native state and recovery. Do not activate destructive legacy
+  cleanup in intermediate 2.6.x development builds. The target version 3.0.0 is
+  not authorization to bump, tag, publish, install or change live HA now.
+
 ## Native Git reuse boundary
 
 For native Git MVP work, use Git's own diff, merge, history and patch facilities
