@@ -370,6 +370,23 @@ than import its framework. Neither means rewrite the mechanism from scratch.
 | R21 Retain separate tools while retiring old Git execution/UI clusters | `B:app/registry_cleanup.py`, `B:app/internal_id_migration.py`, `B:app/disk_usage.py`, `B:app/docker_api.py`, `B:app/git_auth.py`; `B:app/web.py:dispatch_command` | Tool behavior fits, but context/state/locks/utilities are shared with old Git paths. Bulk file deletion would remove still-reachable functionality. | **Reuse unchanged tool behavior.** Trace public calls and remove one unreachable legacy cluster at a time after native routing replaces it. Preserve existing admission/recovery guards and native Vaadin components. Dependency cleanup, not redesign of unrelated tools. |
 | R22 Isolated local verification without live HA or a new test framework | `B:app/dev_harness.py:FakeSupervisor`; `B:ha-ops/tests/test_client_contract.py:ClientContractTests`; `A25:ha-ops/tests/test_native_metadata.py`, `A25:ha-ops/tests/test_native_apply_ext4.py`, `A25:ha-ops/tests/test_native_network_publication.py`; `C:dev/virtualization/README.md` | Existing local remotes, fake Supervisor, browser flows and prepared Linux labs fit. Archived service-branch/migration acceptance and generalized receipt infrastructure do not. | **Adapt fixtures and selected cases.** Reuse portable path, metadata, crash, uncertainty and scope regressions. Use existing Linux environments for ownership/mount effects and browser checks for actual controls. No archived framework restoration or replacement VMs. |
 
+### R21 user amendment — November 23, 2026
+
+The original R21 row above remains the historical decision. The user explicitly
+excepted **Actions IDs** from unchanged-tool preservation: remove its current
+runtime/API/Vaadin controls and legacy checkout commit/push writer from the
+native cutover, retaining useful code/tests only in the inert, nonshipped
+[reference archive](../archive/actions-ids/README.md). Registry/MQTT/disk/key
+features retain their existing behavior and safeguards.
+
+Device replacement resilience is recorded separately as [Backlog item 7](../Backlog.md),
+with candidate discovery, inferred intent/coverage and explicit confirmation.
+It is not part of HA to Git, Git to HA or the current implementation; its
+source/write surface and safety architecture remain future decisions. Matching
+a display name alone is not proof of stable configuration binding, and no
+HA-managed registry identities are rewritten. This records the accepted user
+choice; it does not reopen M00 research or authorize that future feature.
+
 Coverage of the scheduled slices (coverage is not implementation approval):
 
 | Slices | Decision rows |

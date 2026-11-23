@@ -1,0 +1,97 @@
+    def test_internal_ids_diff_is_hidden_while_active(self):
+        preview_id = str(uuid.uuid4())
+        diff = "--- a\n+++ b\n"
+        current = state.default_state()
+        current.update({
+            "last_internal_ids_preview_id": preview_id,
+            "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1, "diff": diff,
+                                        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()}],
+        })
+
+        class Context:
+            def read_state(self):
+                return current
+
+        result = web.dispatch_command(Context(), "internal_ids_diff_get", {"preview_id": preview_id, "path": "automations.yaml"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["diff"], diff)
+        current["active_operation"] = {"command": "save", "phase": "dispatching"}
+        self.assertFalse(web.dispatch_command(Context(), "internal_ids_diff_get", {"preview_id": preview_id, "path": "automations.yaml"})["ok"])
+
+
+    def test_internal_ids_migrate_rejects_stale_id_path_and_digest_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
+                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
+            preview_id = str(uuid.uuid4())
+            digest = hashlib.sha256(b"exact diff").hexdigest()
+            ctx.write_state({"last_internal_ids_preview_id": preview_id,
+                             "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
+                                                         "diff": "exact diff", "diff_sha256": digest}]})
+            dispatched = []
+
+            def fake_start(*args, **kwargs):
+                dispatched.append((args, kwargs))
+                return True
+
+            def submit(selection):
+                return web.dispatch_command(ctx, "internal_ids_migrate", {
+                    "command_id": str(uuid.uuid4()), "generation": ctx.read_state()["operation_generation"],
+                    "payload": selection,
+                }, fake_start)
+
+            for selection in (
+                {"preview_id": str(uuid.uuid4()), "selected": [{"path": "automations.yaml", "diff_sha256": digest}]},
+                {"preview_id": preview_id, "selected": [{"path": "other.yaml", "diff_sha256": digest}]},
+                {"preview_id": preview_id, "selected": [{"path": "automations.yaml", "diff_sha256": "wrong"}]},
+                {"preview_id": preview_id, "selected": [0]},
+            ):
+                self.assertFalse(submit(selection)["ok"])
+                self.assertEqual(dispatched, [])
+
+            valid = {"preview_id": preview_id, "selected": [{"path": "automations.yaml", "diff_sha256": digest}]}
+            ctx.write_state({"last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
+                                                         "diff": "exact diff", "diff_sha256": digest, "selected": True}]})
+            command_id = str(uuid.uuid4())
+            envelope = {"command_id": command_id, "generation": ctx.read_state()["operation_generation"],
+                        "payload": valid}
+            self.assertTrue(web.dispatch_command(ctx, "internal_ids_migrate", envelope, fake_start)["ok"])
+            self.assertEqual(len(dispatched), 1)
+            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Accepted"})
+            ctx.write_state({"last_internal_ids_preview_id": str(uuid.uuid4())})
+            duplicate = web.dispatch_command(ctx, "internal_ids_migrate", envelope, fake_start)
+            self.assertTrue(duplicate["duplicate"])
+            self.assertTrue(duplicate["ok"])
+            self.assertEqual(len(dispatched), 1)
+
+
+    def test_internal_ids_selection_commits_with_command_result_and_rejects_stale_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
+                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
+            preview_id = str(uuid.uuid4())
+            digest = hashlib.sha256(b"exact diff").hexdigest()
+            ctx.write_state({"last_internal_ids_preview_id": preview_id,
+                             "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
+                                                         "diff": "exact diff", "diff_sha256": digest, "selected": False}]})
+
+            def submit(observed_preview):
+                command_id = str(uuid.uuid4())
+                result = web.dispatch_command(ctx, "select_internal_ids", {
+                    "command_id": command_id, "generation": ctx.read_state()["operation_generation"],
+                    "payload": {"preview_id": observed_preview, "path": "automations.yaml",
+                                "diff_sha256": digest, "selected": True},
+                })
+                return command_id, result
+
+            stale_id, stale = submit(str(uuid.uuid4()))
+            self.assertFalse(stale["ok"])
+            self.assertNotIn(stale_id, ctx.read_state()["command_records"])
+            command_id, selected = submit(preview_id)
+            self.assertTrue(selected["ok"])
+            current = ctx.read_state()
+            self.assertTrue(current["last_internal_ids_rows"][0]["selected"])
+            self.assertEqual(current["command_records"][command_id]["status"], "terminal")
+            self.assertTrue(web._snapshot_payload(ctx)["state"]["last_internal_ids_rows"][0]["selected"])

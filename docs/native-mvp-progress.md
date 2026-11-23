@@ -1,5 +1,81 @@
 # Native MVP implementation progress
 
+## Native-only correction 1 — standalone Docker admission
+
+Initial independent contract/archive and selected native/tool integration reviews
+were clean. Failure review found five cases in one accepted mutual-fence class:
+a standalone valid or corrupt Docker prune fence could survive retired Save
+expiration while a new native adapter still ran. The omitted common check was
+preexisting; retirement exposed the unfulfilled admission guarantee.
+
+Correction 1 checks Docker classification before all native claims and common
+pre-effect admission, including folders, while preserving only original-owner
+native recovery and the original Docker worker/resolution path. Only absent/null
+is idle; corrupt scalars remain fenced and diagnosable. Integrated reproductions,
+all-native/direct-claim phase/classification guards, idle/owner positives and
+nearest Docker resolution/registry controls pass. UI source/bundle, archived
+reference, future Backlog feature and native engines remain unchanged. Final
+independent delta review/commit remains pending; no full suite or browser repeat.
+
+
+## Native-only candidate — Actions IDs removed, future feature deferred
+
+The user resolved the material tool choice by removing Actions IDs from this
+cutover. Its Check/diff/select/Migrate-and-Save runtime, UI, command paths and
+last legacy checkout/target/SSH writer adapters are now retired. Source/adapters
+and useful tests survive only as hashed, inert `.py.txt` reference outside the
+App build context. Backlog item 7 records device replacement resilience as a
+separate TODO, with candidate/intent/explicit confirmation and supported-reference
+coverage; source/write surface and safety design are deferred. No new converter
+or identity-rewriting feature was implemented.
+
+The earlier native main-flow/recovery rendered proof remains applicable through
+active-contour equivalence. A small second actual Shared MCP check confirms the
+removed tool area and retained native setup/disk/registry/MQTT/key controls,
+including pale-gray disabled History. Targeted retired-command, startup expiry,
+archive exact-byte/nonpackaging and nearest auth/native wiring checks pass.
+A pre-seal caller audit also closed a pending-registry admission gap for new
+native work; focused poisoned-adapter tests retain original owner-matched native
+recovery when both fences coexist, without automatic effects.
+No blanket module/full-suite/browser repetition. The complete candidate is ready
+for independent review; no clean final audit, local commit or M32–M34 completion
+is preclaimed. Task 6 remains IN_PROGRESS and the recorded local boundary remains
+27/35 pending acceptance; necessary M31 and deployed/Linux/image/trust/HA limits
+remain explicit below.
+
+### Historical intermediate pause — before the tool choice
+
+
+### Main workflow intermediate implementation
+
+The independent M32–M34 core now rejects retired main Git commands before claim,
+removes legacy Vaadin cards/custom elements and eager manifest/release snapshot
+reads, cuts old jobs/sync/release/conflict/dynamic server exports, and preserves
+native review/recovery plus standalone tools. The [partial contract](native-mvp-native-only.md)
+records its route/caller map and startup evidence boundary. Retired startup
+execution becomes inert diagnostic evidence with a fresh generation; current
+native/tool/unknown fences and all old private bytes remain preserved. The
+future 3.x destructive gate is unchanged.
+
+Early actual Shared MCP proof passed the affected native setup/Preview/Save
+review/History/Restore and explicit recovery display. Exact active-source-contour
+equivalence supports reuse after inactive legacy-class deletion. Selected real
+AppContext Apply→validation failure→Inspect→explicit rollback and retained
+registry/MQTT/disk/public transport/startup guards pass. A selected registry
+preflight check exposed one dangling preview-progress type in the shared detail
+callback; that obsolete branch was removed and the check now passes. Test
+retirement is mapped to removed production behavior; shared policies and current
+tool/native assertions are retained or adapted, with owned fixture injection.
+No blanket module/full-suite/browser repetition or count-based quality claim.
+
+At that intermediate checkpoint delivery was blocked: Internal IDs' existing Check/Migrate and Save
+routes, UI and required checkout writer had not been changed without the user's
+choice. Therefore M32–M34 are not marked complete, the local boundary remains
+27/35 and task 6 remains IN_PROGRESS. Independent final review/commit and deployed
+Linux/image/trust/HA qualification are still pending. No version/tag/push/install
+or live HA action was performed.
+
+
 ## Native 3.x private-state transition implementation — 2026-11-22
 
 The approved [first-start contract](native-mvp-transition.md) now has a local

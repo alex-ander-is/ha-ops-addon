@@ -1,0 +1,228 @@
+{
+  "baseline": "ef220b4",
+  "history_reference": "78553d5",
+  "history_commit": "78553d5346fdf1914b5fb1f30133f80649cd27ec",
+  "history_note": "Separate ha-config usage evidence supplied by root; not converter source provenance and not shared ancestry.",
+  "artifacts": {
+    "internal_id_migration.py.txt": {
+      "source": "ha-ops/app/internal_id_migration.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "fc8596552e163bd06507aed6b1a1014bd4f7cbddd3ea6fa659e1a981fc6073cb",
+      "archive_sha256": "fc8596552e163bd06507aed6b1a1014bd4f7cbddd3ea6fa659e1a981fc6073cb"
+    },
+    "git_ops.py.txt": {
+      "source": "ha-ops/app/git_ops.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "91de2cf6fcfbbf6c3a4915cb613e81fbadcb89e52703e4425238f0a785ecfb04",
+      "archive_sha256": "91de2cf6fcfbbf6c3a4915cb613e81fbadcb89e52703e4425238f0a785ecfb04"
+    },
+    "manifest.py.txt": {
+      "source": "ha-ops/app/manifest.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "1221cca938b0b8e317d7d645cbb0dfdb222dd7c15539c75ab65452108fe13edd",
+      "archive_sha256": "1221cca938b0b8e317d7d645cbb0dfdb222dd7c15539c75ab65452108fe13edd"
+    },
+    "app_context.py.txt": {
+      "source": "ha-ops/app/app_context.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "8c5e8c79eaaa67d2fbeb659f32394459f545c487304374355ec492a987c00ed7",
+      "declarations": {
+        "internal_ids_config_dir": [
+          1075,
+          1079
+        ],
+        "internal_ids_z2m_dirs": [
+          1081,
+          1135
+        ],
+        "build_internal_ids_preview": [
+          1137,
+          1141
+        ],
+        "apply_internal_ids_migration": [
+          1143,
+          1150
+        ],
+        "run_internal_ids_preview_job": [
+          1428,
+          1429
+        ],
+        "run_internal_ids_migrate_job": [
+          1431,
+          1432
+        ]
+      },
+      "archive_sha256": "f0ea02a238c59a2ac173ac57e41e69c1250157920325f5440b2ff83aa8e0f2a8",
+      "extraction_format": "Exact named source spans in original order, separated by blank lines; one final newline"
+    },
+    "jobs.py.txt": {
+      "source": "ha-ops/app/jobs.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "aba91a5056a82fa4b1686aa19b34c9d95967bfc0b8e0847cb98085c87850d115",
+      "declarations": {
+        "status_path": [
+          281,
+          288
+        ],
+        "dirty_paths": [
+          291,
+          292
+        ],
+        "internal_ids_migration_paths": [
+          295,
+          298
+        ],
+        "internal_ids_migration_path": [
+          301,
+          302
+        ],
+        "ensure_clean_checkout_for_pull": [
+          328,
+          331
+        ],
+        "commit_pending_internal_ids_migration": [
+          342,
+          366
+        ],
+        "run_internal_ids_preview_job": [
+          1268,
+          1335
+        ],
+        "run_internal_ids_migrate_job": [
+          1338,
+          1437
+        ]
+      },
+      "archive_sha256": "9c0ac28a4b0ab6adaab5474e7908edbef82a6562657ac6ebd2cb8a6d4f8479b0",
+      "extraction_format": "Exact named source spans in original order, separated by blank lines; one final newline"
+    },
+    "test_server.py.txt": {
+      "source": "ha-ops/tests/test_server.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "9ab981027bacf4ab8925bdb7b4dde5c11f84760924606188c34f33feab30497c",
+      "declarations": {
+        "internal_ids_selection": [
+          125,
+          134
+        ],
+        "seed_internal_ids_repo": [
+          1409,
+          1467
+        ],
+        "test_startup_clears_internal_ids_preview_after_addon_version_change": [
+          2095,
+          2134
+        ],
+        "test_refresh_clears_internal_ids_preview": [
+          2334,
+          2356
+        ],
+        "test_stale_save_push_retry_does_not_commit_internal_ids_or_push_unrelated_commit": [
+          7865,
+          7925
+        ],
+        "test_valid_save_push_retry_blocks_dirty_internal_ids_without_pushing_migration": [
+          7927,
+          7984
+        ],
+        "test_internal_ids_preview_and_migrate_use_z2m_friendly_name": [
+          11388,
+          11497
+        ],
+        "test_internal_ids_preview_uses_split_zigbee2mqtt_addon_state": [
+          11499,
+          11559
+        ],
+        "test_internal_ids_preview_uses_live_zigbee2mqtt_context": [
+          11561,
+          11622
+        ],
+        "test_internal_ids_preview_skips_stale_z2m_registry_device": [
+          11624,
+          11694
+        ],
+        "test_internal_ids_preview_running_state_does_not_duplicate_detail_message": [
+          11696,
+          11722
+        ],
+        "test_internal_ids_preview_log_keeps_check_before_result": [
+          11737,
+          11758
+        ],
+        "test_pending_internal_ids_migration_changes_are_committed_before_repo_actions": [
+          11892,
+          11926
+        ],
+        "test_pending_root_internal_ids_migration_changes_are_committed_before_repo_actions": [
+          11928,
+          11960
+        ],
+        "test_internal_ids_mixed_trigger_gets_mqtt_guard_condition": [
+          12151,
+          12190
+        ],
+        "test_internal_ids_unresolved_blocker_is_not_selectable": [
+          12192,
+          12230
+        ],
+        "test_internal_ids_migrate_reports_remaining_unresolved_items": [
+          12232,
+          12275
+        ],
+        "test_internal_ids_migrate_rejects_stale_preview": [
+          12277,
+          12304
+        ],
+        "test_internal_ids_migration_applies_only_selected_root_heap_file": [
+          12306,
+          12333
+        ],
+        "test_internal_ids_no_changes_disables_migration": [
+          12335,
+          12364
+        ]
+      },
+      "archive_sha256": "1a38ad4febcc72922a8ef165e0b231c42a116279a03742f09a624db0e9d22294",
+      "extraction_format": "Exact named source spans in original order, separated by blank lines; one final newline"
+    },
+    "test_client_contract.py.txt": {
+      "source": "ha-ops/tests/test_client_contract.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "6deddcb622ba6fddd12bc0cda85112c69a70a8374c6e3e88a1fe48f0d0d71817",
+      "declarations": {
+        "test_internal_ids_diff_is_hidden_while_active": [
+          366,
+          384
+        ],
+        "test_internal_ids_migrate_rejects_stale_id_path_and_digest_before_dispatch": [
+          386,
+          430
+        ],
+        "test_internal_ids_selection_commits_with_command_result_and_rejects_stale_preview": [
+          432,
+          460
+        ]
+      },
+      "archive_sha256": "7df85b502793b3e6ba27dcc3c257c50542fc6cafd09352afdb66e1f93341b8fd",
+      "extraction_format": "Exact named source spans in original order, separated by blank lines; one final newline"
+    },
+    "test_heap_layout.py.txt": {
+      "source": "ha-ops/tests/test_heap_layout.py",
+      "commit": "ef220b4413011365ba3dcb00eecda8733b9a00ab",
+      "source_sha256": "077570fcfea739fc3043f615d069f4f49ab4e4061d1798b963b97955893e7705",
+      "declarations": {
+        "test_internal_id_migration_scans_only_root_heap_files": [
+          19,
+          31
+        ],
+        "test_only_root_heaps_qualify_as_pending_internal_id_migration": [
+          58,
+          68
+        ]
+      },
+      "archive_sha256": "3e5af027aafa1e112779e8795bf5c5720894f1f654b4abd12dd0aabad77165ae",
+      "extraction_format": "Exact named source spans in original order, separated by blank lines; one final newline"
+    }
+  },
+  "history_url": "https://github.com/alex-ander-is/ha-config/commit/78553d5346fdf1914b5fb1f30133f80649cd27ec"
+}

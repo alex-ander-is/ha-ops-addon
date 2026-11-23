@@ -17,20 +17,47 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Current native-only switch
+
+Follow the [public/caller contract](docs/native-mvp-native-only.md).
+Select acceptance and changed-dependency proofs; do not run entire modules or
+the repository merely because common files changed. Current proof ownership:
+
+| Guarantee | Focused proof / reuse |
+| --- | --- |
+| Retired requests cannot claim or schedule | `test_native_only.py` retired direct/JSON/form/ingress guards with poisoned context; claim/duplicate/stale-generation and mixed-cancel guards |
+| Native workflow/recovery remains usable | One affected actual Shared MCP flow; exact active native/parent/style/transport contour equivalence after inactive deletion; one real AppContext Apply validation-failure→Inspect→rollback selector |
+| Tool callbacks and owned recovery survive dependency removal | Selected public disk/registry/MQTT callbacks, retained cancel, registry delete preflight/pending recovery and native/registry/Docker/unknown startup fences |
+| Standalone Docker uncertainty blocks native admission | Integrated five independent reproductions; all-native/direct-claim accepted/dispatching/resolution/corrupt/falsy-corrupt matrix, idle/owner controls, exact Docker resolution and unchanged registry controls |
+| Optional history has native provenance and no effects | Fixed NativeGit registry blob, prepared-source freshness/unavailability and no-write fingerprints |
+| No obsolete positive workflow tests or unsafe fixture fallback | Explicit retired-scenario map, test-only owned AppContext/SSH/native-worktree injection, syntax/import/collection and pinned bundle checks |
+
+Actions IDs runtime/last checkout helpers are removed by user choice. Its inert
+archive receives only exact-byte/provenance/nonpackaging checks; the separate
+future conversion feature has no active implementation or behavioral test here.
+Selected retired-request/startup guards and one affected removal/tool-presence
+MCP check qualify this delta; final independent acceptance remains pending. The earlier
+1,359-case full-suite execution, later targeted checks and actual rendered evidence apply only
+to unchanged engine/auth/transition boundaries. Retired service-branch and old
+preview/continuation assertions are removed with their production behavior;
+shared backup policy, registry semantics and current durable claims are retained.
+The table below records current collection inventory, not an executed full run
+or a quality claim.
+
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (1368 total); remaining
+pytest items including the preview decision guards (989 total); remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |
 | --- | --- | ---: | --- |
-| Server and workflows | `test_server.py` | 440 | Save/Apply previews, Git branches, conflicts, protected storage, rollback, cleanup, migration, state, transport, UI source contracts, diagnostics, and local harness safety |
-| Backups | `test_backup_continuation.py` | 161 | Backup classification and creation policy, real Apply refusal/retry/acknowledgement, crash recovery, and HTTP/WebSocket replay |
-| Client commands | `test_client_contract.py` | 24 | Durable command claims, concurrency, preview identities, stale selections, recovery, and client/server boundaries |
-| Preview decisions | `test_preview_decisions.py` | 47 | Complete frontend module with inert Lit/Vaadin imports: local edits, content lifetime, synchronous final batches, refusal dismissal, real-operation fences, and native checkbox guards |
-| Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 10 | Semantic registry diffs, root heap discovery, and rejection of retired layout/settings |
-| Native workflow | `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 664 | Repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
+| Server and workflows | `test_server.py` | 164 | Current tool/state/transport/startup/auth contracts, diagnostics and local harness safety; obsolete main Git positives are mapped and retired |
+| Backups | `test_backup_continuation.py` | 22 | Shared backup classification, inventory and creation policy retained by native Apply and registry tools |
+| Client commands | `test_client_contract.py` | 8 | Current durable command claims, concurrency, startup/recovery and retained tool selections |
+| Preview decisions | `test_preview_decisions.py` | 37 | Historical runner resource-acquisition/cleanup guards with inert browser/process/filesystem adapters; no actual browser is opened |
+| Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 5 | Semantic registry diffs, root heap discovery and retained layout/settings guards |
+| Native workflow | `test_native_only.py`, `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 731 | Native-only admission, preserved tools/startup and repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
 | Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
@@ -44,8 +71,8 @@ python3 -m pytest ha-ops/tests/test_client_contract.py
 python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
 python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
-# Native workflow
-python3 -m pytest -n auto ha-ops/tests/test_native_transition.py ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
+# Native workflow inventory (select relevant guarantees for local work)
+python3 -m pytest -n auto ha-ops/tests/test_native_only.py ha-ops/tests/test_native_transition.py ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
 python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
@@ -62,11 +89,11 @@ python3 -m pytest -n auto ha-ops/tests/test_server.py -k 'save or apply'
 python3 -m pytest 'ha-ops/tests/test_backup_continuation.py::test_real_retry_rejects_ambiguous_post_creation_inventory_in_either_order[duplicate slug before]'
 ```
 
-The nine preview decision scenarios run the complete production frontend module
-through Node. When Node is unavailable, they explicitly skip; those skips do
-not verify frontend behavior. `HA_OPS_FRONTEND_SOURCE` selects a disposable
-historical source for regression proof. Inert Lit/Vaadin imports test logic,
-so these items do not establish DOM continuity, native focus, or appearance.
+Current native lifecycle methods are checked in `test_native_ui.py`; actual
+rendering uses the one affected Shared MCP flow. The retained 37 runner cleanup
+cases use inert browser/process/filesystem adapters and open no browser. They do
+not establish product DOM behavior. Retired legacy preview-decision positives
+were removed with their production components.
 
 The native `ha-ops/tests/browser/native-preview.mjs` preflight covers real Git,
 API and WebSocket behavior only. Its actual rendered verification uses Shared
@@ -131,7 +158,13 @@ requires the expansion. Avoid duplicating applicable recorded runs or the
 unchanged hook immediately before an authorized push.
 
 
-## Native display change dependencies
+## Historical delivered-slice dependency records
+
+The following sections preserve prior slice evidence and dependency rationale.
+They do not automatically prescribe current verification; use the current
+acceptance/proof map above and record concrete invalidated guarantees.
+
+### Native display change dependencies
 
 The current intraline/file-choice contour is 140 collected items:
 

@@ -1,0 +1,26 @@
+    def test_internal_id_migration_scans_only_root_heap_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("automations.yaml", "scripts.yaml", "scenes.yaml"):
+                (root / name).write_text("[]\n")
+            legacy = root / ".ha-ops" / "areas" / "room"
+            legacy.mkdir(parents=True)
+            (legacy / "automations.yaml").write_text("[]\n")
+
+            self.assertEqual(
+                [path.name for path in internal_id_migration.managed_files(root)],
+                ["automations.yaml", "scripts.yaml", "scenes.yaml"],
+            )
+
+
+    def test_only_root_heaps_qualify_as_pending_internal_id_migration(self):
+        self.assertEqual(
+            jobs.internal_ids_migration_paths({"apply_path": "homeassistant"}),
+            {"homeassistant/automations.yaml", "homeassistant/scripts.yaml", "homeassistant/scenes.yaml"},
+        )
+        self.assertEqual(
+            jobs.internal_ids_migration_paths({"apply_path": "."}),
+            {"automations.yaml", "scripts.yaml", "scenes.yaml"},
+        )
+        self.assertFalse(jobs.internal_ids_migration_path("homeassistant/packages/automations.yaml", {"apply_path": "homeassistant"}))
+        self.assertFalse(jobs.internal_ids_migration_path("homeassistant/.ha-ops/areas/room/automations.yaml", {"apply_path": "homeassistant"}))

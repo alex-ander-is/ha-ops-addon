@@ -1,5 +1,11 @@
 # Native MVP command effects
 
+Current implementation: the [native-only public contract](native-mvp-native-only.md)
+retires the old main Git and Actions IDs routes before claim and keeps native
+commands canonical. The converter is archived inertly; device replacement
+conversion is separately deferred. Independent final review gates acceptance. Historical design/qualification records
+below do not re-enable retired entry points.
+
 M00 is approved. This is the compact M01/M02 design record, not acceptance of
 future workflows. `G` means controlled Git with
 `--git-dir=/data/native/repository.git --work-tree=/ --literal-pathspecs`,
@@ -425,3 +431,10 @@ pure filesystem comparison. Source-unavailable setup likewise binds their
 absence. Unknown changes refuse without replacing staging. Raw index reads use
 a separate bounded 8 MiB allowance for binary-entry/stat overhead; Git framing
 and control JSON retain 1 MiB bounds. No new command or access channel is added.
+
+
+Standalone Docker prune uncertainty blocks every new native command/claim,
+independently of `active_operation`, for valid active/uncertain or corrupt fences.
+Original-owner native Inspect/rollback/leave and exact Docker resolution keep
+their existing ownership/freshness guards; state/replay remain diagnostic reads.
+No automatic resolution, retry or replay is added.

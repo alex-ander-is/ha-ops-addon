@@ -21,28 +21,6 @@ def git_auth_mode(options, key_path, pub_path):
     return "none"
 
 
-def setup_git_ssh_env(env, work_dir, key_text=None, key_path=None):
-    if key_text:
-        work_dir.mkdir(parents=True, exist_ok=True)
-        key_path = work_dir / "manual_deploy_key"
-        key_path.write_text(key_text)
-        os.chmod(key_path, 0o600)
-
-    if key_path:
-        env["GIT_SSH_COMMAND"] = f"ssh -i {key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-    return env
-
-
-def git_env(options, work_dir, generated_key_path, generated_pub_path):
-    env = os.environ.copy()
-    git_ssh_key = options.get("git_ssh_key", "").strip()
-    if git_ssh_key:
-        setup_git_ssh_env(env, work_dir, key_text=git_ssh_key)
-    elif generated_deploy_key_exists(generated_key_path, generated_pub_path):
-        setup_git_ssh_env(env, work_dir, key_path=generated_key_path)
-    return env
-
-
 def generate_deploy_key(work_dir, key_path, pub_path, run_command, log):
     work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with directory_at(work_dir) as directory:os.fchmod(directory,0o700)

@@ -7,7 +7,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import registry_diff
-import sync
 
 
 class RegistryDiffTests(unittest.TestCase):
@@ -46,20 +45,6 @@ class RegistryDiffTests(unittest.TestCase):
 """
         self.assertIsNone(registry_diff.summarize_registry_diff(patch, "core.entity_registry"))
 
-    def test_real_normalized_patch_explains_only_meaningful_fields(self):
-        def text(name, timestamp):
-            return json.dumps({"data": {"entities": [{
-                "id": "same", "entity_id": "sensor.test", "platform": "mqtt",
-                "name": name, "modified_at": timestamp,
-            }]}})
-
-        before = sync.normalized_storage_pretty_text_from_text("core.entity_registry", text("Old", "yesterday"))
-        after = sync.normalized_storage_pretty_text_from_text("core.entity_registry", text("New", "today"))
-        patch = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True)))
-        result = registry_diff.summarize_registry_diff(patch, "core.entity_registry")
-        self.assertEqual(result["counts"], {"changed": 1})
-        self.assertEqual(result["rows"][0]["fields"], ["name"])
-        self.assertNotIn("modified_at", patch)
 
 
 if __name__ == "__main__":

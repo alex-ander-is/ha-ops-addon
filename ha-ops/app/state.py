@@ -24,13 +24,29 @@ READINESS_REPAIRED = "repaired"
 READINESS_BLOCKED = "blocked"
 READINESS_BLOCKED_MESSAGE = "startup repair not complete; refresh/retry after HA Ops finishes recovery."
 ACTIVE_OPERATION_KEY = "active_operation"
+RETIRED_GIT_COMMANDS = frozenset({
+    "preview", "save_preview", "apply", "save", "reset_git_state", "rollback",
+    "internal_ids_preview", "internal_ids_diff_get", "internal_ids_migrate", "select_internal_ids",
+    "resolve_conflict", "approve_save_conflicts", "addons", "include_redundant_data",
+    "acknowledge_recovery", "retry_interrupted_save", "diff_get", "conflict_diff_get",
+})
+RETIRED_GIT_MESSAGE = "This workflow is retired. Refresh the App; old requests cannot authorize changes."
+STATE_ONLY_COMMANDS = frozenset({
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save",
+    "native_history", "native_history_diff", "native_review_restore", "native_review_apply",
+    "native_inspect_save", "native_inspect_apply", "select_retained_device",
+    "disk_usage", "deleted_devices_preview",
+    "retained_devices_preview", "clear_display_state",
+})
 EFFECTFUL_COMMANDS = frozenset({
     "preview", "save_preview", "apply", "save", "native_save", "native_apply", "native_rollback_apply", "native_leave_apply", "reset_git_state",
-    "retained_devices_delete", "internal_ids_migrate", "deleted_devices_delete",
+    "retained_devices_delete", "deleted_devices_delete",
     "deleted_devices_confirm", "deleted_devices_revert", "rollback",
     "docker_build_cache_prune", "generate_key", "resolve_conflict", "clear_preview", "approve_save_conflicts",
     "retry_interrupted_save",
 })
+
+EFFECTFUL_COMMANDS = EFFECTFUL_COMMANDS - RETIRED_GIT_COMMANDS
 
 
 def active_operation_blocks(state, action=None):
@@ -45,9 +61,7 @@ def active_operation_blocks(state, action=None):
         return False
     if not isinstance(operation, dict) or operation.get("phase") == "recovery_required":
         return True
-    return action != operation.get("command") and not (
-        operation.get("command") == "approve_save_conflicts" and action == "save"
-    )
+    return action != operation.get("command")
 
 DIFF_FIELDS = {
     "last_diff": "apply",
@@ -147,10 +161,10 @@ def classify_docker_prune_fence(value):
         valid = valid and str(parsed_uuid) == operation_id.lower() and parsed_uuid.variant == uuid.RFC_4122
     except (ValueError, AttributeError):
         valid = False
-    valid = valid and phase in DOCKER_PRUNE_ACTIVE_PHASES | {"resolution_required"}
+    valid = valid and isinstance(phase,str) and phase in DOCKER_PRUNE_ACTIVE_PHASES | {"resolution_required"}
     valid = valid and _valid_timestamp(value.get("accepted_at"))
     for key in ("context", "error"):
-        if key in value and (not isinstance(value[key], str) or len(value[key]) > 2000):
+        if isinstance(value,dict) and key in value and (not isinstance(value[key], str) or len(value[key]) > 2000):
             valid = False
     if valid:
         return {"kind": "valid", "phase": phase, "operation_id": operation_id.lower(), "value": value}
@@ -277,13 +291,31 @@ def deleted_devices_pending_cleanup_active(state):
     return bool(state.get("deleted_devices_pending_confirmation"))
 
 
+def native_recovery_action_allowed(state, action):
+    operation=state.get(ACTIVE_OPERATION_KEY)
+    return (isinstance(operation,dict) and operation.get('phase')=='recovery_required' and (
+        operation.get('command')=='native_save' and action=='native_inspect_save'
+        or operation.get('command')=='native_apply' and action in {'native_inspect_apply','native_rollback_apply','native_leave_apply'}))
+
+
+def docker_native_action_allowed(state, action):
+    # None alone is idle. Every valid active/uncertain or corrupt standalone
+    # fence blocks new native work, independently of a command-operation fence.
+    if not isinstance(action,str) or not action.startswith('native_'):
+        return True
+    return (classify_docker_prune_fence(state.get(DOCKER_PRUNE_FENCE_KEY))['kind']=='idle'
+        or native_recovery_action_allowed(state,action))
+
+
 def cleanup_action_allowed(state, action):
-    if active_operation_blocks(state, action):
+    if active_operation_blocks(state, action) or not docker_native_action_allowed(state,action):
         return False
     if deleted_devices_recovery_active(state):
         return action == "deleted_devices_revert"
-    if deleted_devices_pending_cleanup_active(state) and action in CLEANUP_ACTIONS:
-        return action in CLEANUP_PENDING_ALLOWED_ACTIONS
+    if deleted_devices_pending_cleanup_active(state) and (action in CLEANUP_ACTIONS or isinstance(action,str) and action.startswith("native_")):
+        # Dual fences preserve only original explicit native recovery. Claim and
+        # engine guards still bind operation ID, generation and known outputs.
+        return action in CLEANUP_PENDING_ALLOWED_ACTIONS or native_recovery_action_allowed(state,action)
     return True
 
 APPLY_PREVIEW_CLEAR_UPDATES = {
@@ -715,8 +747,48 @@ class OperationStore:
         except Exception:
             return 0
 
+    def _expire_retired_git_authority(self):
+        """Expire only positively named retired execution; retain exact inert evidence."""
+        current=read_state(self.path,hydrate_diffs=False)
+        operation=current.get(ACTIVE_OPERATION_KEY)
+        retired_operation=(isinstance(operation,dict)
+            and operation.get('command') in RETIRED_GIT_COMMANDS
+            and operation.get('phase') in {'accepted','dispatching','recovery_required'}
+            and isinstance(operation.get('command_id'),str))
+        records=dict(current.get('command_records') or {})
+        retired_records={key:value for key,value in records.items() if isinstance(value,dict)
+            and value.get('command') in RETIRED_GIT_COMMANDS
+            and value.get('status') in {'accepted','running','failed_unknown'}}
+        retired_running=current.get('last_action') in RETIRED_GIT_COMMANDS and current.get('last_status')=='running'
+        if not (retired_operation or retired_records or retired_running or current.get('save_push_retry_pending')):
+            return
+        generations=[current.get('operation_generation',0)]
+        generations.extend(value.get('generation',0) for value in records.values() if isinstance(value,dict))
+        if isinstance(operation,dict):generations.append(operation.get('accepted_generation',0))
+        if any(type(value) is not int or not 0<=value<2**53-2 for value in generations):
+            raise RuntimeError('Cannot safely expire retired Git generation; preserve state for inspection')
+        evidence={key:value for key,value in current.items() if key!='retired_git_evidence'}
+        retained=current.get('retired_git_evidence',[])
+        if not isinstance(retained,list) or any(not isinstance(item,dict) for item in retained):
+            raise RuntimeError('Invalid retained Git evidence; preserve state for inspection')
+        retained=list(retained)
+        retained.append(evidence)
+        current['retired_git_evidence']=retained
+        current['operation_generation']=max(generations)+1
+        for key,value in retired_records.items():
+            records[key]={**value,'status':'terminal','result':{'ok':False,'message':RETIRED_GIT_MESSAGE}}
+        current['command_records']=records
+        if retired_operation:current[ACTIVE_OPERATION_KEY]=None
+        if retired_running:
+            current.update(last_status='interrupted',last_message=RETIRED_GIT_MESSAGE)
+        current.update(save_push_retry_pending=False,save_push_retry_commit=None)
+        current['state_revision']=int(current.get('state_revision') or 0)+1
+        _replace_state(self.path,current)
+        self._readiness_generation=max(self._readiness_generation,current['operation_generation'])
+
     def begin_repair(self):
         with self._condition:
+            self._expire_retired_git_authority()
             # A restart expires the warning; no consent survives process recovery.
             write_state(self.path, {"apply_backup_refusal": None, "preview_backup_refusal": None, "preview_backup_check": None})
             self._readiness_generation += 1
@@ -737,7 +809,7 @@ class OperationStore:
             records = dict(current.get("command_records") or {})
             for command_id, record in records.items():
                 if record.get("status") in {"accepted", "running", "failed_unknown"}:
-                    if record.get("command") not in EFFECTFUL_COMMANDS:
+                    if record.get("command") in STATE_ONLY_COMMANDS:
                         records[command_id] = {
                             **record, "status": "terminal", "updated_at": now,
                             "result": {"ok": False, "message": "Interrupted state-only command; refresh and retry."},
@@ -812,133 +884,8 @@ class OperationStore:
             self._condition.notify_all()
             return current.get(ACTIVE_OPERATION_KEY)
 
-    def acknowledge_verified_recovery(self, acknowledgement_id, operation_id, generation, evidence_token):
-        """Atomically record a reviewed prewrite outcome and release its fence."""
-        try:
-            ack_id = str(uuid.UUID(str(acknowledgement_id)))
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise ValueError("acknowledgement_id must be a UUID") from exc
-        with self._condition:
-            current = read_state(self.path, hydrate_diffs=False)
-            records = dict(current.get("command_records") or {})
-            existing = records.get(ack_id)
-            if existing is not None:
-                if existing.get("command") != "acknowledge_recovery" or existing.get("operation_id") != operation_id or existing.get("evidence_token") != evidence_token:
-                    raise ValueError("acknowledgement_id was already used for a different recovery")
-                return False, dict(existing)
-            operation = current.get(ACTIVE_OPERATION_KEY)
-            evidence = operation.get("evidence") if isinstance(operation, dict) else None
-            if (not isinstance(operation, dict) or operation.get("phase") != "recovery_required"
-                or operation.get("command_id") != operation_id or not isinstance(evidence, dict)):
-                raise RuntimeError("Recovery operation changed; review current evidence again.")
-            if int(generation) != int(current.get("operation_generation") or 0):
-                raise RuntimeError("Recovery generation changed; review current evidence again.")
-            token = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            if evidence_token != token:
-                raise RuntimeError("Recovery evidence changed; review current evidence again.")
-            command = operation.get("command")
-            safe_save = command == "save" and evidence.get("kind") == "precommit_verified"
-            safe_apply = command == "apply" and evidence.get("kind") == "prestate_observed" and evidence.get("phase") in {
-                "before_backup", "before_snapshot", "before_service_commit",
-            }
-            if not (safe_save or safe_apply):
-                raise RuntimeError("Recovery evidence does not prove a safe prewrite state.")
-            now = datetime.now(timezone.utc).isoformat()
-            original = records.get(operation_id)
-            if original is not None:
-                records[operation_id] = {**original, "status": "terminal", "updated_at": now,
-                                         "result": {"ok": False, "message": _("recovery.acknowledged")}}
-            record = {
-                "command_id": ack_id, "command": "acknowledge_recovery", "operation_id": operation_id,
-                "evidence_token": evidence_token, "generation": int(generation), "status": "terminal",
-                "accepted_at": now, "updated_at": now, "result": {"ok": True, "message": _("recovery.acknowledged_short")},
-            }
-            records[ack_id] = record
-            current["command_records"] = records
-            current[ACTIVE_OPERATION_KEY] = None
-            current.update(ALL_PREVIEW_CLEAR_UPDATES)
-            current["last_status"] = "warning"
-            current["last_action"] = "acknowledge_recovery"
-            current["last_message"] = _("recovery.acknowledged")
-            current["operation_generation"] = int(current.get("operation_generation") or 0) + 1
-            current["state_revision"] = int(current.get("state_revision") or 0) + 1
-            _replace_state(self.path, current)
-            self._readiness_generation = current["operation_generation"]
-            self._change_sequence += 1
-            self._condition.notify_all()
-            return True, dict(record)
 
-    def begin_reviewed_save_retry(self, retry_id, operation_id, generation, evidence_token):
-        """Reserve one exact-commit push attempt while preserving the original fence."""
-        try:
-            retry_id = str(uuid.UUID(str(retry_id)))
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise ValueError("retry_id must be a UUID") from exc
-        with self._condition:
-            current = read_state(self.path, hydrate_diffs=False)
-            records = dict(current.get("command_records") or {})
-            existing = records.get(retry_id)
-            if existing is not None:
-                if existing.get("command") != "retry_interrupted_save" or existing.get("operation_id") != operation_id or existing.get("evidence_token") != evidence_token:
-                    raise ValueError("retry_id was already used for a different recovery")
-                return False, dict(existing)
-            operation = current.get(ACTIVE_OPERATION_KEY)
-            evidence = operation.get("evidence") if isinstance(operation, dict) else None
-            if (not isinstance(operation, dict) or operation.get("phase") != "recovery_required"
-                or operation.get("command") != "save" or operation.get("command_id") != operation_id
-                or not isinstance(evidence, dict) or evidence.get("kind") != "exact_retry_available"):
-                raise RuntimeError("Exact Save retry is no longer available; review current evidence.")
-            if isinstance(operation.get("retry"), dict) and operation["retry"].get("phase") in {"accepted", "dispatching"}:
-                raise RuntimeError("Another exact Save retry is active or uncertain.")
-            if int(generation) != int(current.get("operation_generation") or 0):
-                raise RuntimeError("Recovery generation changed; review current evidence again.")
-            token = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            if evidence_token != token:
-                raise RuntimeError("Recovery evidence changed; review current evidence again.")
-            intent = current.get("save_intent")
-            if not isinstance(intent, dict) or intent.get("operation_id") != operation_id:
-                raise RuntimeError("Save intent is missing; exact retry is unavailable.")
-            commits = evidence.get("marked_commits") or []
-            if len(commits) != 1 or evidence.get("head") != commits[0] or not evidence.get("parent_verified") or not evidence.get("remote_ancestor"):
-                raise RuntimeError("Save commit identity or ancestry is not verified.")
-            now = datetime.now(timezone.utc).isoformat()
-            record = {"command_id": retry_id, "command": "retry_interrupted_save", "operation_id": operation_id,
-                      "evidence_token": evidence_token, "generation": int(generation), "status": "accepted",
-                      "accepted_at": now, "updated_at": now, "result": None}
-            records[retry_id] = record
-            current["command_records"] = records
-            current[ACTIVE_OPERATION_KEY] = {**operation, "retry": {"command_id": retry_id, "phase": "accepted", "commit": commits[0]}}
-            current["state_revision"] = int(current.get("state_revision") or 0) + 1
-            _replace_state(self.path, current)
-            self._change_sequence += 1
-            self._condition.notify_all()
-            return True, dict(record)
 
-    def transition_reviewed_save_retry(self, retry_id, status, result=None):
-        if status not in {"running", "terminal"}:
-            raise ValueError("invalid retry status")
-        with self._condition:
-            current = read_state(self.path, hydrate_diffs=False)
-            records = dict(current.get("command_records") or {})
-            record = records.get(retry_id)
-            operation = current.get(ACTIVE_OPERATION_KEY)
-            retry = operation.get("retry") if isinstance(operation, dict) else None
-            if not isinstance(record, dict) or not isinstance(retry, dict) or retry.get("command_id") != retry_id:
-                raise RuntimeError("Save retry reservation is missing")
-            if status == "running" and record.get("status") != "accepted":
-                raise RuntimeError("Save retry is not accepted")
-            if status == "terminal" and record.get("status") != "running":
-                raise RuntimeError("Save retry was not dispatching")
-            record = {**record, "status": status, "updated_at": datetime.now(timezone.utc).isoformat(),
-                      "result": result if result is not None else record.get("result")}
-            records[retry_id] = record
-            current["command_records"] = records
-            current[ACTIVE_OPERATION_KEY] = {**operation, "retry": {**retry, "phase": "dispatching" if status == "running" else "terminal"}}
-            current["state_revision"] = int(current.get("state_revision") or 0) + 1
-            _replace_state(self.path, current)
-            self._change_sequence += 1
-            self._condition.notify_all()
-            return dict(record)
 
     def mark_blocked(self, message=None):
         with self._condition:
@@ -990,6 +937,8 @@ class OperationStore:
 
     def claim_command(self, command_id, command, generation, payload, validate=None, immediate=False):
         """Durably claim one browser mutation before any work is scheduled."""
+        if command in RETIRED_GIT_COMMANDS or (command=="clear_preview" and (not isinstance(payload,dict) or payload.get("direction")!="retained")):
+            raise RuntimeError(RETIRED_GIT_MESSAGE)
         try:
             parsed = uuid.UUID(str(command_id))
         except (ValueError, TypeError, AttributeError) as exc:
@@ -1005,6 +954,8 @@ class OperationStore:
         payload_digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
         with self._condition:
             current = read_state(self.path, hydrate_diffs=False)
+            if not docker_native_action_allowed(current,command):
+                raise RuntimeError("Docker recovery requires explicit resolution before new native work")
             records = dict(current.get("command_records") or {})
             existing = records.get(canonical_id)
             if existing is not None:
@@ -1027,8 +978,7 @@ class OperationStore:
             if any(record.get("status") in {"accepted", "running", "failed_unknown"}
                    and not (inspection and record.get("command_id") == operation.get("command_id")) for record in records.values()):
                 raise RuntimeError("Another command is active or has an uncertain outcome.")
-            cancelling_pending_save = command == "clear_preview" and payload.get("direction") == "save"
-            if current.get("save_push_retry_pending") and command not in {"save", "clear_display_state"} and not cancelling_pending_save:
+            if current.get("save_push_retry_pending") and command != "clear_display_state":
                 raise RuntimeError(_("message.save_push_retry_still_pending"))
             current_generation = int(current.get("operation_generation") or 0)
             if int(generation) != current_generation:
@@ -1124,21 +1074,7 @@ class OperationStore:
             self.native_apply_ownership(command_id, accepted_generation, worker_generation)
             return self.update_command(command_id, "terminal", result)
 
-    def publish_preview_state(self, updates, expected_operation, generation, expected_check=None):
-        """Linearize every Preview publication with its original ownership."""
-        with self._condition:
-            self.assert_repaired_for_current_preview_read("preview-publication")
-            current = read_state(self.path)
-            if (int(current.get("operation_generation") or 0) != generation
-                or (current.get(ACTIVE_OPERATION_KEY) or {}) != expected_operation
-                or expected_check is not None and current.get("preview_backup_check") != expected_check):
-                raise RuntimeError(READINESS_BLOCKED_MESSAGE)
-            return self.write_state(updates) if updates else current
 
-    def publish_preview_backup_check(self, check, expected_operation, generation, diagnostic=None):
-        return self.publish_preview_state(
-            {"preview_backup_check": check, **(diagnostic or {})}, expected_operation, generation,
-        )
 
     def update_command(self, command_id, status, result=None):
         if status not in {"accepted", "running", "terminal", "failed_unknown"}:
@@ -1218,13 +1154,6 @@ class OperationStore:
             self._condition.notify_all()
             return dict(record)
 
-    def current_preview_snapshot(self, hydrate_diffs=True):
-        with self._lock:
-            generation = self.assert_repaired_for_current_preview_read()
-            current = read_state(self.path, hydrate_diffs=hydrate_diffs)
-            if int(current.get("operation_generation") or 0) != int(generation):
-                raise RuntimeError(READINESS_BLOCKED_MESSAGE)
-            return generation, current
 
     def redacted_snapshot(self):
         with self._lock:
@@ -1235,18 +1164,6 @@ class OperationStore:
                 "state": redacted_state_snapshot(read_state(self.path, hydrate_diffs=False)),
             }
 
-    def diff_get(self, cursor):
-        with self._lock:
-            generation = self.assert_repaired_for_current_preview_read("diff_get")
-            current = self.read_state(hydrate_diffs=False)
-            if current.get(ACTIVE_OPERATION_KEY) or current.get("last_status") == "running":
-                raise RuntimeError("Preview diffs are unavailable during an active or uncertain operation.")
-            if not isinstance(cursor, dict) or int(cursor.get("generation", -1)) != int(generation):
-                raise RuntimeError("stale preview diff cursor; run a fresh Preview.")
-            text = _read_diff_artifact(self.path, cursor, expected_generation=generation)
-            if not text:
-                raise RuntimeError("preview diff artifact is unavailable; run a fresh Preview.")
-            return text
 
 
 def clear_display_state(path, preserve_save_retry=False, clear_save_retry_pending=False):

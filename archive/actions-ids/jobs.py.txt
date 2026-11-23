@@ -1,0 +1,227 @@
+def status_path(line):
+    line = str(line)
+    value = line[3:].strip() if len(line) >= 3 and line[2] == " " else line.split(maxsplit=1)[-1].strip()
+    if " -> " in value:
+        value = value.rsplit(" -> ", 1)[1]
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        value = value[1:-1]
+    return value
+
+
+def dirty_paths(ctx, repo_dir):
+    return [status_path(line) for line in (ctx.git_status_porcelain(repo_dir) or "").splitlines() if line.strip()]
+
+
+def internal_ids_migration_paths(options):
+    apply_path = str(options.get("apply_path") or "homeassistant").strip().strip("/")
+    prefix = f"{apply_path}/" if apply_path and apply_path != "." else ""
+    return {f"{prefix}{name}" for name in ("automations.yaml", "scripts.yaml", "scenes.yaml")}
+
+
+def internal_ids_migration_path(path, options):
+    return path in internal_ids_migration_paths(options)
+
+
+def ensure_clean_checkout_for_pull(ctx, repo_dir, action):
+    paths = dirty_paths(ctx, repo_dir)
+    if paths:
+        raise RuntimeError(dirty_checkout_message(paths, action))
+
+
+def commit_pending_internal_ids_migration(ctx, options, details):
+    repo_dir = ctx.repo_checkout_path(options)
+    if not repo_dir.exists() or not (repo_dir / ".git").exists():
+        return None
+    paths = dirty_paths(ctx, repo_dir)
+    if not paths:
+        return None
+    if any(not internal_ids_migration_path(path, options) for path in paths):
+        return None
+
+    ctx.stage_paths(repo_dir, paths)
+    commit = ctx.commit_if_needed(repo_dir, "Migrate HA Ops internal ids")
+    if not commit:
+        return None
+
+    env = ctx.git_env(options)
+    branch = options.get("repo_branch", "main")
+    try:
+        ctx.push_branch(repo_dir, env, branch)
+    except RuntimeError:
+        ensure_clean_checkout_for_pull(ctx, repo_dir, "pushing pending Internal IDs migration changes")
+        ctx.git_pull_rebase(repo_dir, env, branch)
+        ctx.push_branch(repo_dir, env, branch)
+    ctx.add_detail(details, _("detail.committed_pending_internal_ids", commit=commit))
+    return commit
+
+
+def run_internal_ids_preview_job(ctx, lock_acquired=False):
+    write_state = ctx.write_state
+    utc_now = ctx.utc_now
+
+    if not enter_run_lock(ctx, "internal_ids_preview", lock_acquired):
+        return False
+
+    details = []
+    log_action(ctx, "internal ids preview: started")
+    write_state(
+        {
+            **state_store.ALL_PREVIEW_CLEAR_UPDATES,
+            **state_store.INTERNAL_IDS_PREVIEW_CLEAR_UPDATES,
+            "last_run_at": utc_now(),
+            "last_status": "running",
+            "last_action": "internal_ids_preview",
+            "last_message": _("message.checking_internal_ids"),
+            "last_details": details,
+        }
+    )
+
+    try:
+        state = ctx.read_state()
+        if state.get("deleted_devices_pending_confirmation"):
+            raise i18n.error("error.deleted_devices_pending_before_internal_ids")
+        preview = ctx.build_internal_ids_preview()
+        preview_id = str(uuid.uuid4())
+        preview_rows = [
+            {**row, "diff_sha256": hashlib.sha256(str(row.get("diff") or "").encode("utf-8")).hexdigest() if row.get("diff") else None}
+            for row in preview["rows"]
+        ]
+        count = int(preview["count"])
+        message = _("message.internal_ids_found", count=count, suffix="" if count == 1 else "s")
+        details.append(message)
+        write_state(
+            {
+                "last_run_at": utc_now(),
+                "last_status": "success",
+                "last_action": "internal_ids_preview",
+                "last_message": "",
+                "last_details": details,
+                "last_internal_ids_preview": preview["summary"],
+                "last_internal_ids_preview_id": preview_id,
+                "last_internal_ids_rows": preview_rows,
+                "last_internal_ids_count": count,
+                "last_internal_ids_fingerprint": preview["fingerprint"],
+                "last_internal_ids_generated_at": utc_now(),
+                "last_internal_ids_unresolved": preview["unresolved"],
+            }
+        )
+        log_action(ctx, f"internal ids preview: found {count} file(s)")
+        return True
+    except Exception as exc:
+        details.append(str(exc))
+        log_action(ctx, f"internal ids preview: failed: {exc}")
+        write_state(
+            {
+                "last_run_at": utc_now(),
+                "last_status": "error",
+                "last_action": "internal_ids_preview",
+                "last_message": str(exc),
+                "last_details": details,
+                **state_store.INTERNAL_IDS_PREVIEW_CLEAR_UPDATES,
+            }
+        )
+        return False
+    finally:
+        release_run_lock(ctx)
+
+
+def run_internal_ids_migrate_job(selection, ctx, lock_acquired=False):
+    write_state = ctx.write_state
+    utc_now = ctx.utc_now
+
+    if not enter_run_lock(ctx, "internal_ids_migrate", lock_acquired):
+        return False
+
+    details = []
+    log_action(ctx, "internal ids migrate: started")
+    write_state(
+        {
+            "last_run_at": utc_now(),
+            "last_status": "running",
+            "last_action": "internal_ids_migrate",
+            "last_message": _("message.migrating_internal_ids"),
+            "last_details": details,
+        }
+    )
+
+    try:
+        options = ctx.load_options()
+        state = ctx.read_state()
+        if state.get("save_push_retry_pending"):
+            raise RuntimeError(_("message.save_push_retry_still_pending"))
+        rows = state.get("last_internal_ids_rows") or []
+        fingerprint = state.get("last_internal_ids_fingerprint")
+        if not rows or not fingerprint or not state.get("last_internal_ids_preview_id"):
+            raise i18n.error("error.internal_ids_preview_required")
+        if not isinstance(selection, dict) or selection.get("preview_id") != state["last_internal_ids_preview_id"]:
+            raise i18n.error("error.internal_ids_preview_required")
+        selected = selection.get("selected")
+        if not isinstance(selected, list) or not selected:
+            raise i18n.error("error.internal_ids_selection_required")
+        available = {row.get("path"): row for row in rows if row.get("changes") and row.get("diff")}
+        selected_digests = {}
+        for item in selected:
+            if not isinstance(item, dict) or item.get("path") not in available or item.get("path") in selected_digests:
+                raise i18n.error("error.internal_ids_preview_required")
+            path = item["path"]
+            if item.get("diff_sha256") != available[path].get("diff_sha256"):
+                raise i18n.error("error.internal_ids_preview_required")
+            selected_digests[path] = item["diff_sha256"]
+        result = ctx.apply_internal_ids_migration(fingerprint, list(selected_digests), selected_digests)
+        for row in result["changed"]:
+            ctx.add_detail(details, _("detail.migrated_internal_ids_path", path=row["path"]))
+        commit_pending_internal_ids_migration(ctx, options, details)
+        preview = result["preview"]
+        unresolved_count = len(preview.get("unresolved") or [])
+        changed_count = result["changed_count"]
+        file_word = "file" if changed_count == 1 else "files"
+        if unresolved_count:
+            item_word = "item" if unresolved_count == 1 else "items"
+            verb = "remains" if unresolved_count == 1 else "remain"
+            message = _(
+                "message.internal_ids_migrated_with_unresolved",
+                changed=changed_count,
+                file_word=file_word,
+                unresolved=unresolved_count,
+                item_word=item_word,
+                verb=verb,
+            )
+            ctx.add_detail(details, _("detail.unresolved_internal_ids", count=unresolved_count, item_word=item_word, verb=verb))
+        else:
+            message = _("message.internal_ids_migrated", changed=changed_count, file_word=file_word)
+        write_state(
+            {
+                "last_run_at": utc_now(),
+                "last_status": "success",
+                "last_action": "internal_ids_migrate",
+                "last_message": message,
+                "last_details": details,
+                "last_internal_ids_preview": preview["summary"],
+                "last_internal_ids_preview_id": str(uuid.uuid4()),
+                "last_internal_ids_rows": [
+                    {**row, "diff_sha256": hashlib.sha256(str(row.get("diff") or "").encode("utf-8")).hexdigest() if row.get("diff") else None}
+                    for row in preview["rows"]
+                ],
+                "last_internal_ids_count": preview["count"],
+                "last_internal_ids_fingerprint": preview["fingerprint"],
+                "last_internal_ids_generated_at": utc_now(),
+                "last_internal_ids_unresolved": preview["unresolved"],
+            }
+        )
+        log_action(ctx, f"internal ids migrate: changed {result['changed_count']} file(s)")
+        return True
+    except Exception as exc:
+        details.append(str(exc))
+        log_action(ctx, f"internal ids migrate: failed: {exc}")
+        write_state(
+            {
+                "last_run_at": utc_now(),
+                "last_status": "error",
+                "last_action": "internal_ids_migrate",
+                "last_message": str(exc),
+                "last_details": details,
+            }
+        )
+        return False
+    finally:
+        release_run_lock(ctx)

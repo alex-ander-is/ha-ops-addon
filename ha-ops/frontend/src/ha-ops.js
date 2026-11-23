@@ -98,13 +98,11 @@ const t = (key, values = {}) => {
 };
 const WS_COMMANDS = new Set([
   "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
-  "preview", "save_preview", "apply", "save", "reset_git_state", "disk_usage",
+  "disk_usage",
   "deleted_devices_preview", "retained_devices_preview", "retained_devices_delete",
   "select_retained_device",
-  "internal_ids_preview", "internal_ids_migrate", "select_internal_ids", "deleted_devices_delete",
-  "acknowledge_recovery",
-  "retry_interrupted_save",
-  "deleted_devices_confirm", "deleted_devices_revert", "rollback",
+  "deleted_devices_delete",
+  "deleted_devices_confirm", "deleted_devices_revert",
 ]);
 const TERMINAL_STATE_SYNC_COMMANDS = new Set(["deleted_devices_confirm", "deleted_devices_revert"]);
 
@@ -113,62 +111,6 @@ function knownVersion(value) {
   return Boolean(version) && version !== "unknown";
 }
 
-function sortedStrings(items) {
-  return [...(items || [])].map((item) => String(item)).filter(Boolean).sort();
-}
-
-function sortedObject(value) {
-  return Object.fromEntries(Object.entries(value || {}).sort(([left], [right]) => left.localeCompare(right)));
-}
-
-function cursorIdentity(cursor) {
-  if (!cursor || typeof cursor !== "object") return null;
-  const identity = {};
-  for (const key of ["schema", "kind", "generation", "artifact", "sha256", "bytes"]) {
-    if (Object.hasOwn(cursor, key)) identity[key] = cursor[key];
-  }
-  return identity;
-}
-
-function cursorKey(cursor) {
-  return JSON.stringify(cursorIdentity(cursor));
-}
-
-function previewIdentity(state, direction) {
-  if (direction === "save") {
-    return {
-      direction: "save",
-      preview_id: state.save_preview_id ?? null,
-      decision_revision: Number(state.save_decision_revision || 0),
-      commit: state.last_save_preview_commit ?? null,
-      fingerprint: state.last_save_preview_fingerprint ?? null,
-      paths: sortedStrings(state.last_save_preview_paths),
-      conflict_paths: sortedStrings(state.last_save_preview_conflict_paths),
-      diff_cursor: cursorIdentity(state.last_save_diff_cursor),
-    };
-  }
-  return {
-    direction: "apply",
-    preview_id: state.apply_preview_id ?? null,
-    decision_revision: Number(state.apply_decision_revision || 0),
-    commit: state.last_preview_commit ?? null,
-    fingerprint: state.last_preview_fingerprint ?? null,
-    live_fingerprints: sortedObject(state.last_preview_live_fingerprints),
-    paths: sortedStrings(state.last_preview_paths),
-    conflict_paths: sortedStrings(state.last_preview_conflict_paths),
-    diff_cursor: cursorIdentity(state.last_diff_cursor),
-  };
-}
-
-// Display lifetime excludes decisions; requests still use the full authority identity.
-function previewContentKey(state, direction) {
-  const { decision_revision, ...content } = previewIdentity(state, direction);
-  return JSON.stringify({ ...content, generation: Number(state.operation_generation || 0) });
-}
-
-// Native change bubbles from Vaadin's light-DOM input after CheckedMixin
-// updates its host. Reset the host so Vaadin delegates to the input as well;
-// resetting event.target alone leaves host/native checked state inconsistent.
 function checkboxRequest(event, authoritativeChecked) {
   const checkbox = event.currentTarget;
   const requested = checkbox.checked;
@@ -430,449 +372,6 @@ const previewDisabledButtonStyles = css`
     }
     vaadin-button[disabled]::part(label) { color: #6b7280; }
 `;
-
-class HaOpsPreviewFile extends LitElement {
-  static properties = {
-    path: { type: String }, cursor: { type: Object }, generation: { type: Number }, contentKey: { type: String },
-    expanded: { type: Boolean }, diff: { type: String }, semantic: { type: Object }, diffState: { type: String },
-    selected: { type: Boolean }, choice: { type: String }, conflict: { type: Boolean },
-    direction: { type: String }, running: { type: Boolean }, wrapLines: { type: Boolean },
-  };
-  static styles = css`
-    ${previewDisabledButtonStyles}
-    :host { display: block; min-width: 0; max-width: 100%; }
-    vaadin-details { border: 1px solid var(--ha-ops-border, #d0d7de); border-radius: 8px; overflow: hidden; min-width: 0; max-width: 100%; }
-    vaadin-details::part(content) { min-width: 0; max-width: 100%; overflow: hidden; }
-    vaadin-details-summary { width: 100%; }
-    vaadin-details-summary::part(content) { min-width: 0; width: 100%; max-width: 100%; }
-    .summary-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .65rem; width: 100%; max-width: 100%; min-width: 0; }
-    code { min-width: 0; overflow-wrap: anywhere; }
-    .path { min-width: 0; display: flex; align-items: center; gap: .5rem; }
-    vaadin-checkbox::part(label) { white-space: normal; overflow-wrap: anywhere; }
-    .choice { display: flex; justify-content: flex-end; gap: .35rem; min-width: 0; flex-wrap: wrap; }
-    .choice vaadin-button[aria-pressed="true"] { font-weight: 700; }
-    pre { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; margin: 0; padding: .75rem; overflow-x: auto; overflow-y: auto; white-space: pre; border-top: 1px solid var(--ha-ops-border, #d0d7de); background: var(--ha-ops-code-bg, #f6f8fa); }
-    pre.wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .line { display: block; width: max-content; min-width: 100%; min-height: 1.25em; color: var(--ha-ops-code-text, #24292f); }
-    pre.wrap-lines .line { width: auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .add { color: var(--ha-ops-diff-add-text, #116329); background: var(--ha-ops-diff-add-bg, #dafbe1); }
-    .del { color: var(--ha-ops-diff-del-text, #82071e); background: var(--ha-ops-diff-del-bg, #ffebe9); }
-    .diff-changed { border-radius: 3px; padding: 0 1px; font-weight: 700; }
-    .add .diff-changed { background: color-mix(in srgb, var(--ha-ops-diff-add-text, #116329) 24%, transparent); }
-    .del .diff-changed { background: color-mix(in srgb, var(--ha-ops-diff-del-text, #82071e) 20%, transparent); }
-    .unicode-escape { border-bottom: 1px dotted currentColor; cursor: help; }
-    .hunk { color: var(--ha-ops-diff-hunk-text, #0550ae); background: var(--ha-ops-diff-hunk-bg, #ddf4ff); }
-    .meta { color: var(--ha-ops-muted-text, #57606a); font-weight: 600; }
-    .registry-summary { padding: .75rem; border-top: 1px solid var(--ha-ops-border, #d0d7de); }
-    .registry-summary h4 { margin: 0 0 .4rem; }
-    .registry-summary p { margin: 0 0 .5rem; }
-    .registry-summary ul { margin: 0; padding-left: 1.4rem; }
-    .registry-summary li { margin: .25rem 0; overflow-wrap: anywhere; }
-    .registry-summary .review { color: #82071e; font-weight: 600; margin-left: .35rem; }
-    .registry-summary small { display: block; color: var(--ha-ops-muted-text, #57606a); }
-    .raw-registry-diff { margin-top: .75rem; }
-    [role="status"] { padding: .75rem; color: var(--ha-ops-muted-text, #57606a); }
-    @media (max-width: 700px) {
-      .summary-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
-      .path, .choice { justify-content: flex-start; }
-      .path { flex-wrap: wrap; }
-      vaadin-button { width: fit-content; }
-    }
-  `;
-  constructor() {
-    super();
-    this.path = "";
-    this.cursor = null;
-    this.contentKey = "";
-    this.generation = 0;
-    this.expanded = false;
-    this.diff = "";
-    this.semantic = null;
-    this.diffState = "idle";
-    this.selected = false;
-    this.choice = "";
-    this.conflict = false;
-    this.direction = "apply";
-    this.running = false;
-    this.wrapLines = true;
-    this.diffRequestId = 0;
-  }
-  willUpdate(changed) {
-    const cursorChanged = changed.has("cursor") && cursorKey(changed.get("cursor")) !== cursorKey(this.cursor);
-    const pathChanged = changed.has("path") && changed.get("path") !== this.path;
-    if (cursorChanged || changed.has("generation") || pathChanged || changed.has("contentKey")) {
-      this.diffRequestId += 1;
-      this.expanded = false; this.diff = ""; this.semantic = null; this.diffState = "idle";
-    }
-  }
-  render() {
-    return html`
-      <vaadin-details
-        .opened=${this.expanded}
-        ?disabled=${this.running}
-        @opened-changed=${this.onOpenedChanged}>
-        <vaadin-details-summary slot="summary" aria-label=${`${this.path} ${this.expanded ? TEXT.collapse : TEXT.expand}`}>
-          <div class="summary-row">
-            <div class="path">
-              <vaadin-checkbox
-                label=${TEXT.includeFile || "Include file"}
-                aria-label=${`${TEXT.includeFile || "Include file"} ${this.path}`}
-                .checked=${this.selected}
-                ?disabled=${this.running}
-                @click=${this.stopTogglePropagation}
-                @keydown=${this.stopKeyboardTogglePropagation}
-                @change=${this.onSelectChange}></vaadin-checkbox>
-              <code>${this.path}</code>
-            </div>
-            <div
-              class="choice"
-              role="group"
-              aria-label=${`${TEXT.versionChoice || "Version choice"} ${this.path}`}
-              @click=${this.stopTogglePropagation}
-              @keydown=${this.stopKeyboardTogglePropagation}>
-              <vaadin-button
-                theme="secondary small"
-                aria-pressed=${String(this.wrapLines)}
-                @click=${this.onWrapToggle}>
-                ${this.wrapLines ? TEXT.unwrapLines || "Unwrap Lines" : TEXT.wrapLines || "Wrap Lines"}
-              </vaadin-button>
-              ${this.choiceButton("ha", TEXT.useHaVersion)}
-              ${this.choiceButton("git", TEXT.useGitVersion)}
-            </div>
-          </div>
-        </vaadin-details-summary>
-        ${this.expanded ? this.diffState === "loaded"
-          ? this.semantic ? html`
-              <section class="registry-summary" aria-label=${TEXT.registryChanges || "Registry changes"}>
-                <h4>${TEXT.registryChanges || "Registry changes"}</h4>
-                <p>${TEXT.registryAdded || "Added"}: ${this.semantic.counts.added || 0} · ${TEXT.registryRemoved || "Removed"}: ${this.semantic.counts.removed || 0} · ${TEXT.registryChanged || "Changed"}: ${this.semantic.counts.changed || 0}</p>
-                <ul>${this.semantic.rows.map(row => html`<li>
-                  ${row.kind === "added" ? TEXT.registryAdded : row.kind === "removed" ? TEXT.registryRemoved : TEXT.registryChanged}: <code>${row.old_label ? `${row.old_label} → ${row.label}` : row.label}</code>
-                  ${row.review ? html`<span class="review">${TEXT.registryReview || "Review"}</span>` : nothing}
-                  ${row.fields.length ? html`<small>${(TEXT.registryFields || "Fields: {fields}").replace("{fields}", row.fields.join(", "))}</small>` : nothing}
-                </li>`)}</ul>
-                <vaadin-details class="raw-registry-diff">
-                  <vaadin-details-summary slot="summary">${TEXT.advancedRawDiff || "Advanced raw diff"}</vaadin-details-summary>
-                  <pre class=${this.wrapLines ? "wrap-lines" : ""} aria-label="Diff detail">${highlightedDiffLines(this.diff)}</pre>
-                </vaadin-details>
-              </section>`
-            : html`<pre class=${this.wrapLines ? "wrap-lines" : ""} aria-label="Diff detail">${highlightedDiffLines(this.diff)}</pre>`
-          : html`<div role="status">${this.diffState === "stale" ? TEXT.unavailableDiff : TEXT.loadingDiff}</div>`
-          : nothing}
-      </vaadin-details>
-    `;
-  }
-  choiceButton(choice, label) {
-    const pressed = this.choice === choice;
-    return html`
-      <vaadin-button
-        theme=${pressed ? "primary small" : "secondary small"}
-        aria-pressed=${String(pressed)}
-        ?disabled=${this.running || !this.selected}
-        @click=${() => this.dispatchChoice(choice)}>
-        ${label}
-      </vaadin-button>
-    `;
-  }
-  async setExpanded(expanded) {
-    const requestId = ++this.diffRequestId;
-    this.expanded = expanded;
-    if (!expanded || this.diffState === "loaded") return;
-    const cursor = JSON.stringify(this.cursor);
-    const path = this.path;
-    const generation = this.generation;
-    const contentKey = this.contentKey;
-    this.diffState = "loading";
-    try {
-      const response = await fetch(`diff-get?cursor=${encodeURIComponent(cursor)}&path=${encodeURIComponent(path)}`);
-      const payload = await response.json();
-      if (!this.isConnected || requestId !== this.diffRequestId || !this.expanded || cursor !== JSON.stringify(this.cursor) || path !== this.path
-        || generation !== this.generation || contentKey !== this.contentKey) return;
-      if (!payload.ok || Number(this.cursor?.generation) !== Number(this.generation)) throw new Error("stale");
-      this.diff = payload.diff;
-      this.semantic = payload.semantic || null;
-      this.diffState = "loaded";
-    } catch (_error) {
-      if (!this.isConnected || requestId !== this.diffRequestId || !this.expanded || cursor !== JSON.stringify(this.cursor) || path !== this.path
-        || generation !== this.generation || contentKey !== this.contentKey) return;
-      this.diff = "";
-      this.semantic = null;
-      this.diffState = "stale";
-    }
-  }
-  onOpenedChanged = (event) => {
-    this.setExpanded(Boolean(event.detail?.value));
-  };
-  stopTogglePropagation = (event) => {
-    event.stopPropagation();
-  };
-  stopKeyboardTogglePropagation = (event) => {
-    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-  };
-  onSelectChange = (event) => {
-    const requested = Boolean(event.currentTarget.checked);
-    this.dispatchEvent(new CustomEvent("preview-select", {
-      bubbles: true,
-      composed: true,
-      detail: { path: this.path, selected: requested },
-    }));
-  };
-  onWrapToggle = (event) => {
-    event.stopPropagation();
-    this.dispatchEvent(new CustomEvent("preview-wrap-toggle", {
-      bubbles: true,
-      composed: true,
-      detail: { path: this.path, wrapLines: !this.wrapLines },
-    }));
-  };
-  dispatchChoice(choice) {
-    if (!choice || this.running || !this.selected) return;
-    this.dispatchEvent(new CustomEvent("preview-resolve", {
-      bubbles: true,
-      composed: true,
-      detail: { path: this.path, choice },
-    }));
-  }
-}
-customElements.define("ha-ops-preview-file", HaOpsPreviewFile);
-
-class HaOpsPreview extends LitElement {
-  static properties = {
-    state: { type: Object },
-    direction: { type: String },
-    running: { type: Boolean },
-    generatedAt: { type: String },
-    finalBlocked: { type: Boolean },
-    backendVersion: { type: String },
-    selectedPaths: { state: true },
-    resolutions: { state: true },
-    submitted: { state: true },
-    dismissedRefusalId: { state: true },
-    wrapByPath: { state: true },
-    previewIdentityKey: { state: true },
-    commitSubject: { state: true },
-    defaultCommitSubject: { state: true },
-    commitSubjectPreviewIdentityKey: { state: true },
-  };
-  static styles = css`
-    :host { display: grid; gap: .65rem; margin-top: 1rem; min-width: 0; max-width: 100%; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
-    .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-    .files { display: grid; gap: .5rem; min-width: 0; max-width: 100%; }
-    footer { display: block; min-width: 0; max-width: 100%; }
-    .footer-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .5rem; min-width: 0; max-width: 100%; width: 100%; }
-    .footer-actions.apply-only { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-    .backup-warning { display: inline-flex; align-items: center; gap: .5rem; color: #92400e; margin-right: auto; min-width: 0; max-width: 100%; }
-    .backup-warning-message { min-width: 0; overflow-wrap: anywhere; }
-    ${previewDisabledButtonStyles}
-    vaadin-text-field.commit-subject { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
-    @media (max-width: 700px) {
-      header { align-items: stretch; }
-      .actions { justify-content: flex-start; }
-      .footer-actions { gap: .4rem; }
-    }
-  `;
-  constructor() {
-    super();
-    this.state = {};
-    this.direction = "apply";
-    this.running = false;
-    this.finalBlocked = false;
-    this.backendVersion = "";
-    this.selectedPaths = [];
-    this.resolutions = {};
-    this.submitted = false;
-    this.dismissedRefusalId = null;
-    this.wrapByPath = {};
-    this.previewIdentityKey = "";
-    this.commitSubject = "";
-    this.defaultCommitSubject = "";
-    this.commitSubjectPreviewIdentityKey = "";
-  }
-  get paths() { return this.direction === "save" ? this.state.last_save_preview_paths || [] : this.state.last_preview_paths || []; }
-  get cursor() { return this.direction === "save" ? this.state.last_save_diff_cursor : this.state.last_diff_cursor; }
-  get conflictPaths() { return this.direction === "save" ? this.state.last_save_preview_conflict_paths || [] : this.state.last_preview_conflict_paths || []; }
-  get finalCommand() { return this.direction === "save" ? "save" : "apply"; }
-  get finalLabel() { return this.direction === "save" ? TEXT.save : TEXT.apply; }
-  willUpdate() {
-    const identityKey = JSON.stringify([previewContentKey(this.state, this.direction), this.backendVersion]);
-    if (identityKey !== this.previewIdentityKey) {
-      this.previewIdentityKey = identityKey;
-      this.wrapByPath = {};
-      this.selectedPaths = [];
-      this.resolutions = {};
-      this.submitted = false;
-      this.dismissedRefusalId = null;
-    }
-    if (this.direction === "save" && identityKey !== this.commitSubjectPreviewIdentityKey) {
-      this.commitSubjectPreviewIdentityKey = identityKey;
-      this.defaultCommitSubject = this.state.last_save_commit_subject || "";
-      this.commitSubject = this.defaultCommitSubject;
-    }
-  }
-  isSelected(path) { return new Set(this.selectedPaths).has(path); }
-  isConflict(path) { return new Set(this.conflictPaths).has(path); }
-  isWrapped(path) { return this.wrapByPath[path] !== false; }
-  allCurrentPathsWrapped() { return this.paths.length > 0 && this.paths.every((path) => this.isWrapped(path)); }
-  choiceFor(path) { return this.resolutions[path] || ""; }
-  effectiveChoice(path) {
-    const explicit = this.choiceFor(path);
-    if (explicit) return explicit;
-    if (this.direction === "save" && this.isConflict(path) && this.isSelected(path)) return "";
-    return this.direction === "save" ? "ha" : "git";
-  }
-  selectedConflictChoicesMissing() {
-    if (this.direction !== "save") return false;
-    const selected = new Set(this.selectedPaths);
-    return this.conflictPaths.some((path) => selected.has(path) && !this.resolutions[path]);
-  }
-  isFinalActionDisabled() {
-    return this.running || this.finalBlocked || !this.selectedPaths.length || this.selectedConflictChoicesMissing();
-  }
-  render() {
-    if (!this.paths.length) return nothing;
-    return html`
-      <header>
-        <div><h3>${this.direction === "save" ? TEXT.savePreview : TEXT.applyPreview}</h3>
-          ${this.generatedAt ? html`<small>${TEXT.generatedAt} ${this.generatedAt}</small>` : nothing}</div>
-        <div class="actions">
-          <vaadin-button theme="secondary" @click=${() => this.wrapAll(!this.allCurrentPathsWrapped())}>
-            ${this.allCurrentPathsWrapped() ? TEXT.unwrapAllLines || "Unwrap All Lines" : TEXT.wrapAllLines || "Wrap All Lines"}
-          </vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${this.running} @click=${() => this.selectAll(true)}>${TEXT.selectAll}</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${this.running} @click=${() => this.selectAll(false)}>${TEXT.selectNone}</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${this.running} @click=${() => this.setAll(true)}>${TEXT.expandAll}</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${this.running} @click=${() => this.setAll(false)}>${TEXT.collapseAll}</vaadin-button>
-        </div>
-      </header>
-      <div class="files">
-        ${this.paths.map((path) => html`<ha-ops-preview-file
-          data-testid="preview-file" .path=${path} .cursor=${this.cursor}
-          .contentKey=${this.previewIdentityKey}
-          .generation=${Number(this.state.operation_generation || 0)}
-          .direction=${this.direction}
-          .running=${this.running}
-          .wrapLines=${this.isWrapped(path)}
-          .selected=${this.isSelected(path)}
-          .conflict=${this.isConflict(path)}
-          .choice=${this.effectiveChoice(path)}
-          @preview-select=${this.onPreviewSelect}
-          @preview-resolve=${this.onPreviewResolve}
-          @preview-wrap-toggle=${this.onPreviewWrapToggle}></ha-ops-preview-file>`)}
-      </div>
-      <footer>
-        <div class=${`footer-actions ${this.direction === "save" ? "" : "apply-only"}`}>
-          ${this.direction === "save" ? html`
-            <vaadin-text-field
-              id="save-commit-subject"
-              class="commit-subject"
-              .label=${TEXT.commitSubject || "Commit Subject:"}
-              .value=${this.commitSubject}
-              ?disabled=${this.running}
-              @input=${this.onCommitSubjectInput}></vaadin-text-field>
-          ` : nothing}
-          ${this.backupWarning ? html`
-            <span class="backup-warning" role="alert">
-              <ha-ops-status-badge class="backup-warning-badge" severity="warning" label="WARNING"></ha-ops-status-badge>
-              <span class="backup-warning-message">${TEXT.backupRequired.replace("{hours}", String(this.backupWarning.max_age_hours))}</span>
-            </span>
-          ` : nothing}
-          ${this.direction === "apply" && this.backupRefusal ? html`
-            <vaadin-button theme="secondary" ?disabled=${this.isFinalActionDisabled()} @click=${() => this.runFinalAction("acknowledge")}>
-              ${TEXT.acknowledgeBackup}
-            </vaadin-button>
-            <vaadin-button theme="primary" ?disabled=${this.isFinalActionDisabled()} @click=${() => this.runFinalAction("retry")}>
-              ${TEXT.retryApply}
-            </vaadin-button>
-          ` : html`
-            <vaadin-button theme="primary" ?disabled=${this.isFinalActionDisabled()} @click=${() => this.runFinalAction()}>
-              ${this.finalLabel}
-            </vaadin-button>
-          `}
-        </div>
-      </footer>
-    `;
-  }
-  wrapAll(wrapLines) {
-    const next = {};
-    for (const path of this.paths) next[path] = Boolean(wrapLines);
-    this.wrapByPath = next;
-  }
-  setAll(expanded) {
-    if (this.running) return;
-    for (const file of this.renderRoot.querySelectorAll("ha-ops-preview-file")) file.setExpanded(expanded);
-  }
-  get backupWarning() {
-    const refusal = this.state.apply_backup_refusal;
-    if (this.direction !== "apply" || !this.paths.length || !refusal?.operation_id
-      || refusal.generation !== Number(this.state.operation_generation || 0)
-      || !refusal.preview_identity) return null;
-    // Diagnostic display uses authoritative submitted identity, never the empty
-    // local draft on reload. Continuation still requires this page's submission.
-    const canonical = value => Array.isArray(value) ? value.map(canonical)
-      : value && typeof value === "object" ? Object.fromEntries(Object.entries(value)
-        .sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)])) : value;
-    return JSON.stringify(canonical(refusal.preview_identity)) === JSON.stringify(canonical(previewIdentity(this.state, "apply"))) ? refusal : null;
-  }
-  get backupRefusal() {
-    const refusal = this.backupWarning;
-    return this.submitted && refusal?.operation_id !== this.dismissedRefusalId ? refusal : null;
-  }
-  dismissContinuation() {
-    if (this.state.apply_backup_refusal) this.dismissedRefusalId = this.state.apply_backup_refusal.operation_id;
-    this.submitted = false;
-  }
-  selectAll(selected) {
-    if (this.running) return;
-    this.dismissContinuation();
-    this.selectedPaths = selected ? [...this.paths] : [];
-  }
-  onPreviewSelect = (event) => {
-    event.stopPropagation();
-    if (this.running || !this.paths.includes(event.detail.path)) return;
-    this.dismissContinuation();
-    const selected = new Set(this.selectedPaths);
-    if (event.detail.selected) selected.add(event.detail.path);
-    else selected.delete(event.detail.path);
-    this.selectedPaths = this.paths.filter((path) => selected.has(path));
-  };
-  onPreviewResolve = (event) => {
-    event.stopPropagation();
-    const { path, choice } = event.detail;
-    if (this.running || !this.paths.includes(path) || !["ha", "git"].includes(choice)) return;
-    this.dismissContinuation();
-    this.resolutions = { ...this.resolutions, [path]: choice };
-  };
-  onPreviewWrapToggle = (event) => {
-    event.stopPropagation();
-    this.wrapByPath = { ...this.wrapByPath, [event.detail.path]: Boolean(event.detail.wrapLines) };
-  };
-  onCommitSubjectInput = (event) => {
-    this.commitSubject = event.target.value;
-  };
-  runFinalAction(backupMode = "normal") {
-    if (this.isFinalActionDisabled() || (backupMode !== "normal" && !this.backupRefusal)) return;
-    const payload = this.direction === "save"
-      ? { commit_subject: this.commitSubject, default_commit_subject: this.defaultCommitSubject }
-      : {};
-    payload.preview_identity = previewIdentity(this.state, this.direction);
-    payload.selected_paths = [...this.selectedPaths];
-    payload.resolutions = { ...this.resolutions };
-    if (this.direction === "apply" && backupMode !== "normal") {
-      payload.backup_mode = backupMode;
-      payload.backup_refusal_id = this.backupRefusal.operation_id;
-    }
-    this.submitted = true;
-    this.running = true;
-    this.dispatchEvent(new CustomEvent("ha-ops-command", {
-      bubbles: true,
-      composed: true,
-      detail: { command: this.finalCommand, payload },
-    }));
-  }
-
-}
-customElements.define("ha-ops-preview", HaOpsPreview);
 
 function hasCommandInFlight(state, commands) {
   const runningStatuses = new Set(["accepted", "running", "failed_unknown"]);
@@ -1431,7 +930,6 @@ class HaOpsApp extends LitElement {
     acceptedCommandId: { type: String },
     uncertainCommandId: { type: String },
     clientError: { type: String },
-    managedTargetsOpen: { type: Boolean },
   };
 
   static styles = css`
@@ -1538,15 +1036,11 @@ class HaOpsApp extends LitElement {
     this.reconnectDelayMs = 1200;
     this.replayPending = true;
     this.queuedFrames = [];
-    this.internalDiffs = new Map();
-    this.conflictDiffs = new Map();
     this.shouldReconnect = false;
     this.acceptedCommandId = null;
     this.uncertainCommandId = null;
     this.commandIntent = null;
     this.clientError = "";
-    this.managedTargetsOpen = false;
-    this.previewSubmittedCommandId = null;
   }
 
   connectedCallback() {
@@ -1597,7 +1091,7 @@ class HaOpsApp extends LitElement {
 
   gitAccessBlocked() {
     return this.mutationBlocked() || Boolean(this.state.deleted_devices_pending_confirmation)
-      || Boolean(this.state.save_push_retry_pending) || this.versionMismatchOpen;
+      || this.versionMismatchOpen;
   }
 
   renderGitAccess() {
@@ -1619,104 +1113,13 @@ class HaOpsApp extends LitElement {
     </section>`;
   }
 
-  renderInternalIdsPreview(blocked) {
-    if (this.acceptedCommandId || this.uncertainCommandId || this.state.active_operation || this.isRunning()) return nothing;
-    const rows = this.state.last_internal_ids_rows || [];
-    if (!this.state.last_internal_ids_generated_at && !rows.length) return nothing;
-    return html`<section class="card wide" data-testid="internal-ids-preview-section">
-      <h2>${t("heading.actions_ids")}</h2>
-      <p>${t("label.generated_at")} ${this.view.display_times?.last_internal_ids_generated_at || this.state.last_internal_ids_generated_at || ""}</p>
-      <p>${(this.state.last_internal_ids_unresolved || []).length} ${t("label.unresolved")}</p>
-      ${(this.state.last_internal_ids_unresolved || []).map((item) => html`
-        <vaadin-details>
-          <vaadin-details-summary slot="summary">${item.alias || item.path || t("label.unresolved")}</vaadin-details-summary>
-          <p>${item.path || ""}: ${item.reason || ""}</p>
-        </vaadin-details>`)}
-      ${rows.map((row) => html`<vaadin-details @opened-changed=${(event) => {
-        if (event.detail.value) this.loadInternalIdDiff(row).catch((error) => this.handleCommandError(error));
-      }}>
-        <vaadin-details-summary slot="summary">
-          <vaadin-checkbox aria-label=${`${t("label.migrate")} ${row.path || ""}`}
-            .checked=${Boolean(row.selected)}
-            ?disabled=${blocked || !row.changes || !this.internalDiffs?.has(row.path)}
-            @change=${(event) => { const selected = checkboxRequest(event, row.selected);
-              this.issue("select_internal_ids", { preview_id: this.state.last_internal_ids_preview_id,
-                path: row.path, diff_sha256: row.diff_sha256, selected }); }}></vaadin-checkbox>
-          <code>${row.path || ""}</code>
-        </vaadin-details-summary>
-        <p>${row.changes || 0} ${t("label.candidates")}</p>
-        <p>${row.unresolved || 0} ${t("label.unresolved")}</p>
-        ${this.internalDiffs?.has(row.path) ? html`<pre>${this.internalDiffs.get(row.path)}</pre>` : html`<p>${t("notice.load_exact_diff")}</p>`}
-      </vaadin-details>`)}
-      ${this.actionButton("internal_ids_migrate", t("action.migrate_and_save"), {
-        disabled: blocked || !rows.some((row) => row.selected) ||
-          rows.some((row) => row.selected && !this.internalDiffs?.has(row.path)),
-        payload: { preview_id: this.state.last_internal_ids_preview_id,
-          selected: rows.filter((row) => row.selected).map((row) => ({ path: row.path, diff_sha256: row.diff_sha256 })) },
-        confirm: t("confirm.internal_ids_migrate"), theme: "primary",
-      })}
-    </section>`;
-  }
-
-  async loadInternalIdDiff(row) {
-    if (this.internalDiffs?.has(row.path) || !this.state.last_internal_ids_preview_id || this.mutationBlocked()) return;
-    const previewId = this.state.last_internal_ids_preview_id;
-    const response = await fetch(`internal-ids-diff-get?preview_id=${encodeURIComponent(previewId)}&path=${encodeURIComponent(row.path)}`);
-    const payload = await response.json();
-    if (!response.ok || !payload.ok || payload.diff_sha256 !== row.diff_sha256 || previewId !== this.state.last_internal_ids_preview_id) {
-      throw new Error(payload.message || "Internal IDs preview changed. Run Check actions IDs again.");
-    }
-    this.internalDiffs.set(row.path, payload.diff);
-    this.requestUpdate();
-  }
-
-  toggleAddon(slug, checked) {
-    const selected = new Set(this.view.selected_addons || []);
-    if (checked) selected.add(slug);
-    else selected.delete(slug);
-    this.issue("addons", { addon: [...selected] });
-  }
-
-  reconcileSelections() {
-    const internalKey = this.state.last_internal_ids_preview_id || "";
-    if (internalKey !== this.internalSelectionKey) {
-      this.internalSelectionKey = internalKey;
-      this.internalDiffs = new Map();
-    }
-    const conflictKey = `${this.state.operation_generation || 0}:${JSON.stringify(this.state.conflicts || [])}`;
-    if (conflictKey !== this.conflictSelectionKey) {
-      this.conflictSelectionKey = conflictKey;
-      this.conflictDiffs = new Map();
-    }
-  }
-
-  async loadConflictDiff(path) {
-    if (this.conflictDiffs.has(path) || this.mutationBlocked()) return;
-    const generation = Number(this.state.operation_generation || 0);
-    const conflictKey = this.conflictSelectionKey;
-    const currentState = this.state;
-    const currentDiffs = this.conflictDiffs;
-    const response = await fetch(`conflict-diff-get?generation=${generation}&path=${encodeURIComponent(path)}`);
-    const payload = await response.json();
-    if (Number(this.state.operation_generation || 0) !== generation
-      || this.conflictSelectionKey !== conflictKey
-      || this.state !== currentState || this.conflictDiffs !== currentDiffs
-      || !this.state.conflicts?.includes(path) || this.mutationBlocked()) return;
-    if (!response.ok || !payload.ok || payload.generation !== generation) {
-      throw new Error(payload.message || t("error.git_conflict_path_not_pending"));
-    }
-    this.conflictDiffs.set(path, payload.diff);
-    this.requestUpdate();
-  }
-
   render() {
     if (!Object.keys(this.view || {}).length) {
       return html`<main><section class="card wide" role="status"><h1>HA Ops</h1><p>Loading…</p></section></main>`;
     }
     const blocked = this.mutationBlocked();
     const pending = Boolean(this.state.deleted_devices_pending_confirmation);
-    const saveRetry = Boolean(this.state.save_push_retry_pending);
-    const controlsBlocked = blocked || pending || saveRetry;
+    const controlsBlocked = blocked || pending;
     const status = pending ? "pending decision" : this.state.last_status || "idle";
     const displayedStatus = this.connection === "unknown" ? "unknown" : status === "success" ? TEXT.statusDone || "done" : status;
     return html`
@@ -1728,45 +1131,14 @@ class HaOpsApp extends LitElement {
               <ha-ops-status-badge .severity=${status} .label=${displayedStatus} data-status-code=${status} data-connection-state=${this.connection} data-testid="status-badge"></ha-ops-status-badge>
               <ha-ops-status-badge severity="version" .label=${this.backendVersion || ""} data-testid="version-badge"></ha-ops-status-badge>
             </div></div>
-            <p>${t("site.description")}</p>
+            <p>Review and publish selected changes with the native Git workflow.</p>
             <dl>
               <dt>${t("field.branch")}</dt><dd><code>${this.view.branch || ""}</code></dd>
-              <dt>${t("field.manifest")}</dt><dd><code>${this.view.manifest || ""}</code></dd>
               <dt>${t("field.auth_mode")}</dt><dd>${this.view.auth_mode || ""}</dd>
               <dt>${t("field.last_run")}</dt><dd>${this.view.display_times?.last_run_at || this.state.last_run_at || ""}</dd>
             </dl>
             <p id="client-status" class="client-status" role="status">${this.clientError}</p>
-            ${this.state.post_apply_save_recommended ? html`<div class="post-apply-alert" role="status">
-              <strong>${t("notice.post_apply_save_title")}</strong>
-              <span>${t("notice.post_apply_save")}</span>
-            </div>` : nothing}
             <div class="actions">
-              <section class="action-section"><h2>${t("heading.ha_to_git")}</h2><div class="action-row">
-                ${this.actionButton("save_preview", this.state.post_apply_save_recommended ? t("action.review_post_apply_save") : t("action.preview_save"),
-                  { disabled: controlsBlocked, theme: this.state.post_apply_save_recommended ? "warning" : "secondary" })}
-              </div>
-              ${this.state.post_apply_save_recommended ? html`<p class="muted">${t("notice.post_apply_save_button")}</p>` : nothing}
-              <vaadin-checkbox .label=${t("label.include_redundant_data")} .checked=${Boolean(this.state.include_redundant_data)} ?disabled=${controlsBlocked}
-                @change=${(event) => { const requested = checkboxRequest(event, this.state.include_redundant_data);
-                  this.issue("include_redundant_data", requested ? { include_redundant_data: "on" } : {}); }}>
-              </vaadin-checkbox></section>
-              <section class="action-section"><h2>${t("heading.git_to_ha")}</h2><div class="action-row">
-                ${this.state.preview_backup_refusal ? html`
-                  ${this.previewSubmittedCommandId === this.state.preview_backup_refusal.operation_id ? this.actionButton("preview", "Continue Preview Without a Fresh Backup", {
-                    disabled: controlsBlocked, theme: "secondary", payload: { preview_backup_mode: "continue", preview_backup_refusal_id: this.state.preview_backup_refusal.operation_id },
-                  }) : nothing}
-                  ${this.actionButton("preview", "Retry Preview Git to HA", { disabled: controlsBlocked, theme: "primary",
-                    payload: { preview_backup_mode: "retry", preview_backup_refusal_id: this.state.preview_backup_refusal.operation_id } })}
-                ` : this.actionButton("preview", t("action.preview_apply"), { disabled: controlsBlocked })}
-              </div>
-              ${this.state.preview_backup_refusal ? html`<div data-testid="preview-backup-warning" role="status">
-                <ha-ops-status-badge class="backup-warning-badge" severity="warning" label="WARNING"></ha-ops-status-badge>
-                <p>No fresh system backup found within ${this.state.preview_backup_refusal.max_age_hours} hour(s).</p>
-                <p>Preview has not been built. You can continue to review changes; Apply will check the backup again.</p>
-              </div>` : nothing}</section>
-              <section class="action-section"><h2>${t("heading.reset_git_state")}</h2><div class="action-row">
-                ${this.actionButton("reset_git_state", t("action.reset_git_state"), { disabled: controlsBlocked, confirm: t("confirm.reset_git_state") })}
-              </div></section>
               <section class="action-section"><h2>${t("heading.disk_usage")}</h2><div class="action-row">
                 ${this.actionButton("disk_usage", t("action.check_disk_usage"), { disabled: controlsBlocked })}
                 ${this.actionButton("docker_build_cache_prune", t("action.clear_docker_build_cache"), {
@@ -1775,17 +1147,12 @@ class HaOpsApp extends LitElement {
                 })}
               </div></section>
               ${!this.view.docker_build_cache?.available ? html`<p class="muted" role="status">${this.view.docker_build_cache?.reason || ""} ${this.view.docker_build_cache?.remedy || ""}</p>`
-                : saveRetry ? html`<p class="muted" role="status">${t("docker_prune.disabled.save_retry")}</p>`
-                  : this.state.docker_build_cache_prune_fence ? html`<p class="muted" role="status">${t("docker_prune.disabled.fence")}</p>` : nothing}
+                : this.state.docker_build_cache_prune_fence ? html`<p class="muted" role="status">${t("docker_prune.disabled.fence")}</p>` : nothing}
               <section class="action-section"><h2>${t("heading.deleted_devices")}</h2><div class="action-row">
                 ${this.actionButton("deleted_devices_preview", t("action.check_deleted_devices"), { disabled: controlsBlocked })}
               </div></section>
               <section class="action-section"><h2>${t("heading.retained_devices")}</h2><div class="action-row">
                 ${this.actionButton("retained_devices_preview", t("action.check_retained_devices"), { disabled: controlsBlocked })}
-              </div></section>
-              <section class="action-section"><h2>${t("heading.actions_ids")}</h2>
-                <p class="muted">${t("notice.internal_ids_flow")}</p><div class="action-row">
-                ${this.actionButton("internal_ids_preview", t("action.check_actions_ids"), { disabled: controlsBlocked })}
               </div></section>
             </div>
           </section>
@@ -1809,49 +1176,6 @@ class HaOpsApp extends LitElement {
               <p>${t("recovery.snapshot_available", { value: t(this.state.active_operation.evidence.optional_snapshot_available ? "text.yes" : "text.no") })}</p>` : nothing}
             ${this.state.active_operation.evidence?.affected_targets?.length ? html`
               <p>${t("label.affected_targets").replace("{targets}", this.state.active_operation.evidence.affected_targets.join(", "))}</p>` : nothing}
-            ${this.state.active_operation.ack_available ? this.actionButton(
-              "acknowledge_recovery", t("action.acknowledge_recovery"), {
-                payload: { operation_id: this.state.active_operation.command_id,
-                  evidence_token: this.state.active_operation.evidence_token },
-                confirm: t("confirm.acknowledge_recovery"),
-              },
-            ) : nothing}
-            ${this.state.active_operation.retry_available ? this.actionButton(
-              "retry_interrupted_save", t("action.retry_interrupted_save"), {
-                payload: { operation_id: this.state.active_operation.command_id,
-                  evidence_token: this.state.active_operation.evidence_token },
-                confirm: t("confirm.retry_interrupted_save"),
-              },
-            ) : nothing}
-          </section>` : nothing}
-        ${this.state.conflicts?.length && !this.state.active_operation ? html`
-          <section class="card wide" data-testid="git-conflicts" role="group" aria-label=${t("heading.git_conflicts")}>
-            <h2>${t("heading.git_conflicts")}</h2>
-            <p>${this.state.conflict_type === "save_unknown_base"
-              ? t("notice.conflict_resolution", { ha_choice: t("action.use_ha_version"), git_choice: t("action.use_git_version") })
-              : t("message.resolve_git_conflicts")}</p>
-            ${(this.state.conflicts || []).map((path) => html`
-              <vaadin-details @opened-changed=${(event) => {
-                if (event.detail.value) this.loadConflictDiff(path).catch((error) => this.handleCommandError(error));
-              }}>
-                <vaadin-details-summary slot="summary"><code>${path}</code></vaadin-details-summary>
-                ${this.conflictDiffs.has(path) ? html`<pre aria-label=${t("title.conflict_diff")}>${this.conflictDiffs.get(path)}</pre>`
-                  : html`<p>${t("message.loading_diff")}</p>`}
-                <div class="action-row">
-                  ${this.actionButton("resolve_conflict", t("action.use_git_version"), {
-                    disabled: controlsBlocked || !this.conflictDiffs.has(path), payload: { path, choice: "git" },
-                  })}
-                  ${this.actionButton("resolve_conflict", t("action.use_ha_version"), {
-                    disabled: controlsBlocked || !this.conflictDiffs.has(path), payload: { path, choice: "ha" },
-                  })}
-                </div>
-              </vaadin-details>`)}
-            ${this.state.conflict_type === "save_unknown_base" ? this.actionButton(
-              "approve_save_conflicts", t("action.use_ha_for_all_conflicts"), {
-                disabled: controlsBlocked || this.state.conflicts.some((path) => !this.conflictDiffs.has(path)),
-                confirm: t("action.use_ha_for_all_conflicts"),
-              },
-            ) : nothing}
           </section>` : nothing}
         ${this.view.docker_prune_recovery && this.view.docker_prune_recovery.kind !== "idle" ? html`
           <section class="card wide" role="alert" data-testid="docker-prune-recovery">
@@ -1874,29 +1198,7 @@ class HaOpsApp extends LitElement {
             ) : nothing}
           </section>` : nothing}
         <div id="reactive-previews" data-testid="reactive-previews">${this.previewTemplate()}</div>
-        ${this.renderInternalIdsPreview(controlsBlocked)}
         ${this.renderGitAccess()}
-        <section class="card wide" data-testid="managed-targets-section"><h2>${t("heading.managed_targets")}</h2>
-          <p>${t("notice.managed_targets")}</p>
-          <vaadin-details .opened=${this.managedTargetsOpen}
-            @opened-changed=${(event) => { this.managedTargetsOpen = event.detail.value; }}>
-            <vaadin-details-summary slot="summary">${t("label.show_managed_targets")}</vaadin-details-summary>
-            <div class="table-scroll"><table class="managed-targets-table"><thead><tr><th>${t("label.managed")}</th><th>${t("label.target")}</th><th>${t("label.type")}</th><th>${t("label.source")}</th></tr></thead><tbody>
-            ${(this.view.targets || []).map((target) => html`<tr><td></td><td><code>${target.id || ""}</code></td><td>${target.type || ""}</td><td>${target.source || ""}</td></tr>`)}
-            ${(this.view.addons || []).map((addon) => html`<tr><td><vaadin-checkbox aria-label=${`${t("label.managed")} ${addon.name}`}
-              .checked=${(this.view.selected_addons || []).includes(addon.slug)} ?disabled=${controlsBlocked}
-              @change=${(event) => { const requested = checkboxRequest(event, (this.view.selected_addons || []).includes(addon.slug));
-                this.toggleAddon(addon.slug, requested); }}></vaadin-checkbox></td><td>${addon.name}</td><td>${t("label.addon")}</td><td>${addon.slug}</td></tr>`)}
-            </tbody></table></div>
-          </vaadin-details>
-        </section>
-        <section class="card wide"><h2>${t("heading.release_snapshots")}</h2>
-          <p>${t("notice.release_snapshots")}</p>
-          ${(this.view.releases || []).map((release) => html`<div class="action-row">
-            <code>${release.name}</code><span>${release.created_at || ""}</span>
-            ${this.actionButton("rollback", t("action.rollback"), { disabled: controlsBlocked, payload: { release: release.name }, confirm: t("confirm.rollback") })}
-          </div>`)}
-        </section>
       </main>
       <vaadin-confirm-dialog
         .opened=${this.confirmOpen}
@@ -1943,13 +1245,6 @@ class HaOpsApp extends LitElement {
     sync();
   }
 
-  onCommand = (event) => {
-    event.stopPropagation();
-    const { command, payload } = event.detail || {};
-    this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload || {})
-      .catch((error) => this.handleCommandError(error));
-  };
-
   confirmMutation = () => {
     const command = this.confirmCommand;
     this.confirmOpen = false;
@@ -1959,7 +1254,7 @@ class HaOpsApp extends LitElement {
 
   async dispatchCommand(command, action, payload = {}) {
     // Fence synchronously, before a response or Lit's disabled rendering can arrive.
-    if (this.commandIntent || (["apply", "save"].includes(command) && this.mutationBlocked())
+    if (this.commandIntent
       || (command === "generate_key" && this.gitAccessBlocked())) return;
     const envelope = {
       command_id: uuid(),
@@ -1967,7 +1262,6 @@ class HaOpsApp extends LitElement {
       generation: Number(this.state.operation_generation || 0),
       payload: structuredClone(payload),
     };
-    if (command === "preview") this.previewSubmittedCommandId = envelope.command_id;
     const intent = { id: envelope.command_id, command, sent: false, recordSeen: false };
     this.commandIntent = intent;
     this.requestUpdate();
@@ -1987,9 +1281,6 @@ class HaOpsApp extends LitElement {
         this.reconcileAcceptedCommand();
         this.requestUpdate();
         if (TERMINAL_STATE_SYNC_COMMANDS.has(command)) await this.pollCommandState(envelope.command_id);
-        if (["preview", "save_preview"].includes(command)) {
-          await this.pollCommandState(envelope.command_id, 120000, 1000);
-        }
         return response;
       }
       if (WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED) {
@@ -2154,7 +1445,6 @@ class HaOpsApp extends LitElement {
     this.state = normalizePendingDeletedDevicesState(structuredClone(frame.state));
     this.clientError = "";
     this.reconcileAcceptedCommand();
-    this.reconcileSelections();
     this.revision = incomingRevision;
     return true;
   }
@@ -2176,7 +1466,6 @@ class HaOpsApp extends LitElement {
     }
     this.state = normalizePendingDeletedDevicesState({ ...this.state, ...(frame.patch || {}) });
     this.reconcileAcceptedCommand();
-    this.reconcileSelections();
     if (frame.view) this.view = frame.view;
     if (frame.text) {
       TEXT = Object.fromEntries(Object.entries(TEXT_KEYS).map(([name, key]) => [name, frame.text[key] || key]));
@@ -2255,39 +1544,9 @@ class HaOpsApp extends LitElement {
     if (record?.status === "terminal") this.acceptedCommandId = null;
   }
 
-  isPreviewGenerationRunning() {
-    const runningStatuses = new Set(["accepted", "running", "failed_unknown"]);
-    if (["preview", "save_preview"].includes(this.state.last_action) && this.state.last_status === "running") return true;
-    return Object.values(this.state.command_records || {})
-      .some((record) => ["preview", "save_preview"].includes(record.command) && runningStatuses.has(record.status));
-  }
-
   previewTemplate() {
-    const hasApplyPaths = Boolean(this.state.last_preview_paths?.length);
-    const hasSavePaths = Boolean(this.state.last_save_preview_paths?.length);
-    const previewRunning = this.isPreviewGenerationRunning();
-    const cleanupRunning = hasCommandInFlight(this.state, ["deleted_devices_preview", "retained_devices_preview", "deleted_devices_delete", "retained_devices_delete", "internal_ids_preview", "internal_ids_migrate"]);
-    const pendingDeletedCleanup = Boolean(this.state.deleted_devices_pending_confirmation);
-    const hasDeletedPreview = Boolean(this.state.last_deleted_devices_generated_at);
-    const hasRetainedPreview = Boolean(this.state.last_retained_devices_generated_at);
-    const visible = hasApplyPaths || hasSavePaths || previewRunning || hasDeletedPreview || hasRetainedPreview || cleanupRunning || pendingDeletedCleanup;
-    if (!visible) return nothing;
-    const loading = previewRunning && !hasApplyPaths && !hasSavePaths;
-    return html`
-      ${this.renderDeletedPreview(cleanupRunning)}
-      ${this.renderRetainedPreview(cleanupRunning)}
-      <section class="card wide" data-testid="diff-section">
-        <h2>${TEXT.changeList}</h2>
-        ${loading
-          ? html`<div role="status">${TEXT.loadingPreviewDiff || "Loading Diff..."}</div>`
-          : html`
-              ${hasApplyPaths ? html`<ha-ops-preview data-testid="preview" .state=${this.state} .running=${this.previewEditBlocked()} .finalBlocked=${this.mutationBlocked()} .backendVersion=${this.backendVersion} .generatedAt=${this.view.display_times?.last_diff_generated_at || ""} direction="apply"
-                @ha-ops-command=${this.onCommand}></ha-ops-preview>` : nothing}
-              ${hasSavePaths ? html`<ha-ops-preview data-testid="preview" .state=${this.state} .running=${this.previewEditBlocked()} .finalBlocked=${this.mutationBlocked()} .backendVersion=${this.backendVersion} .generatedAt=${this.view.display_times?.last_save_diff_generated_at || ""} direction="save"
-                @ha-ops-command=${this.onCommand}></ha-ops-preview>` : nothing}
-            `}
-      </section>
-    `;
+    const running = hasCommandInFlight(this.state, ["deleted_devices_preview", "retained_devices_preview", "deleted_devices_delete", "retained_devices_delete"]);
+    return html`${this.renderDeletedPreview(running)}${this.renderRetainedPreview(running)}`;
   }
 
   renderDeletedPreview(cleanupRunning) {
