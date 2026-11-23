@@ -1,5 +1,40 @@
 # Native MVP implementation progress
 
+## Actual HAOS installed qualification — 2026-11-23
+
+The prior runtime/helper audit is committed in ed5ddbb. Root installed exact
+current 2.6.5 on the existing HA Ops Lab; all 33 installed App/run/config files
+match. Actual public Generate Key/encrypted source preparation, explicit own
+folder configuration/raw Preview and blocked changed-parent evidence passed on
+real HAOS mounts. The four base YAML files were already empty before install;
+root-approved official-template initialization through fresh public Review/
+Confirm ordinary Apply passed real Supervisor configuration check and YAML
+reload, preserving current attributes, ordinary index and unselected fixture.
+Backup remained required/missing and was explicitly acknowledged, never bypassed.
+
+The [current ledger](native-mvp-lab-qualification.md#actual-installed-haos-app--current-qualification)
+records actual 2.x versus prior copied 3.x and standalone helper limits. Core-stop
+access FAILED: App stayed running but fresh/reloaded/session/WebSocket ingress
+paths reset while Core was stopped. Root verified Core/App/HTTP200 restoration;
+later guest RPC/HTTP access became unavailable for an unestablished reason.
+Root used existing explicit force-stop authorization, verified stopped and
+cold-started the same VM without disk/network/configuration changes. HAOS18.3
+boot/host HTTP200 returned; receiver exited255/new App container running were
+observed. This forced-recovery cold start is not the separately planned graceful
+App restart; exact persistence comparison still hit guest RPC timeout. Later
+HTTP and fresh read-only serial access again became nonresponsive, with cause
+unestablished. No further reboot/guest call is being attempted; exact resource
+cleanup remains an explicitly retained debt. The
+owned login browser is closed; transport evidence uses an authorized API-issued
+ingress session, with no rendered authenticated-browser outage pass claimed.
+
+No App/lifecycle/channel code changed. Core restart, .storage and App-service
+classes remain disabled; material recovery-channel choice and missing native
+service implementation remain open. The accepted local count stays 30/35
+(85.7%, unweighted), task 6 IN_PROGRESS. No full suite/modules/old SSH/helper or
+unrelated browser flow was repeated; installed source equivalence scopes reuse.
+Independent review and delivery status are recorded in the audit.
+
 ## Runtime qualification correction 2 — source-file identity disjointness
 
 Correction1's exact-mode family is closed. Two independent reviewers found one

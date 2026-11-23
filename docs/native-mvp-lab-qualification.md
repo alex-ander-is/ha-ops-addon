@@ -1,12 +1,91 @@
 # Isolated runtime qualification — November 23, 2026
 
-This records the current App/container evidence for M02/M05/M22/M31 and the
-remaining M27 access and implementation gate. It does not qualify an installed
-HAOS App, a production upgrade or a release. The prior native-only audit is
-closed in baseline `8249697`: M32–M34's API/Vaadin retirement is delivered.
-The accepted local implementation boundary is 30/35 M steps (85.7%, unweighted);
-M02/M05/M22/M27/M31 remain separately qualified/partial below. Task 6 remains
-IN_PROGRESS; the deferred device replacement feature is unchanged.
+This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
+Colima/current-image and copied-version 3.x proofs. The accepted local boundary
+remains 30/35 M steps (85.7%, unweighted); task 6 stays IN_PROGRESS. Neither the
+remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
+The prior native-only/runtime audits are committed; historical pending-review
+wording below describes those intervals and does not reopen them.
+
+## Actual installed HAOS App — current qualification
+
+The existing isolated HA Ops Lab was observed on HAOS 18.3/kernel 6.18.52,
+Supervisor 2026.11.0 and Core 2026.10.4 on the existing guest port80 route.
+Root installed and started the exact current `local_ha_ops` 2.6.5 App from
+`ed5ddbb037282c97ac05791a77d697f17b32c6f5`. The installed image is
+`sha256:a9c35b9a15cab314b465591f096ba6450b645670b2a321d8c1e53cd701b9c6ef`;
+all 33 installed App/run/config source files match that commit. Git is 2.54.1 and
+Python 3.14.10. Actual writable `/data`, `/homeassistant` and `/addon_configs`
+mounts were observed. This is an installed Supervisor-managed App, unlike the
+earlier generic/container-only fixture. There is no shipping App code change
+in this evidence increment and no home HA/HAUI effect.
+
+Unknown old 2.4.1 store source and private data were preserved by root outside
+Supervisor scan roots before fresh installation; they were neither imported
+nor read for credentials or Git configuration. Effective fresh remote/manual
+key settings were verified empty before any source command. Root retains those
+originals and the installed lab App/VM; they are not disposable cleanup scratch.
+
+| Boundary | Actual installed proof | Remaining limit |
+| --- | --- | --- |
+| M05 configured SSH | Public Generate Key, then explicit public native_prepare against a new own upload-pack-only SSH receiver on the existing hassio network; standard trust established, source pinned, explicit folder configuration and raw Preview succeed | No published receiver port, user key/agent/remote or host-key bypass. Prior unchanged current-image changed-host/manual/lease proof is reused rather than repeated |
+| M02 mounted source/index/Preview | Own tracked source, ordinary external index and exact own fixture scope are observed through current public claims. A changed selected parent type is blocked with no eligible patch; ordinary index/selection and restored fixture remain exact | The response is a successful Preview containing blocked-path evidence, not necessarily a whole-command HTTP failure. An initial probe assertion expected the wrong shape; corrected only that negative case without repeating fetch |
+| M22 actual safeguards and ordinary Apply | Actual backup classification is available/missing while require_fresh_backup stays true. A fresh public Review/Confirm Apply acknowledges that missing backup, uses no metadata/parent acknowledgment, preserves current UID/GID/0644 and unselected fixture/index, and finishes with real Supervisor validation and YAML reload | No backup was created or policy disabled. This qualifies ordinary approved-patch paths and current HA check/reload, not Core restart, stopped storage or App-service writes |
+| M31 current 2.x persistence | Root's normal option-materialization App restart retains the new generated key; installed 2.6.5 has no destructive 3.x journal. Native source/scope/index/prepared and non-content key/trust baseline metadata witnesses were captured for a later restart comparison | A forced VM power-cycle later cold-started a new App container with the receiver observed down; the exact persistence comparison remains blocked by guest RPC timeout. No installed destructive 3.x upgrade or production old-container handoff is claimed; copied-version/helper evidence remains separately labeled |
+| M27 access gate | Before outage an authorized ingress session returned shell/state200 and App WebSocket ready. With only Core stopped and App still running, existing-session reload/status, new navigation/session and WebSocket reconnect reset; old WebSocket closed | Gate FAILED. This is an authorized API-issued session/transport proof, not a rendered authenticated-browser outage pass; the owned login browser is closed. No lifecycle guard was lifted and no new listener/auth channel was implemented |
+
+The four base Lab YAML files were already empty before installation. A real
+Core configuration check returned 400/NoneType validation failure for that old
+fixture; no App permission/source defect was established. Root approved exact
+minimal mappings/lists from the installed official Core template, retaining
+`http.server_port:80` and existing automation/script/scene includes. Only the
+own bare source was advanced; the live files were initialized through the
+existing public Refresh, explicit homeassistant folder confirmation, Preview,
+fresh Review and single Confirm ordinary Apply. All 4 selected outputs match
+the approved template, current numeric attributes and the unselected own fixture
+remain exact, and Apply returned `Apply validated` with no recovery fence.
+No direct base-file bootstrap, disabled backup check or mocked Supervisor was
+used. These intentional lab initialization files remain useful lab state.
+
+### Chronology and current access/cleanup uncertainty
+
+Root's finally receipt verified Core and App running and HTTP200 restored after
+the bounded outage. Later official guest RPC and host HTTP probes timed out;
+the VM initially remained started. The later cause is unestablished and is not
+attributed to an App defect or VM damage. Under existing explicit user force-stop
+authorization, root verified the same lab VM stopped and cold-started it without
+disk/network/configuration changes. HAOS18.3 boot and host HTTP200 returned;
+root observed the own receiver exited255 and a new App container running.
+This is a forced-VM-recovery cold start, not the separately planned graceful App
+restart. The one authorized exact persistence comparison again timed out in
+UTM's guest RPC; no comparison result or lost-state diagnosis is inferred.
+Subsequent host HTTP and a freshly identified read-only serial endpoint again
+failed to respond. Latest guest access is unavailable; no further reboot or
+guest call is authorized in this recorded interval.
+One earlier attempted stop of only the owned SSH receiver had timed out and was
+not replayed; its current stopped state was subsequently observed by root.
+Exact receiver/image/volume/context/fixture teardown remains pending guest access
+and root sequencing. Artifacts are retained, all developer guest calls are
+paused, and no completed cleanup is claimed.
+
+The own receiver uses one labeled container/image/volume without a host port or
+new network. The exact ownership and stop/removal manifest, approved consumed
+review summary, source/Apply/backup/capacity/restart-baseline results and verified
+redacted copies are retained in the active audit's `evidence/haos` directory.
+Raw keys/trust, options, authentication tokens, cookies, context archives and
+raw single-use review nonce are excluded from those durable evidence copies.
+Root owns Core/App/VM sequencing and any material recovery-channel decision.
+Restart/.storage/App-service guards and missing lifecycle/service mapping stay
+unchanged. No full suite, old engine module, unrelated browser or old SSH/helper
+matrix was repeated for this installed qualification.
+
+## Earlier Colima qualification — historical interval
+
+The following current-image/container evidence was recorded before HAOS became
+reachable. It did not itself qualify an installed HAOS App or production upgrade.
+M32–M34 had been delivered at baseline8249697; the later runtime/helper corrections
+are committed in ed5ddbb. All original runtime fidelity and copied-version limits
+remain applicable to reuse.
 
 ## Runtime and source binding
 
