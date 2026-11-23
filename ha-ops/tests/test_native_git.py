@@ -460,3 +460,41 @@ def test_native_ssh_environment_is_per_call_and_ambient_agents_are_removed(fixtu
     assert 'GIT_SSH_COMMAND' not in seen[1] and 'GIT_SSH_VARIANT' not in seen[1]
     assert all(not key.startswith('SSH_') for env in seen for key in env)
     assert seen[0].get('HOME')==os.environ.get('HOME')
+
+
+@pytest.mark.parametrize('remote_form', ['ssh://git@fixture.invalid:2222/owned/repo.git', 'git@fixture.invalid:/owned/repo.git'])
+@pytest.mark.parametrize('variant', [
+    'original', 'redacted', 'remote_rejected', 'banner', 'extra_ref',
+    'wrong_candidate', 'wrong_ref', 'wrong_destination', 'truncated',
+    'bad_exit', 'cleanup_original', 'cleanup_redacted', 'https_redacted',
+])
+def test_ssh_lease_porcelain_redaction_keeps_exact_local_failure_proof(variant, remote_form):
+    g = NativeGit()
+    source, commit = 'a' * 40, 'b' * 40
+    remote = remote_form
+    destination = remote if variant in {'original', 'cleanup_original'} else remote.replace('git@', '')
+    transport = 'ssh'
+    if variant == 'https_redacted':
+        remote = 'https://git@fixture.invalid/owned/repo.git'
+        destination = 'https://fixture.invalid/owned/repo.git'
+        transport = 'https'
+    output = ('To ' + destination + '\n!\t' + commit + ':refs/heads/main\t[rejected] (stale info)\nDone\n').encode()
+    if variant == 'remote_rejected': output = output.replace(b'[rejected]', b'[remote rejected]')
+    if variant == 'banner': output = b'untrusted banner\n' + output
+    if variant == 'extra_ref': output += b'!\tother:refs/heads/other\t[rejected] (stale info)\n'
+    if variant == 'wrong_candidate': output = output.replace(commit.encode(), source.encode())
+    if variant == 'wrong_ref': output = output.replace(b'refs/heads/main', b'refs/heads/other')
+    if variant == 'wrong_destination': output = output.replace(b'fixture.invalid', b'foreign.invalid')
+    if variant == 'truncated': output = output[:-1]
+    failure = GitFailure('Git command failed', b'local stderr', output, 2 if variant == 'bad_exit' else 1)
+    if variant.startswith('cleanup_'): failure.cleanup_unverified = True
+    def raw(args, **kwargs):
+        if 'rev-list' in args: return (commit + ' ' + source + '\n').encode()
+        if 'merge-base' in args: return b''
+        raise failure
+    with mock.patch.object(g, '_publication_protocol', return_value=()), mock.patch.object(g, '_raw', raw):
+        with pytest.raises(GitFailure) as caught:
+            g.publish_child(remote, 'main', source, commit, transport)
+    assert isinstance(caught.value, native_git.PublicationLeaseRejected) == (variant in {'original', 'redacted'})
+    if variant not in {'original', 'redacted'}:
+        assert caught.value is failure  # retain original process uncertainty

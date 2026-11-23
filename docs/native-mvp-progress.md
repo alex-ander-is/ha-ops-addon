@@ -1,5 +1,61 @@
 # Native MVP implementation progress
 
+## Runtime qualification correction 2 — source-file identity disjointness
+
+Correction1's exact-mode family is closed. Two independent reviewers found one
+adjacent source-preservation class: a regular single-link file bind alias under
+separate parents could have original0400 changed by target normalization. The
+helper now retains all first stable source file and directory device/inode
+witnesses and rejects any target alias before preflight completion or mode effect,
+including cross-name equal-byte aliases. Persistent logical real-descriptor and
+actual Linux stable-bind refusal preserve original bytes/identity/UID/GID/fullmode;
+nearest ordinary canonical-mode/refusal controls still pass. Cold shared-fixture
+ownership observations remain separately unqualified; the actual effect proof
+uses explicit stable owner metadata before helper execution.
+
+Installed App/NativeGit/image/UI and prior runtime evidence are unchanged.
+Independent correction2 review is pending; no new full-module/suite/browser run,
+lifecycle enablement, production handoff or whole-MVP closure is claimed.
+
+## Runtime qualification correction 1 — exact handoff target modes
+
+Initial contract/integration review accepted the bounded partial candidate;
+failure review found successful handoffs could retain0400 new files under a
+restrictive umask or0500/sticky1700 private target directories. The helper now
+normalizes only known owned, preflight-qualified target descriptors to full
+0700/0600 and verifies readback, preserving originals and refusing unsafe targets,
+source aliases or unsupported exact modes. Registered mode-family guards, the
+three independent reproductions and nearest positive/refusal controls pass.
+A bounded cached-Linux mode-only probe additionally verified retained file4600
+before clearing it to0600; the initial host set-ID attempt remains unqualified.
+
+Installed App code/image/NativeGit and earlier encrypted SSH/default startup/
+transition/Apply/Restore/UI evidence are unchanged and reused. Independent
+correction review is pending; no full module/suite/browser repetition or new
+M-step/HAOS/M27/production-upgrade completion claim. Task 6 stays IN_PROGRESS.
+
+## Isolated runtime qualification — 2026-11-23
+
+The native-only API/Vaadin retirement audit is closed in baseline8249697;
+M32–M34 are delivered locally, bringing the accepted local boundary to 30/35
+(85.7%, unweighted). Earlier pending-review text below is historical.
+Current Alpine App/default s6 startup, real isolated encrypted SSH, copied-context
+3.x first start/restart and actual Linux mount/index/refusal/recovery effects now
+have [an explicit evidence ledger](native-mvp-lab-qualification.md). A standalone
+available-old-container SSH handoff helper is qualified against reconstructed
+historical 2.6.4 source, with its runtime fidelity and supported-shape limits.
+An actual Git 2.54.1 SSH porcelain username-redaction mismatch required a bounded
+publish_child classifier correction; exact failure framing and verified child
+cleanup remain mandatory. Strict nearest guards and rebuilt-image encrypted
+lease proof qualify this delta; unchanged image methods reuse prior proof.
+No shipped version or lifecycle gate changed for this slice.
+
+This candidate still requires independent review. Container evidence is not an
+installed HAOS App/production-upgrade proof. M27 additionally lacks native
+stop/start and installed-App mapping implementation; restart/.storage/App gates
+remain blocked while actual lab access/lifecycle qualification is unavailable.
+Task 6 stays IN_PROGRESS and no full-MVP/3.0 completion is claimed.
+
 ## Native-only correction 1 — standalone Docker admission
 
 Initial independent contract/archive and selected native/tool integration reviews

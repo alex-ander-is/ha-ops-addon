@@ -17,6 +17,44 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Current isolated runtime qualification
+
+Use the [acceptance/evidence ledger](docs/native-mvp-lab-qualification.md) for
+current Alpine image/source pins, actual default s6/run.sh startup, own encrypted
+SSH, Linux 3.x transition and explicit filesystem recovery effects. New code
+is the standalone pre-upgrade helper outside the App build context
+and the evidenced exact SSH porcelain username-redaction classification fix. Its
+selected actual historical-source-runtime checks cover exact/idempotent copying
+and collision/partial-pair/link/hardlink/mode refusal; existing engine proofs are
+reused while their source/runtime dependencies remain applicable. Initial
+reporter/probe-shape failures are retained separately from passing product effects.
+Strict positive/negative framing and process-cleanup uncertainty guards plus
+nearest Save remote-ahead/lease selectors qualify the bounded runtime delta. A
+rebuilt exact App image reruns only the actual encrypted publication refusals;
+unchanged methods/modules reuse the first image evidence. No full module, full
+repository suite or browser repetition is warranted by this delta. Actual HAOS
+ingress/Core-stop/Supervisor validation remains an explicit environment/implementation gate, never a fake-service pass.
+The prior native-only audit in baseline8249697 is closed; pending-review language
+in its historical evidence below does not reopen that accepted delivery.
+
+The initial independent failure review returned the helper exact-mode family.
+Persistent `test_native_transition.py` helper guards now cover restrictive umask,
+owner-only/sticky directory modes, exact source0400 preservation, unsafe destination
+and source-alias refusal, and unsupported mode readback. The three independent
+reproductions and nearest idempotent/collision/foreign controls passed; a bounded
+network-disabled cached-Linux mode-only proof establishes retained file4600 to0600.
+App/NativeGit/image/runtime proof is unchanged and reused; no framing40, encrypted
+SSH/startup/Apply/Restore/module/suite/browser repetition for this correction.
+
+Correction2 covers the adjacent stable single-link source-file bind alias:
+retain every original file/directory device+inode witness from initial stable
+reads, reject all same/cross-name target aliases before mode effects, and retain
+normal exact target modes. Select persistent real-descriptor alias/nearest mode
+and foreign/directory-alias guards plus the independent reproduction; one actual
+Linux bind refusal qualifies source bytes/identity/UID/GID/fullmode preservation.
+Earlier cold ownership observations are retained separately from the explicitly
+stable pre-helper baseline. Installed runtime and expensive proofs remain reused.
+
 ## Current native-only switch
 
 Follow the [public/caller contract](docs/native-mvp-native-only.md).
@@ -47,7 +85,9 @@ or a quality claim.
 ## Selectable groups
 
 Every Python test file belongs to one of these groups. Counts are collected
-pytest items including the preview decision guards (989 total); remaining
+pytest items at the accepted native-only cutover baseline, including preview
+decision guards (989 historical items; current collection is not claimed). New
+lease/helper regressions remain in the Native workflow group; remaining
 `subTest` loops exercise additional cases within some items.
 
 | Group | Files under `ha-ops/tests/` | Items | Coverage |

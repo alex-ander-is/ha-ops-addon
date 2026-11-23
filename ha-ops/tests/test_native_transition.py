@@ -908,3 +908,143 @@ def test_setup_absence_qualification_survives_last_metadata_wait(transition_fixt
         with pytest.raises(TransitionFailure):main_without_listener(ctx)
     assert changed and (w.git.git_dir/'index').read_bytes()==changed[0]
     assert json.loads((ctx.data_dir/'native-transition.json').read_text())['phase']=='legacy_cleaned'
+
+
+@pytest.fixture
+def standalone_handoff(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('standalone_ssh_handoff', Path(__file__).resolve().parents[2] / 'dev/virtualization/preserve_legacy_ssh.py')
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    data, ssh = tmp_path / 'data', tmp_path / 'old-ssh'
+    (data / 'work').mkdir(parents=True)
+    ssh.mkdir(mode=0o700)
+    for path in [data / 'work/generated_deploy_key', data / 'work/generated_deploy_key.pub', ssh / 'known_hosts']:
+        path.write_bytes(b'own bounded source ' + path.name.encode())
+        path.chmod(0o400)
+    def originals():
+        return {str(p): (p.read_bytes(), p.stat().st_ino, p.stat().st_uid, p.stat().st_gid, p.stat().st_mode, p.stat().st_nlink)
+                for folder in (data / 'work', ssh) for p in folder.iterdir() if p.is_file()}
+    return helper, data, ssh, originals
+
+
+@pytest.mark.parametrize('shape', ['restrictive_umask', 'owner_read_only', 'directory_sticky'])
+def test_standalone_handoff_success_has_exact_private_target_modes(standalone_handoff, shape):
+    import stat
+    helper, data, ssh, originals = standalone_handoff
+    target = data / 'auth/ssh'
+    target.mkdir(parents=True, mode=0o700)
+    (data / 'auth').chmod(0o700)
+    if shape != 'restrictive_umask':
+        assert helper.preserve(data, ssh)['ok']
+        if shape == 'owner_read_only':
+            for path in target.iterdir(): path.chmod(0o400)
+            target.chmod(0o500)
+            (data / 'auth').chmod(0o500)
+        else:
+            target.chmod(0o1700)
+            assert stat.S_IMODE(target.stat().st_mode) == 0o1700
+    before = originals()
+    source_directory = ssh.stat()
+    prior = os.umask(0o200)
+    try:
+        assert helper.preserve(data, ssh)['ok']
+        assert helper.preserve(data, ssh)['ok']
+    finally:
+        os.umask(prior)
+    assert originals() == before  # 0400 source bytes/inodes/ownership/modes stay exact
+    assert (ssh.stat().st_ino, ssh.stat().st_mode) == (source_directory.st_ino, source_directory.st_mode)
+    assert stat.S_IMODE((data / 'auth').stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in target.iterdir())
+
+
+@pytest.mark.parametrize('damage', ['foreign', 'hardlink', 'symlink', 'unknown'])
+def test_standalone_handoff_never_normalizes_unqualified_destination(standalone_handoff, damage):
+    from types import SimpleNamespace
+    helper, data, ssh, originals = standalone_handoff
+    assert helper.preserve(data, ssh)['ok']
+    target = data / 'auth/ssh/known_hosts'
+    if damage == 'hardlink': os.link(target, data / 'other-link')
+    if damage == 'symlink':
+        target.rename(data / 'original-target')
+        target.symlink_to(data / 'original-target')
+    if damage == 'unknown':
+        (target.parent / 'unknown').write_bytes(b'preserve unknown')
+    before = originals()
+    real = os.fstat
+    inode = target.stat().st_ino
+    def observed(fd):
+        value = real(fd)
+        if damage != 'foreign' or value.st_ino != inode: return value
+        return SimpleNamespace(**{n: getattr(value, n) for n in dir(value) if n.startswith('st_') and n != 'st_uid'}, st_uid=os.geteuid() + 1)
+    with mock.patch.object(helper.os, 'fstat', observed), mock.patch.object(helper.os, 'fchmod', side_effect=AssertionError('Unqualified destination chmod')):
+        with pytest.raises((helper.Refusal, OSError)):
+            helper.preserve(data, ssh)
+    assert originals() == before
+
+
+def test_standalone_handoff_refuses_unsupported_exact_mode_readback(standalone_handoff):
+    helper, data, ssh, originals = standalone_handoff
+    assert helper.preserve(data, ssh)['ok']
+    target = data / 'auth/ssh/generated_deploy_key'
+    target.chmod(0o400)
+    before = originals()
+    with mock.patch.object(helper.os, 'fchmod', return_value=None):
+        with pytest.raises(helper.Refusal, match='Exact persistent SSH mode'):
+            helper.preserve(data, ssh)
+    assert originals() == before
+
+
+def test_standalone_handoff_refuses_source_destination_alias_before_chmod(standalone_handoff):
+    helper, data, _, _ = standalone_handoff
+    for path in (data / 'work').iterdir(): path.unlink()
+    target = data / 'auth/ssh'
+    target.mkdir(parents=True, mode=0o700)
+    (data / 'auth').chmod(0o700)
+    for name in ['id_owned', 'id_owned.pub']:
+        path = target / name
+        path.write_bytes(b'own source alias')
+        path.chmod(0o400)
+    target.chmod(0o500)
+    before = {path.name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mode) for path in target.iterdir()}
+    with mock.patch.object(helper.os, 'fchmod', side_effect=AssertionError('Original source chmod')):
+        with pytest.raises(helper.Refusal, match='overlaps original source'):
+            helper.preserve(data, target)
+    assert {path.name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mode) for path in target.iterdir()} == before
+    target.chmod(0o700)  # test-owned cleanup only, after preservation assertion
+
+
+@pytest.mark.parametrize('target_name', ['generated_deploy_key', 'known_hosts'])
+def test_standalone_handoff_refuses_same_or_cross_name_source_file_alias(standalone_handoff, target_name):
+    helper, data, ssh, originals = standalone_handoff
+    target = data / 'auth/ssh'
+    target.mkdir(parents=True, mode=0o700)
+    (data / 'auth').chmod(0o700)
+    # Equal bytes deliberately cannot distinguish a cross-name alias. Real
+    # single-link descriptors/stat/chmod must qualify identity independently.
+    source = data / 'work/generated_deploy_key'
+    for folder in (data / 'work', ssh):
+        for path in folder.iterdir():
+            path.chmod(0o600)
+            path.write_bytes(b'own identical file bytes')
+            path.chmod(0o400)
+            (target / path.name).write_bytes(path.read_bytes())
+            (target / path.name).chmod(0o400)
+    before = originals()
+    target_id = (target.stat().st_dev, target.stat().st_ino)
+    actual_open, actual_stat, actual_fstat = os.open, os.stat, os.fstat
+    def alias(name, fd):
+        if name != target_name or fd is None: return False
+        value = actual_fstat(fd)
+        return (value.st_dev, value.st_ino) == target_id
+    def open_entry(name, flags, *args, dir_fd=None, **kwargs):
+        if alias(name, dir_fd): return actual_open(source, flags, *args, **kwargs)
+        return actual_open(name, flags, *args, dir_fd=dir_fd, **kwargs)
+    def stat_entry(name, *args, dir_fd=None, **kwargs):
+        if alias(name, dir_fd): return actual_stat(source, *args, **kwargs)
+        return actual_stat(name, *args, dir_fd=dir_fd, **kwargs)
+    with mock.patch.object(helper.os, 'open', open_entry), mock.patch.object(helper.os, 'stat', stat_entry), mock.patch.object(helper.os, 'fchmod', side_effect=AssertionError('Aliased source chmod')):
+        with pytest.raises(helper.Refusal, match='overlaps original source'):
+            helper.preserve(data, ssh)
+    assert originals() == before

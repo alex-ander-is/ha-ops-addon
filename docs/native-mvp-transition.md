@@ -36,10 +36,11 @@ The installed 2.6.4 image does not contain this new startup module. Do not invok
 therefore has a deployment prerequisite: qualify an available-source pre-upgrade
 handoff while the old container still exists, staging exact useful SSH/trust
 files in persistent `/data/auth/ssh` with private modes and verified readback.
-This delivery tests the available-source importer on disposable roots; it does
-not provide a qualified executable procedure for the old installed image or
-perform that production handoff. Container recreation must wait for that
-prerequisite or a separate explicit trust-recreation decision. An empty/new trust
+The November 23 isolated qualification adds a self-contained, bounded
+[available-container helper and procedure](native-mvp-lab-qualification.md#handoff-supported-procedure).
+It passed in reconstructed historical 2.6.4 App source with the new module absent;
+that runtime used the recorded current base/packages, not the historical deployed
+binary. It does not perform or qualify the production handoff. Container recreation must wait for that prerequisite or a separate explicit trust-recreation decision. An empty/new trust
 store is reported as unavailable old trust, never as preserved trust. No key,
 trust contents or identity hashes belong in logs, Git or public diagnostics.
 

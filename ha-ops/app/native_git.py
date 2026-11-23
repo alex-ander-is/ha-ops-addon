@@ -351,8 +351,19 @@ class NativeGit:
             # One explicit ref only. Git's LOCAL stale lease status is distinct
             # from [remote rejected], transport failure, or an unknown response.
             # Any unqualified framing (including quoted destinations) stays fenced.
-            rejected = (b'To ' + os.fsencode(remote) + b'\n!\t' + commit.encode() + b':'
-                        + ref.encode() + b'\t[rejected] (stale info)\nDone\n')
-            if error.returncode == 1 and error.stdout == rejected:
+            destinations = {os.fsencode(remote)}
+            if transport == 'ssh':
+                # Git 2.54 redacts the SSH username in its local porcelain To
+                # line for both URL and SCP forms. Strip only that validated
+                # username; every other route byte remains exact.
+                validate_ssh_remote(remote)
+                if '@' in remote:
+                    prefix = 'ssh://' if remote.startswith('ssh://') else ''
+                    destinations.add(os.fsencode(prefix + remote.split('@', 1)[1]))
+            rejected = {b'To ' + destination + b'\n!\t' + commit.encode() + b':'
+                        + ref.encode() + b'\t[rejected] (stale info)\nDone\n'
+                        for destination in destinations}
+            if (error.returncode == 1 and error.stdout in rejected
+                    and not getattr(error, 'cleanup_unverified', False)):
                 raise PublicationLeaseRejected('Remote changed; Save was not sent. Refresh and review again') from error
             raise

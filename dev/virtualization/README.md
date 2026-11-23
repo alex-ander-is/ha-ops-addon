@@ -52,3 +52,15 @@ credentials remain in the ignored Colima share at
 `haops-lab-credentials.json` (mode `0600`); never print, copy into a fixture,
 or commit that file. Rebuild the guest App deliberately after changing its
 source, and shut down the guest cleanly before changing its VM configuration.
+
+## Available-old-container SSH handoff
+
+`preserve_legacy_ssh.py` is a standalone stdlib helper, deliberately outside
+`ha-ops/` and its installed image. It can be streamed to Python in an available
+old container that lacks the new startup importer. It copies bounded supported
+SSH files to persistent `/data/auth/ssh`, reads them back and preserves originals.
+It does not add a console or deployment transport. Read the exact
+[supported shape, execution preconditions and qualification limits](../../docs/native-mvp-lab-qualification.md#handoff-supported-procedure)
+before use. Never run its production defaults on a developer host as a test.
+The isolated2.6.4 source fixture was reconstructed on a recorded current base;
+it is not evidence of a production handoff or historical binary qualification.

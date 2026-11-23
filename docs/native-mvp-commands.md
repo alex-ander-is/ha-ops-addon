@@ -6,6 +6,14 @@ commands canonical. The converter is archived inertly; device replacement
 conversion is separately deferred. Independent final review gates acceptance. Historical design/qualification records
 below do not re-enable retired entry points.
 
+Current runtime qualification is recorded in the
+[November23 evidence/effect ledger](native-mvp-lab-qualification.md). It adds
+actual current Alpine image, default s6 startup, own encrypted fetch/publication,
+Linux index/mount/full-mode and explicit recovery evidence; historical
+unqualified/dormant notes below retain their original increment context.
+The native-only cutover audit is closed in baseline8249697. Actual installed
+HAOS/Core-stop/App-service behavior remains unqualified and blocked.
+
 M00 is approved. This is the compact M01/M02 design record, not acceptance of
 future workflows. `G` means controlled Git with
 `--git-dir=/data/native/repository.git --work-tree=/ --literal-pathspecs`,
