@@ -1,0 +1,208 @@
+"""Opt-in TLS transport for the current native status/explicit recovery only."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+import hmac
+import json
+import os
+import re
+import socket
+import ssl
+import stat
+import threading
+import time
+
+from direct_auth import Authority, Refused, origin
+from native_paths import directory_at
+
+RECOVERY = frozenset({'native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply'})
+STATIC = Path(__file__).parent / 'static'
+CONFIG = ('direct_enabled','direct_origin','direct_certfile','direct_keyfile')
+BOOTSTRAP = '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HA Ops recovery</title><link rel="stylesheet" href="/direct/assets/ha-ops.css"></head><body><ha-ops-app></ha-ops-app><script>
+window.haOpsDirect=true;const grant=new URLSearchParams(location.hash.slice(1)).get('grant');history.replaceState(null,'','/direct/');window.haOpsBootstrap=grant?fetch('/direct/bootstrap',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})}).then(r=>{if(!r.ok)throw Error('Allow this browser from Home Assistant again.');}):Promise.resolve();
+</script><script type="module" src="/direct/assets/ha-ops.js"></script></body></html>'''
+
+
+def body(handler):
+    lengths=handler.headers.get_all('Content-Length',[])
+    if (len(lengths)!=1 or not re.fullmatch(r'[0-9]{1,5}',lengths[0]) or int(lengths[0])>8192
+            or handler.headers.get('Transfer-Encoding') or handler.headers.get('Content-Type','').split(';')[0]!='application/json'):
+        raise Refused('Invalid request')
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result:raise Refused('Duplicate field')
+            result[k]=v
+        return result
+    value=json.loads(handler.rfile.read(int(lengths[0])),object_pairs_hook=unique)
+    if not isinstance(value,dict):raise Refused('Invalid request')
+    return value
+
+
+def ingress_context(handler):
+    if handler.client_address[0]!='172.30.32.2':raise Refused('Ingress required')
+    path=handler.headers.get('X-Ingress-Path','');user=handler.headers.get('X-Remote-User-Id','')
+    if not re.fullmatch(r'/api/hassio_ingress/[A-Za-z0-9_-]+/?',path) or not user or user=='unknown':raise Refused('Ingress context required')
+    source=origin(handler.headers.get('X-Forwarded-Proto','')+'://'+handler.headers.get('X-Forwarded-Host',''),https_only=False)
+    return source,path,user
+
+
+def ingress_request(handler,ctx):
+    # Exact raw paths; encoded aliases/queries never fall through to setup.
+    if '/api/direct-access/' not in handler.path:return False
+    try:
+        match=re.fullmatch(r'(?:/api/hassio_ingress/[A-Za-z0-9_-]+)?/api/direct-access/(setup|allow)',handler.path)
+        if not match:raise Refused('Exact route required')
+        context=ingress_context(handler);channel=getattr(ctx,'direct_channel',None)
+        if channel is None:raise Refused('Direct access unavailable')
+        channel.fresh()
+        if match[1]=='setup' and handler.command=='GET':
+            result=dict(nonce=channel.authority.nonce(context),origin=channel.address)
+        elif match[1]=='allow' and handler.command=='POST':
+            if handler.headers.get('Origin')!=context[0] or handler.headers.get('Sec-Fetch-Site')=='cross-site':raise Refused('Origin refused')
+            value=body(handler)
+            if set(value)!={'nonce','address'} or not all(isinstance(v,str) for v in value.values()) or value['address']!=channel.address:raise Refused('Invalid enrollment')
+            channel.fresh()
+            result=dict(url=channel.authority.issue(value['nonce'],context,channel.address))
+        else:raise Refused('Method refused')
+        handler.send_json(dict(ok=True,**result))
+    except (Refused,OSError,ValueError,TypeError):handler.send_json(dict(ok=False,message='Direct HTTPS authorization unavailable.'),status=403)
+    return True
+
+
+def certificates(root,options,load=None):
+    """Hold no-follow bounded files across TLS loading, then recheck identity."""
+    witnesses=[];fds=[]
+    try:
+        with directory_at(root) as parent:
+            info=os.fstat(parent)
+            if info.st_uid!=os.geteuid() or info.st_mode&0o022:raise Refused('Unsafe certificate directory')
+            for field,default,private in [('direct_certfile','fullchain.pem',False),('direct_keyfile','privkey.pem',True)]:
+                name=options.get(field,default)
+                if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.-]+',name) or name in {'.','..'}:raise Refused('Invalid certificate filename')
+                fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent);fds.append(fd);s=os.fstat(fd)
+                if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.geteuid() or not 0<s.st_size<=1024*1024 or s.st_mode&(0o077 if private else 0o022):raise Refused('Unsafe certificate')
+                witness=lambda v:(v.st_dev,v.st_ino,v.st_size,v.st_mtime_ns,v.st_ctime_ns,v.st_mode,v.st_uid,v.st_gid,v.st_nlink)
+                witnesses.append((name,witness(s)))
+            if load:load('/dev/fd/'+str(fds[0]),'/dev/fd/'+str(fds[1]))
+            for fd,(name,expected) in zip(fds,witnesses):
+                if witness(os.fstat(fd))!=expected or witness(os.stat(name,dir_fd=parent,follow_symlinks=False))!=expected:raise Refused('Certificate changed')
+        return witnesses
+    finally:
+        for fd in fds:os.close(fd)
+
+
+class DirectServer(ThreadingHTTPServer):
+    daemon_threads=True
+    request_queue_size=16
+    def __init__(self,address,handler,tls):
+        self.tls=tls;self.slots=threading.BoundedSemaphore(24)
+        super().__init__(address,handler)
+    def process_request(self,request,address):
+        if not self.slots.acquire(False):return self.shutdown_request(request)
+        try:super().process_request(request,address)
+        except BaseException:self.slots.release();raise
+    def process_request_thread(self,request,address):
+        secured=None
+        try:
+            request.settimeout(3)
+            secured=self.tls.wrap_socket(request,server_side=True)
+            super().process_request_thread(secured,address)
+        except (OSError,ssl.SSLError):pass
+        finally:
+            if secured is not None:secured.close()
+            request.close();self.slots.release()
+    def handle_error(self,*_):pass
+
+
+class Channel:
+    def __init__(self,ctx,options,root,tls,witnesses):
+        self.ctx=ctx;self.options={k:options.get(k) for k in CONFIG};self.address=origin(options['direct_origin']);self.root=root;self.witnesses=witnesses;self.tls=tls
+        self.version=ctx.addon_version();self.authority=Authority(ctx.data_dir)
+    def fresh(self):
+        if self.ctx.addon_version()!=self.version or {k:self.ctx.load_options().get(k) for k in CONFIG}!=self.options or certificates(self.root,self.ctx.load_options())!=self.witnesses:raise Refused('Direct configuration changed')
+
+
+def create_handler(channel):
+    class Handler(BaseHTTPRequestHandler):
+        server_version='HAOps';sys_version=''
+        def setup(self):
+            super().setup();self.connection.settimeout(5);self.close_connection=True
+            self.intake_lock=threading.Lock();self.intake_phase='intake';self.intake_deadline=time.monotonic()+8
+            self.intake=threading.Timer(8,self.expire);self.intake.daemon=True;self.intake.start()
+        def expire(self):
+            with self.intake_lock:
+                if self.intake_phase!='intake':return
+                self.intake_phase='expired'
+            try:self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+        def validated(self):
+            with self.intake_lock:
+                if self.intake_phase!='intake' or time.monotonic()>=self.intake_deadline:
+                    self.intake_phase='expired';raise Refused('Request intake expired')
+                self.intake_phase='domain';self.intake.cancel()
+        def finish(self):
+            with self.intake_lock:self.intake_phase='finished';self.intake.cancel()
+            super().finish()
+        def log_message(self,*_):pass
+        def send(self,status,payload,kind='application/json',cookie=None):
+            raw=json.dumps(payload).encode() if isinstance(payload,dict) else payload.encode() if isinstance(payload,str) else payload
+            self.send_response(status)
+            for name,value in [('Content-Type',kind),('Content-Length',str(len(raw))),('Cache-Control','no-store'),('Referrer-Policy','no-referrer'),('X-Content-Type-Options','nosniff'),('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]:self.send_header(name,value)
+            if cookie:self.send_header('Set-Cookie',cookie)
+            self.end_headers();self.wfile.write(raw)
+        def dispatch(self):
+            try:
+                channel.fresh()
+                rawpath=self.raw_requestline.split()[1].decode('ascii')
+                if rawpath!=self.path or '%' in rawpath or '//' in rawpath or self.headers.get('Upgrade') or len(self.headers.get_all('Host',[]))!=1 or sum(len(k)+len(v) for k,v in self.headers.items())>16384:raise Refused('Invalid route')
+                if origin('https://'+self.headers['Host'])!=channel.address:raise Refused('Host refused')
+                path=self.path
+                if self.command=='GET' and path=='/direct/':return self.send(200,BOOTSTRAP,'text/html; charset=utf-8')
+                if self.command=='GET' and path in {'/direct/assets/ha-ops.js','/direct/assets/ha-ops.css'}:
+                    name=path.rsplit('/',1)[1];return self.send(200,(STATIC/name).read_bytes(),'text/javascript' if name.endswith('.js') else 'text/css')
+                if self.command=='POST' and path=='/direct/bootstrap':
+                    if not channel.authority.permit(self.client_address[0]) or self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site':raise Refused('Origin refused')
+                    value=body(self)
+                    if set(value)!={'grant'} or not isinstance(value['grant'],str):raise Refused('Invalid grant')
+                    channel.fresh();self.validated()
+                    bearer=channel.authority.exchange(value['grant'],channel.address)
+                    return self.send(200,dict(ok=True),cookie=channel.authority.cookie(bearer,True))
+                auth=channel.authority.authenticate(self.headers.get('Cookie'),channel.address)
+                if not auth:raise Refused('Allow this browser from ingress')
+                if self.command=='GET' and path=='/direct/api/session':return self.send(200,dict(csrf=channel.authority.session(auth[0])))
+                if self.command=='GET' and path=='/direct/api/v1/state':
+                    self.validated();import web
+                    value=web._snapshot_payload(channel.ctx);value['direct_mode']=True
+                    return self.send(200,value)
+                allowed={'/direct/'+name.replace('_','-'):name for name in RECOVERY}
+                if self.command!='POST' or path not in allowed:raise Refused('Recovery-only route')
+                if (self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site' or not hmac.compare_digest(self.headers.get('X-CSRF-Token',''),channel.authority.session(auth[0]))):raise Refused('CSRF refused')
+                value=body(self)
+                if set(value)!={'command','command_id','generation','payload'} or value['command']!=allowed[path] or not isinstance(value['payload'],dict) or set(value['payload'])!={'operation_id'}:raise Refused('Exact recovery envelope required')
+                channel.fresh();self.validated();import web
+                result=web.dispatch_command(channel.ctx,allowed[path],value);self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
+            except (Refused,OSError,ValueError,TypeError,KeyError):self.send(403,dict(ok=False,message='Direct HTTPS access refused; reopen authorization from Home Assistant.'))
+        do_GET=dispatch;do_POST=dispatch;do_HEAD=dispatch;do_OPTIONS=dispatch;do_PUT=dispatch;do_DELETE=dispatch;do_PATCH=dispatch
+    return Handler
+
+
+def start(ctx):
+    ctx.direct_channel=None;ctx.direct_error='Direct HTTPS recovery is disabled.';server=None
+    try:
+        options=ctx.load_options()
+        if options.get('direct_enabled') is not True:return
+        origin(options.get('direct_origin'))
+        root=Path(getattr(ctx,'direct_certificate_root','/ssl'))
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.minimum_version=ssl.TLSVersion.TLSv1_2
+        witnesses=certificates(root,options,tls.load_cert_chain)
+        info=ctx.call_supervisor('GET','/addons/self/info').get('data',{})
+        mapping=info.get('network',{}).get('8100/tcp')
+        if type(mapping) is not int or not 1<=mapping<=65535 or ctx.operation_store.readiness_snapshot().get('status')!='repaired':raise Refused('Explicit host mapping/readiness required')
+        channel=Channel(ctx,options,root,tls,witnesses)
+        server=DirectServer(('0.0.0.0',8100),create_handler(channel),tls)
+        ctx.direct_channel=channel;ctx.direct_server=server;ctx.direct_error=''
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+        if server:server.server_close()
+        ctx.direct_error='Direct HTTPS unavailable; check explicit HTTPS origin, mapped port, private authorization data and safe certificate files.'

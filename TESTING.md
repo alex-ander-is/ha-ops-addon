@@ -17,6 +17,49 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Protected direct HTTPS candidate
+
+Direct recovery defaults off with Supervisor host mapping8100/tcp null. Enabled
+setup requires explicit HTTPS origin/host mapping and safe existing certificate
+files under read-only /ssl; there is no HTTP fallback or certificate generation.
+The archive browser Authority is adapted for HTTPS only, while enrollment accepts
+only verified current ingress peer/context and exact source Origin. Direct mode
+uses the same Vaadin state/recovery, HTTP polling and four existing native recovery
+commands; all normal work/tools/WS are refused before claim. Tokens/grants/CSRF
+and native operation ownership remain separate authorities.
+
+Focused default-off, unsafe TLS/config, nonce/grant replay/origin/persistent-cookie/
+process-CSRF, forged ingress, exact-route/CSRF/shared-dispatch and bounded stalled
+TLS/intake tests qualify the changed local boundaries. One initial loopback bind
+was sandbox-denied; only that TLS case was repeated in an authorized host-local
+fixture. Installed TLS/enrollment/Core-stop rendered acceptance is root-owned;
+unit/local TLS success does not establish it.
+
+The exact `2.6.4` tag's existing Authority and synchronous independent-window
+flow are the reuse baseline. Correction 1 restores the tagged popup behavior in
+the same current Vaadin component; HTTPS-only/defaultoff framing and current
+snapshot/dispatcher adapters retain the accepted recovery-only boundary. The
+November 24 documentation update changes no runtime, bundle or test input from
+that correction. Its focused auth/TLS/intake and disabled-control/popup guards
+are reused without a new test/build run.
+
+Actual unchanged-candidate probes distinguish App loopback/guest-published
+concurrent completion from intermittent host-forwarded concurrent resets across
+shell, CSS and JavaScript; serial host requests complete. No product cause or
+transport workaround is inferred. Actual normal enrollment, existing-tab/full-
+reload access with Core stopped and narrow fresh-tab heading/state200 evidence
+are recorded in the [qualification ledger](docs/native-mvp-lab-qualification.md).
+The root finally receipt verifies Core/App running before a later access loss;
+access recovered without force. A separate actual public Apply with invalid own
+source failed real Supervisor validation and retained recovery. Direct-browser
+Inspect and Roll Back succeeded; exact bytes/UID/GID/fullmode, ordinary index and
+three neighboring files matched baseline and the active operation cleared.
+Core was running for rollback. These combined proofs qualify the approved
+protected-channel slice, not a Core-stopped rollback or full M27 lifecycle.
+No old SSH/helper/module/full-suite or unrelated browser repetition is implied.
+Audit records exact cleanup, final acceptance and remaining qualification;
+restart/.storage/App-service gates remain disabled.
+
 ## Current isolated runtime qualification
 
 Use the [acceptance/evidence ledger](docs/native-mvp-lab-qualification.md) for

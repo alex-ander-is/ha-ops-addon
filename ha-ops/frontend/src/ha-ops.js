@@ -96,6 +96,7 @@ const t = (key, values = {}) => {
   for (const [name, value] of Object.entries(values)) result = result.replaceAll(`{${name}}`, String(value));
   return result;
 };
+const DIRECT_RECOVERY = new Set(["native_inspect_save","native_inspect_apply","native_rollback_apply","native_leave_apply"]);
 const WS_COMMANDS = new Set([
   "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
   "disk_usage",
@@ -1045,6 +1046,7 @@ class HaOpsApp extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this.directMode = window.haOpsDirect === true;
     this.shouldReconnect = true;
     this.connect();
     if (window.__HA_OPS_ENABLE_TEST_HOOKS__ === true) window.__haOpsTestCloseWs = () => this.socket?.close();
@@ -1067,7 +1069,7 @@ class HaOpsApp extends LitElement {
   }
 
   actionButton(command, label, { disabled = false, confirm = "", payload = {}, theme = "secondary" } = {}) {
-    return html`<vaadin-button theme=${theme} ?disabled=${disabled}
+    return html`<vaadin-button theme=${theme} ?disabled=${disabled || Boolean(this.directMode && !DIRECT_RECOVERY.has(command))}
       @click=${() => this.issue(command, payload, confirm)}>${label}</vaadin-button>`;
   }
 
@@ -1090,7 +1092,7 @@ class HaOpsApp extends LitElement {
   }
 
   gitAccessBlocked() {
-    return this.mutationBlocked() || Boolean(this.state.deleted_devices_pending_confirmation)
+    return this.directMode || this.mutationBlocked() || Boolean(this.state.deleted_devices_pending_confirmation)
       || this.versionMismatchOpen;
   }
 
@@ -1115,11 +1117,11 @@ class HaOpsApp extends LitElement {
 
   render() {
     if (!Object.keys(this.view || {}).length) {
-      return html`<main><section class="card wide" role="status"><h1>HA Ops</h1><p>Loading…</p></section></main>`;
+      return html`<main><section class="card wide" role="status"><h1>HA Ops</h1><p>${this.clientError || "Loading…"}</p></section></main>`;
     }
     const blocked = this.mutationBlocked();
     const pending = Boolean(this.state.deleted_devices_pending_confirmation);
-    const controlsBlocked = blocked || pending;
+    const controlsBlocked = blocked || pending || this.directMode;
     const status = pending ? "pending decision" : this.state.last_status || "idle";
     const displayedStatus = this.connection === "unknown" ? "unknown" : status === "success" ? TEXT.statusDone || "done" : status;
     return html`
@@ -1189,7 +1191,7 @@ class HaOpsApp extends LitElement {
                   : t("message.docker_prune_ambiguity_valid")}</p>
             ${this.view.docker_prune_recovery?.phase === "resolution_required" ? this.actionButton(
               "docker_build_cache_prune_resolve", t("action.acknowledge_docker_prune"), {
-                disabled: Boolean(this.acceptedCommandId || this.uncertainCommandId || this.replayPending)
+                disabled: this.directMode || Boolean(this.acceptedCommandId || this.uncertainCommandId || this.replayPending)
                   || !["connected", "http"].includes(this.connection),
                 payload: this.view.docker_prune_recovery.kind === "corrupt"
                   ? { mode: "corrupt", recovery_token: this.view.docker_prune_recovery.recovery_token }
@@ -1199,6 +1201,9 @@ class HaOpsApp extends LitElement {
           </section>` : nothing}
         <div id="reactive-previews" data-testid="reactive-previews">${this.previewTemplate()}</div>
         ${this.renderGitAccess()}
+        <section class="card wide"><h2>Direct HTTPS recovery</h2>
+          ${this.directMode ? html`<p>Recovery transport only. Normal Git and tool actions are disabled. Reload obtains a fresh protected session; commands never replay.</p>` : html`<p>${this.view.direct_access?.message || 'Previously authorized browsers can use configured HTTPS recovery while Core is unavailable.'}</p><vaadin-button data-testid="direct-allow-browser" ?disabled=${!this.view.direct_access?.available || this.directBusy} @click=${this.allowDirectBrowser}>Allow this browser</vaadin-button>`}
+        </section>
       </main>
       <vaadin-confirm-dialog
         .opened=${this.confirmOpen}
@@ -1252,7 +1257,32 @@ class HaOpsApp extends LitElement {
     if (command) this.issue(command.command, command.payload);
   };
 
+  async allowDirectBrowser() {
+    this.directBusy = true; this.requestUpdate();
+    // Open synchronously from this explicit gesture, outside the HA iframe.
+    let target;
+    try {
+      target = window.open('about:blank', '_blank');
+      if (!target) throw Error('Popup blocked');
+      target.opener = null;
+      const policy = target.document.createElement('meta'); policy.name='referrer'; policy.content='no-referrer'; target.document.head.append(policy);
+    } catch (error) {
+      if (target && !target.closed) target.close();
+      this.clientError = 'Allow popups, then explicitly allow this browser again.'; this.directBusy=false; this.requestUpdate(); return;
+    }
+    try {
+      const setup = await fetch(new URL('api/direct-access/setup', baseUrl()), {cache:'no-store'});
+      const challenge = await setup.json(); if (!setup.ok || !challenge.ok) throw Error(challenge.message || 'HTTPS recovery unavailable.');
+      const response = await fetch(new URL('api/direct-access/allow', baseUrl()), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:challenge.nonce,address:challenge.origin})});
+      const value = await response.json(); if (!response.ok || !value.ok) throw Error(value.message || 'Browser authorization refused.');
+      if (target.closed) throw Error('The recovery window was closed; explicitly allow this browser again.');
+      target.location.replace(value.url);
+    } catch (error) { target.close(); this.clientError = error.message; }
+    finally { this.directBusy = false; this.requestUpdate(); }
+  }
+
   async dispatchCommand(command, action, payload = {}) {
+    if (this.directMode && !DIRECT_RECOVERY.has(command)) throw new Error("Direct HTTPS permits existing recovery only.");
     // Fence synchronously, before a response or Lit's disabled rendering can arrive.
     if (this.commandIntent
       || (command === "generate_key" && this.gitAccessBlocked())) return;
@@ -1289,7 +1319,7 @@ class HaOpsApp extends LitElement {
       intent.sent = true;
       const response = await fetch(action, {
         method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "X-Requested-With": "fetch" },
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-Requested-With": "fetch", ...(this.directMode ? {"X-CSRF-Token":this.directCsrf || ""} : {}) },
         body: JSON.stringify(envelope),
       });
       const resultPayload = await response.json();
@@ -1338,6 +1368,16 @@ class HaOpsApp extends LitElement {
   }
 
   connect() {
+    if (this.directMode) {
+      this.socket = null;
+      Promise.resolve(window.haOpsBootstrap).then(async () => {
+        const response = await fetch('/direct/api/session', {cache:'no-store'});
+        if (!response.ok) throw Error('Allow this browser from Home Assistant again.');
+        this.directCsrf = (await response.json()).csrf;
+        await this.loadHttpBaseline();
+      }).catch(error => {this.clientError=error.message;this.setConnection('unknown');});
+      return;
+    }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.setConnection("connecting");
@@ -1570,8 +1610,8 @@ class HaOpsApp extends LitElement {
           ${pendingTree ? renderDeletedDevicesTree(pendingTree) : html`<p>${unavailableTemplate.replace("{error}", pendingTreeError)}</p>`}
           <ha-ops-pending-raw-diff></ha-ops-pending-raw-diff>
           <div class="actions deletion-actions"><div class="action-row">
-            ${this.actionButton("deleted_devices_confirm", TEXT.confirmChanges || "Confirm Changes", { disabled: this.mutationBlocked(), theme: "primary" })}
-            ${this.actionButton("deleted_devices_revert", TEXT.revertDeletedDevices || "Revert Changes", { disabled: this.isRunning() })}
+            ${this.actionButton("deleted_devices_confirm", TEXT.confirmChanges || "Confirm Changes", { disabled: this.directMode || this.mutationBlocked(), theme: "primary" })}
+            ${this.actionButton("deleted_devices_revert", TEXT.revertDeletedDevices || "Revert Changes", { disabled: this.directMode || this.isRunning() })}
           </div></div>
         </section>
       `;
@@ -1581,7 +1621,7 @@ class HaOpsApp extends LitElement {
     const count = Number(this.state.last_deleted_devices_count || 0);
     const visible = Boolean(this.state.last_deleted_devices_generated_at) || cleanupRunning && this.state.last_action === "deleted_devices_preview";
     if (!visible) return nothing;
-    const disabled = this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !count || !this.state.last_deleted_devices_fingerprint;
+    const disabled = this.directMode || this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !count || !this.state.last_deleted_devices_fingerprint;
     const entries = deletedEntriesLabel(this.state);
     const confirmMessage = TEXT.confirmDeletedDevicesDelete.replace("{entries}", entries);
     return html`
@@ -1603,7 +1643,7 @@ class HaOpsApp extends LitElement {
     const selected = rows.filter((row) => row.selected).map((row) => row.identity);
     const visible = Boolean(this.state.last_retained_devices_generated_at) || cleanupRunning && this.state.last_action === "retained_devices_preview";
     if (!visible) return nothing;
-    const disabled = this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !rows.length || !this.state.last_retained_devices_fingerprint;
+    const disabled = this.directMode || this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !rows.length || !this.state.last_retained_devices_fingerprint;
     return html`
       <section class="card wide" data-testid="retained-devices-preview-section">
         <h2>${TEXT.retainedDevicesPreview}</h2>

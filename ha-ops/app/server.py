@@ -11,6 +11,7 @@ if str(APP_DIR) not in sys.path:
 import app_context
 import web
 import native_transition
+import direct_access
 
 _CTX = app_context.create_default_context()
 Handler = web.create_handler(_CTX)
@@ -27,6 +28,7 @@ def main(ctx=None):
         if not native_transition.startup(ctx):
             ctx.work_dir.mkdir(parents=True, exist_ok=True)
             ctx.repair_startup_state()
+        direct_access.start(ctx)
         ctx.log_state_summary("Startup state")
         httpd = ThreadingHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
         httpd.serve_forever()

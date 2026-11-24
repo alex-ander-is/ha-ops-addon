@@ -1,4 +1,4 @@
-# Isolated runtime qualification — November 23, 2026
+# Isolated runtime qualification — November 23–24, 2026
 
 This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
 Colima/current-image and copied-version 3.x proofs. The accepted local boundary
@@ -7,7 +7,113 @@ remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
 
-## Actual installed HAOS App — current qualification
+## Protected direct HTTPS correction and qualification limit
+
+Initial independent contract/failure reviews were clean; integration found
+secondary persisted tool controls missed the direct-mode disabled predicate.
+Root's actual installed enrollment exposed a second class: assigning the HTTPS
+URL inside HA's ingress iframe conflicts with the retained frame-ancestors:none
+policy. The correction disables all normal secondary controls and opens a
+separate window synchronously from the explicit Allow gesture, severs opener,
+sets no-referrer and then navigates only that window. Blocked/closed windows
+produce a visible error with no automatic grant retry; anti-framing stays intact.
+
+Actual installed source/defaultoff/no-listener/no-store/nullmapping and enabled
+ownTLS/unauthorized403 were verified before correction. On November 23 the
+corrected popup stripped its fragment but a bundle connection reset left the
+page blank. The outage cutoff had passed, so that interval supplied neither a
+protected direct Core-stop pass nor an owned native rollback pass.
+
+### Exact tagged reuse and unchanged-candidate replay
+
+The exact `2.6.4` tag is `7c9288c85ab9d0b02949f2d57b44fd8b3d24052c`.
+Its frontend already synchronously opened `about:blank`, set `opener = null`,
+obtained the one-use grant and navigated that independent window. The initial
+iframe navigation was an avoidable adaptation regression; correction 1 restores
+that existing pattern in the current Vaadin component, with no-referrer and
+blocked/closed-window handling. It does not retain the old diagnostics UI.
+
+The tagged Authority's existing method bodies match the archived source; the
+archive adds only a read-only observation helper. Current nonce, grant, hash,
+remembered-session and process-authority method bodies are reused. The bounded
+adapters establish and verify private descriptor modes, default to Secure
+cookies and require HTTPS origins. Method-body equality is source provenance,
+not a claim that the stricter module-level origin parser is semantically unchanged.
+The tagged HTTP-capable/default-mapped listener and old migration diagnostics
+are deliberately excluded: current framing serves the current snapshot and
+existing dispatcher, explicit defaultoff/null mapping, safe read-only TLS inputs
+and the four already-owned native recovery commands. No replacement auth or
+transaction engine was introduced.
+
+On November 24, all 35 installed runtime hashes still matched the unchanged
+correction-1 candidate. Concurrent exact-content probes completed 6/6 at App
+loopback and 6/6 at the guest Docker-published port. The host-forwarded route
+completed 1/6 concurrently, with resets affecting tiny shell/CSS responses as
+well as JavaScript; serial requests completed 6/6. This localizes the observed
+difference to that route without diagnosing its cause. It does not justify a
+shipping retry, serialization, proxy or asset-loader workaround.
+
+The unchanged candidate then completed normal ingress enrollment into a separate
+top-level tab, stripped the grant fragment and rendered the current direct UI
+with session/state200. During an actual root-owned Core stop, Core was observed
+exited while App remained running. The existing tab and a full reload retained
+the heading and session/state200. A fresh tab returned the heading and state200;
+its immediate sample did not yet show the direct banner, so it is not a settled
+full-component rendering assertion. Core remained exited at that check. The
+finally job completed with stop/start resultok and both Core and App read back
+running. These are actual protected access proofs, not a native recovery effect.
+
+A later receiver-inspection RPC timed out, followed by host HTTP/HTTPS access
+failure after that verified restoration. No recovery seed or Apply had run at
+that point. Access subsequently recovered without force. Cause remains
+unestablished; the prior bundle reset is not established as a shipping defect.
+
+After recovery, root started only the existing owned receiver to seed an invalid
+`automations.yaml` in its own Git source. Public prepare, Preview, selected Review
+and Confirm Apply reached the real Supervisor `/core/check`, returned400 and
+retained `recovery_required`. In the actual direct browser, explicit Inspect
+returned HTTP200 with rollback available; explicit Roll Back returned HTTP200
+and `rolled_back=true`. Readback matched pre-Apply bytes, UID/GID/fullmode, the
+ordinary index and three neighboring files, and the active operation cleared.
+Core was running during this rollback. This establishes owned native recovery
+through the protected channel, separately from the stopped-Core transport proof;
+it does not establish a Core-stopped rollback or a stop-dependent transaction.
+
+The approved protected-channel slice has actual installed access and native
+recovery evidence. Full M27 lifecycle qualification remains OPEN, the accepted
+30/35 count is unchanged and all service/storage/App gates remain. Root owns
+endpoint, TLS, browser and fixture cleanup; exact resource receipts and independent
+review/delivery status are recorded in the audit. No cleanup result is inferred
+from successful recovery.
+
+## Protected direct HTTPS increment
+
+The approved recovery channel is opt-in, defaultoff, with no default host port.
+Configure a canonical HTTPS origin, explicit Supervisor8100 mapping and existing
+safe certificate/key leaf filenames under read-only /ssl. Ingress remains usable
+if TLS/auth/configuration fails; there is no HTTP downgrade or generated trust.
+Only an explicit Allow this browser action from verified ingress can issue a
+short-lived one-use fragment grant. Remembered cookies are secure/HttpOnly/Strict;
+private disk stores hashes, while grants/nonces/CSRF remain process-scoped.
+
+Direct mode serves the same Vaadin component and current native snapshots over
+protected HTTP polling; normal Git/tools and WebSocket routes are unavailable.
+Only existing native Inspect Save/Inspect Apply/Roll Back/Leave as Is pass the
+exact-route, cookie, Origin/Host and CSRF gate to the same AppContext dispatcher,
+without changing original operation/generation or native recovery guards.
+Configuration/certificate changes fail closed before work. Local selected TLS/
+auth/routing/intake proof is separate from root's actual installed/enrollment/
+Core-stop browser qualification. Final acceptance and observed limits are recorded
+in the audit; no Core restart/storage/App-service enablement follows automatically.
+
+Root's follow-up exact HAOS cold-start comparison now passes source, ordinary
+index, scope, prepared bytes, key/trust metadata, base and fixture preservation,
+with generation2→3 and own receiver down. This closes that prior comparison gap;
+it is forced-recovery cold-start evidence, not a separately planned graceful
+App restart or installed destructive3.x upgrade. The earlier outage/access and
+cleanup chronology below remains historical; current receipts are in the audit.
+
+## Actual installed HAOS App — earlier qualification
 
 The existing isolated HA Ops Lab was observed on HAOS 18.3/kernel 6.18.52,
 Supervisor 2026.11.0 and Core 2026.10.4 on the existing guest port80 route.

@@ -522,6 +522,7 @@ def _snapshot_payload(ctx):
         "backend_version": ctx.addon_version(),
         "text": {key: i18n.t(key) for key in i18n.EN_TEXT},
         "view": {
+            "direct_access": {"available": getattr(ctx,"direct_channel",None) is not None, "message": getattr(ctx,"direct_error","Direct HTTPS recovery is disabled.")},
             "native": native_snapshot(ctx, options) if hasattr(ctx, "native_workflow") else None,
             "branch": str(options.get("repo_branch") or "main"),
             "auth_mode": auth_mode,
@@ -833,6 +834,7 @@ def write_ws_frame(wfile, payload):
 
 
 def create_handler(ctx):
+    import direct_access
     class Handler(BaseHTTPRequestHandler):
         def send_html(self, content, status=200):
             if hasattr(ctx, "native_workflow"):
@@ -916,6 +918,7 @@ def create_handler(ctx):
             return False
 
         def do_GET(self):
+            if direct_access.ingress_request(self, ctx): return
             parsed = urlparse(self.path)
             route = ingress_route(parsed.path, *GET_ENDPOINTS, "/diff-get", "/conflict-diff-get", "/internal-ids-diff-get")
             if route in {"/diff-get", "/conflict-diff-get", "/internal-ids-diff-get"}:
@@ -1047,6 +1050,7 @@ def create_handler(ctx):
             self.send_html(render_page(ctx))
 
         def do_POST(self):
+            if direct_access.ingress_request(self, ctx): return
             self._force_json = True
             parsed = urlparse(self.path)
             route = ingress_route(parsed.path, *POST_ENDPOINTS, *("/"+name.replace("_","-") for name in RETIRED_GIT_COMMANDS))

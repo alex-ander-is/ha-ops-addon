@@ -16,12 +16,19 @@ hassio_role: manager
 services:
   - mqtt:need
 watchdog: http://[HOST]:[PORT:8099]/health
+ports:
+  8100/tcp: null
 map:
+  - ssl:ro
   - homeassistant_config:rw
   - addon_config:rw
   - all_addon_configs:rw
   - backup:rw
 options:
+  direct_enabled: false
+  direct_origin: ""
+  direct_certfile: "fullchain.pem"
+  direct_keyfile: "privkey.pem"
   repo_url: ""
   repo_branch: "main"
   repo_path: "ha-config"
@@ -47,6 +54,10 @@ options:
   start_core_after_storage_rollback: true
   restart_after_apply: false
 schema:
+  direct_enabled: bool
+  direct_origin: str
+  direct_certfile: str
+  direct_keyfile: str
   repo_url: str
   repo_branch: str
   repo_path: str
