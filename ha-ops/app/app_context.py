@@ -1,5 +1,6 @@
 import io
 import os
+import secrets
 import subprocess
 import threading
 from pathlib import Path
@@ -17,6 +18,9 @@ import supervisor
 import i18n
 from native_workflow import NativeWorkflow
 from native_auth import NativeAuth
+
+
+_LIFECYCLE_WORKER_TOKEN=secrets.token_hex(16)
 
 
 def _(key, **values):
@@ -469,8 +473,50 @@ class AppContext:
     def core_start(self):
         return supervisor.core_start(self.call_supervisor)
 
+    @property
+    def lifecycle_worker_token(self):
+        # Module/process lifetime: another context in this process is not proof
+        # of a container restart or permission to tolerate an overlay change.
+        return _LIFECYCLE_WORKER_TOKEN
+
+    def host_boot_id(self):
+        import uuid
+        try:
+            value=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            return str(uuid.UUID(value)) if str(uuid.UUID(value))==value else None
+        except (OSError,ValueError):return None
+
+    def core_disposition(self):
+        return supervisor.core_disposition(lambda method,path,payload=None:self.call_supervisor(method,path,payload,timeout=8),self.observe_supervisor)
+
+    def observe_supervisor(self,method,path,payload=None):
+        return supervisor.observe_supervisor(method,path,payload,lambda command:self.run_command(command,timeout=10))
+
+    def host_reboot_available(self):
+        try:
+            value=self.call_supervisor('GET','/host/info',timeout=8)
+            return isinstance(value,dict) and value.get('result')=='ok' and 'reboot' in value.get('data',{}).get('features',[])
+        except Exception:return False
+
+    def host_reboot(self):
+        status,value=supervisor.observe_supervisor('POST','/host/reboot',{'force':False},lambda command:self.run_command(command,timeout=20),max_time=15)
+        if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
+        if (400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key']):raise supervisor.HostRebootReturnedError(status)
+        raise RuntimeError('Host reboot response is unknown; the attempt remains consumed')
+
+    def lifecycle_remote_inflight(self):
+        try:
+            value=self.call_supervisor('GET','/jobs/info',timeout=8)
+            def pending(node):
+                if isinstance(node,list):return any(pending(row) for row in node)
+                if not isinstance(node,dict):return False
+                if node.get('name') in {'home_assistant_core_restart','home_assistant_core_start','home_assistant_core_stop'} and node.get('done') is False:return True
+                return pending(node.get('child_jobs',[])) or pending(node.get('data',{})) or pending(node.get('jobs',[]))
+            return pending(value)
+        except Exception:return False
+
     def core_restart(self):
-        return supervisor.core_restart(self.call_supervisor)
+        return supervisor.restart_core_observed(lambda command:self.run_command(command,timeout=185))
 
     def core_reload_yaml(self):
         return supervisor.core_reload_yaml(self.call_supervisor)
@@ -482,7 +528,7 @@ class AppContext:
         return supervisor.core_reload_themes(self.call_supervisor)
 
     def do_core_check(self):
-        return supervisor.do_core_check(self.call_supervisor)
+        return supervisor.do_core_check(lambda method,path,payload=None:self.call_supervisor(method,path,payload,timeout=120))
 
     def backup_mount_info(self):
         return supervisor.backup_mount_info(self.call_supervisor)

@@ -15,7 +15,7 @@ import time
 from direct_auth import Authority, Refused, origin
 from native_paths import directory_at
 
-RECOVERY = frozenset({'native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply'})
+RECOVERY = frozenset({'native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply','native_verify_apply','native_reboot_host'})
 STATIC = Path(__file__).parent / 'static'
 CONFIG = ('direct_enabled','direct_origin','direct_certfile','direct_keyfile')
 BOOTSTRAP = '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HA Ops recovery</title><link rel="stylesheet" href="/direct/assets/ha-ops.css"></head><body><ha-ops-app></ha-ops-app><script>
@@ -175,11 +175,17 @@ def create_handler(channel):
                     self.validated();import web
                     value=web._snapshot_payload(channel.ctx);value['direct_mode']=True
                     return self.send(200,value)
+                if self.command=='POST' and path=='/direct/native-apply-logs':
+                    if (self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site' or not hmac.compare_digest(self.headers.get('X-CSRF-Token',''),channel.authority.session(auth[0]))):raise Refused('CSRF refused')
+                    value=body(self)
+                    if set(value)!={'operation_id'} or not isinstance(value['operation_id'],str):raise Refused('Exact log operation required')
+                    channel.fresh();self.validated();import web
+                    result=web.read_apply_logs(channel.ctx,value);return self.send(200 if result['ok'] else 409,result)
                 allowed={'/direct/'+name.replace('_','-'):name for name in RECOVERY}
                 if self.command!='POST' or path not in allowed:raise Refused('Recovery-only route')
                 if (self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site' or not hmac.compare_digest(self.headers.get('X-CSRF-Token',''),channel.authority.session(auth[0]))):raise Refused('CSRF refused')
                 value=body(self)
-                if set(value)!={'command','command_id','generation','payload'} or value['command']!=allowed[path] or not isinstance(value['payload'],dict) or set(value['payload'])!={'operation_id'}:raise Refused('Exact recovery envelope required')
+                if set(value)!={'command','command_id','generation','payload'} or value['command']!=allowed[path] or not isinstance(value['payload'],dict) or set(value['payload'])!=({'operation_id','confirmed'} if allowed[path]=='native_reboot_host' else {'operation_id'}):raise Refused('Exact recovery envelope required')
                 channel.fresh();self.validated();import web
                 result=web.dispatch_command(channel.ctx,allowed[path],value);self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
             except (Refused,OSError,ValueError,TypeError,KeyError):self.send(403,dict(ok=False,message='Direct HTTPS access refused; reopen authorization from Home Assistant.'))

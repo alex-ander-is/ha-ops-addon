@@ -156,3 +156,112 @@ let retainedDisabled;const renderRetainedDevicesTable=(rows,disabled)=>{retained
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     subprocess.run(['node','-e',script],check=True,capture_output=True,text=True)
+
+
+def _recovery_handler_request(path,value,headers=None):
+    import io
+    from email.message import Message
+    channel=SimpleNamespace(fresh=lambda:None,address='https://localhost:8100',ctx=SimpleNamespace(),
+        authority=SimpleNamespace(authenticate=lambda *a:('owner',{}),session=lambda *a:'csrf'))
+    handler=object.__new__(direct.create_handler(channel));handler.path=path;handler.command='POST'
+    handler.raw_requestline=('POST '+path+' HTTP/1.1\r\n').encode();handler.client_address=('127.0.0.1',123)
+    raw=json.dumps(value).encode();handler.rfile=io.BytesIO(raw);handler.headers=Message()
+    fields={'Host':'localhost:8100','Content-Type':'application/json','Content-Length':str(len(raw)),'Origin':channel.address,'X-CSRF-Token':'csrf',**(headers or {})}
+    for k,v in fields.items():handler.headers[k]=v
+    handler.validated=lambda:None;handler.send=mock.Mock();handler.dispatch()
+    return handler.send.call_args.args
+
+
+@pytest.mark.parametrize('command,payload',[
+    ('native_verify_apply',{'operation_id':'owned'}),
+    ('native_reboot_host',{'operation_id':'owned','confirmed':True}),
+])
+def test_exact_new_recovery_routes_preserve_protected_dispatch(command,payload):
+    envelope=dict(command=command,command_id='command',generation=1,payload=payload)
+    with mock.patch('web.dispatch_command',return_value={'ok':True}) as dispatch:
+        assert _recovery_handler_request('/direct/'+command.replace('_','-'),envelope)[0]==200
+        dispatch.assert_called_once()
+        dispatch.reset_mock()
+        assert _recovery_handler_request('/direct/'+command.replace('_','-'),envelope,{'X-CSRF-Token':'forged'})[0]==403
+        assert _recovery_handler_request('/direct/'+command.replace('_','-')+'?force=1',envelope)[0]==403
+        assert _recovery_handler_request('/direct/'+command.replace('_','-'),envelope,{'Origin':'https://foreign.invalid'})[0]==403
+        dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize('command,payload',[
+    ('native_reboot_host',{'operation_id':'owned'}),
+    ('native_reboot_host',{'operation_id':'owned','confirmed':True,'force':True}),
+    ('native_verify_apply',{'operation_id':'owned','confirmed':True}),
+    ('native_leave_apply',{'operation_id':'owned','confirmed':True}),
+    ('native_apply',{'operation_id':'owned'}),
+])
+def test_new_payload_schema_does_not_loosen_existing_recovery_or_normal_routes(command,payload):
+    with mock.patch('web.dispatch_command') as dispatch:
+        value=dict(command=command,command_id='command',generation=1,payload=payload)
+        assert _recovery_handler_request('/direct/'+command.replace('_','-'),value)[0]==403
+        dispatch.assert_not_called()
+
+
+def test_relevant_logs_are_authenticated_read_only_and_not_claimed_commands():
+    with mock.patch('web.read_apply_logs',return_value={'ok':True,'lines':[]}) as read,mock.patch('web.dispatch_command') as dispatch:
+        assert _recovery_handler_request('/direct/native-apply-logs',{'operation_id':'owned'})[0]==200
+        read.assert_called_once();dispatch.assert_not_called();read.reset_mock()
+        for path,value,headers in [('/direct/native-apply-logs',{'operation_id':'owned','url':'/secrets'},{}),
+                ('/direct/native-apply-logs',{'operation_id':'owned'},{'X-CSRF-Token':'bad'}),
+                ('/direct/native-apply-logs?lines=10000',{'operation_id':'owned'},{})]:
+            assert _recovery_handler_request(path,value,headers)[0]==403
+        read.assert_not_called()
+
+
+def test_recovery_countdown_confirmation_and_opt_in_logs_production_methods():
+    source=(Path(__file__).resolve().parents[1]/'frontend/src/ha-ops.js').read_text()
+    preview=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    logs=source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script="""
+const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;
+global.window={haOpsDirect:true};global.baseUrl=()=>new URL('https://localhost:8100/direct/');
+global.setTimeout=()=>1;global.clearTimeout=()=>{};
+"""+preview+logs+"""
+(async()=>{
+ const n=new HaOpsNativePreview();assert.equal(n.recoveryDeadline({lifecycle:{deadline:1e99}}),'unavailable');assert(n.recoveryDeadline({lifecycle:{deadline:1800000000}}).endsWith('Z'));n.connection='http';n.config={apply_operation:{operation_id:'op',available:true,lifecycle:{},recovery_status:{remaining:300,reboot_available:true,verify_available:false,rollback_blocked:true}}};
+ let calls=[];n.runCommand=async(command,payload)=>{calls.push({command,payload});return {native_result:{message:'recorded'}};};
+ await n.resolveApply('native_reboot_host',true);await n.resolveApply('native_verify_apply',true);await n.resolveApply('native_rollback_apply');assert.equal(calls.length,0);
+ n.config.apply_operation.recovery_status.remaining=0;
+ await n.resolveApply('native_reboot_host');assert.equal(calls.length,0);
+ await n.resolveApply('native_reboot_host',true);assert.equal(calls.length,1);assert.deepEqual(calls[0].payload,{operation_id:'op',confirmed:true});
+ await n.resolveApply('native_reboot_host',true);assert.equal(calls.length,1);
+ const log=new HaOpsLog();log.connection='http';log.operation={operation_id:'op'};log.csrf='csrf';let requests=0;
+ global.fetch=async(url,options)=>{requests++;assert.equal(options.headers['X-CSRF-Token'],'csrf');assert.deepEqual(JSON.parse(options.body),{operation_id:'op'});return {ok:true,json:async()=>({ok:true,lines:[{id:'a',text:'safe text'}],interval:'interval'})};};
+ await log.fetchRelevantLogs();assert.equal(requests,0);
+ log.logsEnabled=true;await log.fetchRelevantLogs();await log.fetchRelevantLogs();assert.equal(requests,2);assert.deepEqual(log.supervisorLines,['safe text']);
+ let finish;global.fetch=()=>new Promise(resolve=>{finish=resolve;});const pending=log.fetchRelevantLogs();
+ log.stopRelevantLogs();finish({ok:true,json:async()=>({ok:true,lines:[{id:'stale',text:'stale'}]})});await pending;
+ assert.deepEqual(log.supervisorLines,['safe text']);assert.equal(log.logsEnabled,false);
+ log.logsEnabled=true;log.connection='disconnected';await log.fetchRelevantLogs();assert.equal(requests,2);
+ log.connection='http';log.logsEnabled=true;global.fetch=async()=>({status:403,ok:false,json:async()=>({ok:false})});await log.fetchRelevantLogs();assert.equal(log.logsEnabled,false);assert(log.logNotice.includes('authorization'));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    assert 'background:#e9ecef' in logs and 'border:1px solid #ced4da' in logs
+    assert 'https://www.home-assistant.io/docs/locked_out/' in logs and 'unsafeHTML' not in logs
+    assert 'Please allow Home Assistant time to recover.' in preview and 'Last observed Core readiness:' in preview and 'Original deadline:' in preview
+    assert 'This interrupts Home Assistant and the other Apps on this host.' in preview
+
+
+def test_ingress_relevant_log_read_is_bounded_and_bypasses_mutation_claims():
+    import io,web
+    from email.message import Message
+    ctx=SimpleNamespace()
+    def invoke(path,value,length=None):
+        handler=object.__new__(web.create_handler(ctx));handler.path=path
+        handler.command='POST';raw=json.dumps(value).encode();handler.rfile=io.BytesIO(raw);handler.headers=Message()
+        for k,v in {'Content-Type':'application/json','Content-Length':str(len(raw) if length is None else length)}.items():handler.headers[k]=v
+        handler.send_json=mock.Mock();handler.do_POST();return handler.send_json.call_args
+    with mock.patch('web.read_apply_logs',return_value={'ok':True,'lines':[]}) as read,mock.patch('web.dispatch_command') as dispatch:
+        result=invoke('/api/hassio_ingress/own/native-apply-logs',{'operation_id':'own'})
+        assert result.kwargs['status']==200
+        read.assert_called_once_with(ctx,{'operation_id':'own'});read.reset_mock();dispatch.assert_not_called()
+        assert invoke('/native-apply-logs?url=/arbitrary',{'operation_id':'own'}).kwargs['status']==400
+        assert invoke('/native-apply-logs',{'operation_id':'own'},90000).kwargs['status']==400
+        read.assert_not_called();dispatch.assert_not_called()

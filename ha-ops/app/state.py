@@ -39,7 +39,7 @@ STATE_ONLY_COMMANDS = frozenset({
     "retained_devices_preview", "clear_display_state",
 })
 EFFECTFUL_COMMANDS = frozenset({
-    "preview", "save_preview", "apply", "save", "native_save", "native_apply", "native_rollback_apply", "native_leave_apply", "reset_git_state",
+    "preview", "save_preview", "apply", "save", "native_save", "native_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host", "reset_git_state",
     "retained_devices_delete", "deleted_devices_delete",
     "deleted_devices_confirm", "deleted_devices_revert", "rollback",
     "docker_build_cache_prune", "generate_key", "resolve_conflict", "clear_preview", "approve_save_conflicts",
@@ -57,7 +57,7 @@ def active_operation_blocks(state, action=None):
             and action == "native_inspect_save" and operation.get("phase") == "recovery_required"):
         return False
     if (isinstance(operation, dict) and operation.get("command") == "native_apply"
-            and action in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"} and operation.get("phase") == "recovery_required"):
+            and action in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"} and operation.get("phase") == "recovery_required"):
         return False
     if not isinstance(operation, dict) or operation.get("phase") == "recovery_required":
         return True
@@ -295,7 +295,7 @@ def native_recovery_action_allowed(state, action):
     operation=state.get(ACTIVE_OPERATION_KEY)
     return (isinstance(operation,dict) and operation.get('phase')=='recovery_required' and (
         operation.get('command')=='native_save' and action=='native_inspect_save'
-        or operation.get('command')=='native_apply' and action in {'native_inspect_apply','native_rollback_apply','native_leave_apply'}))
+        or operation.get('command')=='native_apply' and action in {'native_inspect_apply','native_rollback_apply','native_leave_apply','native_verify_apply','native_reboot_host'}))
 
 
 def docker_native_action_allowed(state, action):
@@ -809,7 +809,21 @@ class OperationStore:
             records = dict(current.get("command_records") or {})
             for command_id, record in records.items():
                 if record.get("status") in {"accepted", "running", "failed_unknown"}:
-                    if record.get("command") in STATE_ONLY_COMMANDS:
+                    owner_id=record.get('recovery_owner')
+                    owner=records.get(owner_id,{}) if isinstance(owner_id,str) else {}
+                    operation=current.get(ACTIVE_OPERATION_KEY) or {}
+                    retained=(operation.get('command')=='native_apply' and operation.get('command_id')==owner_id
+                              and operation.get('phase')=='recovery_required' and owner.get('command')=='native_apply'
+                              and operation.get('accepted_generation')==owner.get('generation'))
+                    resolved=(not operation and owner.get('command')=='native_apply' and owner.get('status')=='terminal'
+                              and isinstance(owner.get('result'),dict) and owner['result'].get('ok') is True)
+                    owned_recovery=(record.get('command') in {'native_verify_apply','native_reboot_host','native_rollback_apply','native_leave_apply'}
+                                    and (retained or resolved))
+                    if owned_recovery:
+                        records[command_id]={**record,'status':'terminal','updated_at':now,
+                            'result':{'ok':False,'message':'Interrupted owned recovery request; original Apply evidence is authoritative. No request was replayed.',
+                                      'recovery_owner':owner_id,'original_resolution_durable':bool(resolved)}}
+                    elif record.get("command") in STATE_ONLY_COMMANDS:
                         records[command_id] = {
                             **record, "status": "terminal", "updated_at": now,
                             "result": {"ok": False, "message": "Interrupted state-only command; refresh and retry."},
@@ -968,10 +982,10 @@ class OperationStore:
             inspection = (command == "native_inspect_save" and operation.get("command") == "native_save"
                           and operation.get("phase") == "recovery_required"
                           and payload.get("operation_id") == operation.get("command_id"))
-            inspection = inspection or (command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"}
+            inspection = inspection or (command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"}
                           and operation.get("command") == "native_apply" and operation.get("phase") == "recovery_required"
                           and payload.get("operation_id") == operation.get("command_id"))
-            if command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"} and not inspection:
+            if command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"} and not inspection:
                 raise RuntimeError("Native Apply recovery changed; inspect current state before resolving")
             if operation and not inspection:
                 raise RuntimeError("Another operation is active or requires recovery.")
@@ -990,7 +1004,7 @@ class OperationStore:
                 current.update(validated_updates)
             # Validation and consumption share the same durable claim/reservation.
             claimed_policy = (current.get("preview_backup_refusal") or {}).get("policy_identity") if command == "preview" else (current.get("apply_backup_refusal") or {}).get("policy_identity")
-            if command not in {"native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
+            if command not in {"native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"}:
                 current["apply_backup_refusal"] = None
                 current["preview_backup_refusal"] = None
                 current["preview_backup_check"] = None
@@ -1006,6 +1020,7 @@ class OperationStore:
                 "job_id": canonical_id,
                 "result": {"ok": True, "message": "Selection updated."} if immediate else None,
             }
+            if inspection and operation.get('command')=='native_apply':record['recovery_owner']=operation['command_id']
             records[canonical_id] = record
             current["command_records"] = records
             if command in EFFECTFUL_COMMANDS and not inspection:

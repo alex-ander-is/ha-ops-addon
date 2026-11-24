@@ -126,12 +126,13 @@ class ClientContractTests(unittest.TestCase):
                 store = state.OperationStore(path)
                 command_id = str(uuid.uuid4())
                 payload = {"direction":"retained"} if command=="clear_preview" else {}
-                if command in {"native_leave_apply", "native_rollback_apply"}:
+                if command in {"native_leave_apply", "native_rollback_apply", "native_verify_apply", "native_reboot_host"}:
                     owner = str(uuid.uuid4())
                     store.claim_command(owner, "native_apply", 0, {})
                     store.update_command(owner, "running")
                     store.update_command(owner, "terminal", {"ok": False})
                     payload = {"operation_id": owner}
+                    if command == "native_reboot_host":payload["confirmed"] = True
                 store.claim_command(command_id, command, 0, payload)
                 store.update_command(command_id, "running")
                 restarted = state.OperationStore(path)

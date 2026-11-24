@@ -253,7 +253,7 @@ RETIRED_GIT_COMMANDS = state_store.RETIRED_GIT_COMMANDS
 RETIRED_GIT_MESSAGE = state_store.RETIRED_GIT_MESSAGE
 
 WS_MUTATING_COMMANDS = {
-    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host",
     "disk_usage",
     "deleted_devices_preview",
     "retained_devices_preview",
@@ -406,6 +406,13 @@ UI_STATE_FIELDS = frozenset({
 })
 
 
+def read_apply_logs(ctx,value):
+    try:
+        if not isinstance(value,dict) or set(value)!={'operation_id'} or not isinstance(value['operation_id'],str):raise ValueError('Exact current Apply operation required')
+        return dict(ok=True,**ctx.native_workflow.apply.relevant_logs(ctx,value['operation_id']))
+    except Exception:return dict(ok=False,message='Relevant Supervisor logs unavailable for this current operation.')
+
+
 def native_snapshot(ctx, options):
     operation = ctx.read_state().get("active_operation") or {}
     if operation.get("command") == "native_apply":
@@ -418,7 +425,7 @@ def native_snapshot(ctx, options):
         prepared = evidence.get("prepared") if isinstance(evidence.get("prepared"),dict) else {}
         return dict(confirmed=selection is not None, selection=selection, prepared=False, source=prepared.get("source"),
                     error=("Native exact Restore requires explicit recovery" if evidence.get("write_policy")=="restore" else "Native Apply requires explicit recovery") if operation.get("phase") == "recovery_required" else "",
-                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),
+                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),lifecycle=evidence.get('lifecycle'),journal=evidence.get('journal',[]),recovery_status=ctx.native_workflow.apply.recovery_status(ctx,evidence) if evidence.get('lifecycle') else {},
                         available=operation.get("phase")=="recovery_required" and not others and not job_is_running(ctx)))
     if operation.get("command") == "native_save":
         evidence = operation.get("evidence") or {}
@@ -439,6 +446,11 @@ def native_snapshot(ctx, options):
     snapshot = ctx.native_workflow.snapshot(options)
     saves = [record for record in (ctx.read_state().get("command_records") or {}).values()
              if record.get("command") == "native_save" and record.get("status") == "terminal"]
+    applies=[record for record in (ctx.read_state().get('command_records') or {}).values() if record.get('command')=='native_apply' and record.get('status')=='terminal']
+    if applies:
+        last=max(applies,key=lambda record:record.get('updated_at',''))
+        result=last.get('result') or {}
+        snapshot['apply_status']={key:result.get(key) for key in ('ok','message','lifecycle','journal')}
     if saves:
         last = max(saves, key=lambda record: record.get("updated_at", ""))
         result = last.get("result") or {}
@@ -667,6 +679,10 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 result = workflow.apply.review(ctx,envelope_payload["selected"])
             elif command == "native_apply":
                 result = workflow.apply.execute(ctx,envelope_payload,command_id)
+            elif command in {'native_verify_apply','native_reboot_host'}:
+                required={'operation_id','confirmed'} if command=='native_reboot_host' else {'operation_id'}
+                if set(envelope_payload)!=required:raise ValueError('Exact recovery payload required')
+                result=(workflow.apply.verify(ctx,envelope_payload['operation_id']) if command=='native_verify_apply' else workflow.apply.reboot(ctx,envelope_payload['operation_id'],envelope_payload['confirmed']))
             elif command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
                 if set(envelope_payload) != {"operation_id"}: raise ValueError("Exact Apply operation required")
                 result = (workflow.apply.inspect(ctx,envelope_payload["operation_id"]) if command == "native_inspect_apply" else workflow.apply.resolve(ctx,envelope_payload["operation_id"],command=="native_rollback_apply"))
@@ -706,7 +722,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
-            if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
+            if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"}:
                 ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.
     if command in {"select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))
@@ -752,8 +768,8 @@ def ingress_route(path, *endpoints):
 
 GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = (
-    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply",
+POST_ENDPOINTS = ("/native-apply-logs",
+    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",
@@ -1059,6 +1075,14 @@ def create_handler(ctx):
                 return
             if route not in POST_ENDPOINTS:
                 self.send_json({"ok": False, "message": _("error.not_found")}, status=404)
+                return
+            if route=='/native-apply-logs':
+                try:
+                    if parsed.query:raise ValueError('Exact log route required')
+                    value=direct_access.body(self)
+                    result=read_apply_logs(ctx,value)
+                    self.send_json(result,status=200 if result['ok'] else 409)
+                except (ValueError,TypeError,direct_access.Refused):self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
                 return
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length else b""

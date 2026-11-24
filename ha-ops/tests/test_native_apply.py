@@ -16,6 +16,7 @@ def apply_fixture(workflow,tmp_path):
     (root/'addon_configs').mkdir()
     ctx,w,root,remote=save_fixture.__wrapped__((w,root,source),tmp_path)
     ctx.load_options=lambda:{'repo_branch':'main','repo_url':str(remote),'require_fresh_backup':False,'reload_yaml_after_rollback':True}
+    ctx.core_disposition=lambda:'running'
     calls=[]
     ctx.do_core_check=lambda:calls.append('check')
     ctx.core_reload_yaml=lambda:calls.append('reload')
@@ -97,6 +98,7 @@ def test_rollback_reload_failure_can_resume_known_restored_bytes_without_file_re
     fresh=NativeWorkflow(w.data,root,remote)
     ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
     ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.get_installed_addons=lambda:[];ctx2.list_releases=lambda:[]
+    ctx2.core_disposition=lambda:'running'
     ctx2.do_core_check=lambda:calls.append('recheck');ctx2.core_reload_yaml=lambda:calls.append('reload')
     ctx2.repair_startup_state()
     assert command(ctx2,'native_inspect_apply',dict(operation_id=operation_id))['native_result']['rollback_available']
@@ -379,7 +381,8 @@ def test_pinned_manifest_restart_override_cannot_be_bypassed_by_options(apply_fi
     (source/'ha-ops.json').write_text(json.dumps({'targets':[{'type':'homeassistant','id':'ha','source':'homeassistant','restart_core_after_apply':True}]}))
     git(source,'add','.');git(source,'commit','-m','Own lifecycle override');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
     path=root/'homeassistant/configuration.yaml';before=path.read_bytes()
-    assert not command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})['ok']
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})
+    assert review['ok'] and review['native_result']['service_policy']['restart']
     assert path.read_bytes()==before and not calls
 
 
@@ -436,7 +439,7 @@ def test_fresh_startup_unstarted_apply_inspection_never_replays_effects(apply_fi
     operation_id=ctx.read_state()['active_operation']['command_id'];fresh=NativeWorkflow(w.data,root,remote)
     ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
     ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.get_installed_addons=lambda:[];ctx2.list_releases=lambda:[]
-    with mock.patch.object(ctx2,'inspect_interrupted_apply',side_effect=AssertionError('legacy inspector')),mock.patch.object(ctx2,'do_core_check',side_effect=AssertionError('replayed validation')):
+    with mock.patch.object(ctx2,'inspect_interrupted_apply',side_effect=AssertionError('legacy inspector'),create=True),mock.patch.object(ctx2,'do_core_check',side_effect=AssertionError('replayed validation')):
         ctx2.repair_startup_state()
         assert command(ctx2,'native_inspect_apply',dict(operation_id=operation_id))['native_result']['unstarted']
         assert command(ctx2,'native_leave_apply',dict(operation_id=operation_id))['ok']
@@ -588,3 +591,643 @@ def test_c2_explicit_rollback_refreshes_binding_after_capacity_return(apply_fixt
     with mock.patch.object(w.apply,'_capacity',waited):result=command(ctx,'native_rollback_apply',dict(operation_id=operation['command_id']))
     assert changed and not result['ok'] and path.read_bytes()==applied
     assert ctx.read_state()['active_operation']['command_id']==operation['command_id'] and w._prepared()['source']==alternate
+
+
+def _restart_review(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture
+    options=ctx.load_options();options.update(restart_core_after_apply=True,restart_core_after_rollback=False)
+    ctx.load_options=lambda:dict(options)
+    ctx.core_disposition=lambda:'running'
+    ctx.host_boot_id=lambda:'11111111-1111-4111-8111-111111111111'
+    ctx.host_reboot_available=lambda:True
+    ctx.lifecycle_remote_inflight=lambda:False
+    ctx.core_restart=lambda:calls.append('restart')
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})
+    assert review['ok'],review
+    return ctx,w,root,calls,review['native_result']
+
+
+def test_reviewed_restart_validates_then_single_restart_without_reload(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    index=w._index()
+    result=_apply(ctx,review)
+    assert result['ok'],result
+    assert calls==['check','restart'] and w._index()==index
+    terminal=[r for r in ctx.read_state()['command_records'].values() if r['command']=='native_apply'][0]
+    assert terminal['result']['lifecycle']['outcome']=='returned_success'
+    assert ctx.read_state()['active_operation'] is None
+
+
+def test_lost_restart_response_retains_durable_intent_and_never_leaves(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def restart():
+        calls.append('restart')
+        operation=ctx.read_state()['active_operation']
+        assert operation['evidence']['phase']=='restart_intent'
+        assert operation['evidence']['lifecycle']['outcome']=='unknown'
+        raise TimeoutError('lost response')
+    ctx.core_restart=restart
+    assert not _apply(ctx,review)['ok']
+    op=ctx.read_state()['active_operation'];snapshot=op['evidence']['snapshot']
+    assert not command(ctx,'native_leave_apply',{'operation_id':op['command_id']})['ok']
+    assert not command(ctx,'native_rollback_apply',{'operation_id':op['command_id']})['ok']
+    assert w.git._raw(('rev-parse',op['evidence']['ref'])).strip().decode()==snapshot
+    assert calls==['check','restart']
+
+
+def test_validation_changed_output_prevents_restart(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def check():
+        calls.append('check')
+        path=root/'homeassistant/configuration.yaml';path.write_bytes(path.read_bytes()+b'# concurrent after check\n')
+    ctx.do_core_check=check
+    assert not _apply(ctx,review)['ok']
+    assert calls==['check'] and ctx.read_state()['active_operation']
+
+
+def test_restart_intent_persistence_failure_sends_no_request(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    update=ctx.operation_store.update_native_apply_operation
+    def fail(oid,generation,record,worker):
+        if record.get('phase')=='restart_intent':raise OSError('durability unavailable')
+        return update(oid,generation,record,worker)
+    with mock.patch.object(ctx.operation_store,'update_native_apply_operation',side_effect=fail):
+        assert not _apply(ctx,review)['ok']
+    assert calls==['check'] and ctx.read_state()['active_operation']
+
+
+def _uncertain_restart(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def restart():
+        calls.append('restart');raise TimeoutError('response lost after send')
+    ctx.core_restart=restart
+    assert not _apply(ctx,review)['ok']
+    return ctx,w,root,calls,ctx.read_state()['active_operation']['command_id']
+
+
+def _expire_restart(ctx):
+    from datetime import datetime,timezone,timedelta
+    import time
+    op=ctx.read_state()['active_operation'];record=op['evidence'];when=datetime.now(timezone.utc)-timedelta(seconds=301)
+    record['lifecycle'].update(dispatch_at=when.isoformat(),deadline=when.timestamp()+300,monotonic=time.monotonic()-301)
+    ctx.operation_store.update_native_apply_operation(op['command_id'],op['accepted_generation'],record,ctx.read_state()['operation_generation'])
+    return record
+
+
+def test_verify_current_configuration_keeps_unknown_restart_provenance_and_zero_effects(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);index=w._index();before=(root/'homeassistant/configuration.yaml').read_bytes()
+    result=command(ctx,'native_verify_apply',{'operation_id':oid})
+    assert result['ok'],result
+    terminal=ctx.read_state()['command_records'][oid]['result']['lifecycle']
+    assert terminal['configuration_verified'] and terminal['restart_count_verified'] is False
+    assert terminal['outcome']=='unknown' and terminal['late_effect_possible'] is True
+    assert calls==['check','restart','check'] and w._index()==index and (root/'homeassistant/configuration.yaml').read_bytes()==before
+    assert ctx.read_state()['active_operation'] is None
+
+
+@pytest.mark.parametrize('conflict',['bytes','mode','index','not_ready','remote_job','check_failure'])
+def test_verify_conflicts_keep_original_recovery_and_never_repeat_restart(apply_fixture,conflict):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);op=ctx.read_state()['active_operation'];snapshot=op['evidence']['snapshot']
+    path=root/'homeassistant/configuration.yaml'
+    if conflict=='bytes':path.write_bytes(path.read_bytes()+b'# changed\n')
+    elif conflict=='mode':path.chmod(0o600 if path.stat().st_mode&0o7777!=0o600 else 0o640)
+    elif conflict=='index':w.git._raw(('update-index','--skip-worktree','homeassistant/configuration.yaml'))
+    elif conflict=='not_ready':ctx.core_disposition=lambda:'unknown'
+    elif conflict=='remote_job':ctx.lifecycle_remote_inflight=lambda:True
+    else:ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('check failed'))
+    assert not command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation'] and calls.count('restart')==1
+    assert w.git._raw(('rev-parse',op['evidence']['ref'])).strip().decode()==snapshot
+
+
+def test_verify_late_readiness_drift_retains_evidence(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    observations=iter(['running','stopped'])
+    ctx.core_disposition=lambda:next(observations,'stopped')
+    assert not command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation'] and calls.count('restart')==1
+
+
+def test_same_boot_app_restart_does_not_replay_restart_or_enable_rollback(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    ctx.repair_startup_state()
+    inspected=command(ctx,'native_inspect_apply',{'operation_id':oid})
+    assert inspected['ok'] and not inspected['native_result']['rollback_available']
+    assert calls.count('restart')==1
+
+
+def test_restart_worker_generation_change_never_publishes_success(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def restart():
+        calls.append('restart');ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+    ctx.core_restart=restart
+    assert not _apply(ctx,review)['ok']
+    assert ctx.read_state()['active_operation']['evidence']['lifecycle']['outcome']=='unknown'
+    assert calls==['check','restart']
+
+
+def test_reboot_original_deadline_confirmation_and_consumed_unknown_are_server_enforced(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);ctx.core_disposition=lambda:'stopped'
+    ctx.host_reboot=lambda:calls.append('host_reboot')
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    _expire_restart(ctx)
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':'true'})['ok']
+    def reboot():calls.append('host_reboot');raise TimeoutError('host reply lost')
+    ctx.host_reboot=reboot
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    op=ctx.read_state()['active_operation']
+    assert op['evidence']['reboot']=={'dispatch_at':op['evidence']['reboot']['dispatch_at'],'outcome':'unknown','force':False}
+    assert calls.count('host_reboot')==1
+
+
+@pytest.mark.parametrize('bad',['backward','forward_only','invalid','missing'])
+def test_reboot_clock_anomalies_cannot_enable_early(apply_fixture,bad):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);record=ctx.read_state()['active_operation']['evidence']
+    import time
+    from datetime import datetime,timezone
+    if bad=='invalid':record['lifecycle']['deadline']=float('nan')
+    elif bad=='missing':record['lifecycle'].pop('dispatch_at')
+    else:
+        with mock.patch('native_apply.time.time',return_value=time.time()+(-600 if bad=='backward' else 600)):
+            assert w.apply._reboot_remaining(record)>0
+        return
+    assert w.apply._reboot_remaining(record)==300
+
+
+def test_ready_core_suppresses_reboot_even_after_expiry(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);_expire_restart(ctx)
+    ctx.host_reboot=lambda:calls.append('host_reboot')
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert 'host_reboot' not in calls
+
+
+def test_reboot_readiness_after_persisted_intent_suppresses_effect(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);_expire_restart(ctx);ctx.core_disposition=lambda:'stopped'
+    def changed(phase):
+        if phase=='host_reboot_intent':ctx.core_disposition=lambda:'running'
+    w.apply.checkpoint=changed;ctx.host_reboot=lambda:calls.append('host_reboot')
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert 'host_reboot' not in calls and ctx.read_state()['active_operation']['evidence']['reboot']['outcome']=='never_sent'
+
+
+def test_stopped_rollback_restores_without_any_core_lifecycle_effect(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;path=root/'homeassistant/configuration.yaml';before=path.read_bytes();mode=path.stat().st_mode&0o7777;index=w._index()
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})['native_result']
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('invalid fixture'))
+    assert not _apply(ctx,review)['ok'];oid=ctx.read_state()['active_operation']['command_id']
+    ctx.do_core_check=lambda:calls.append('check');ctx.core_disposition=lambda:'stopped'
+    assert command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+    assert calls==['check'] and path.read_bytes()==before and path.stat().st_mode&0o7777==mode and w._index()==index
+
+
+@pytest.mark.parametrize('change',['unknown','running_after_check'])
+def test_rollback_unknown_or_stopped_drift_keeps_fence_without_compensation(apply_fixture,change):
+    ctx,w,root,remote,calls=apply_fixture;path=root/'homeassistant/configuration.yaml'
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})['native_result']
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('invalid fixture'))
+    assert not _apply(ctx,review)['ok'];oid=ctx.read_state()['active_operation']['command_id'];applied=path.read_bytes()
+    ctx.core_disposition=lambda:'unknown' if change=='unknown' else 'stopped'
+    def check():calls.append('check');ctx.core_disposition=lambda:'running'
+    ctx.do_core_check=check
+    assert not command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation'] and 'reload' not in calls
+    if change=='unknown':assert path.read_bytes()==applied and not calls
+
+
+def test_new_boot_does_not_bypass_changed_mount_binding(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    ctx.host_boot_id=lambda:'22222222-2222-4222-8222-222222222222';ctx.core_disposition=lambda:'stopped'
+    binding=w.apply._binding
+    with mock.patch.object(w.apply,'_binding',side_effect=lambda ctx:[['changed',0,0]]+binding(ctx)[1:]):
+        assert not command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation'] and calls==['check','restart']
+
+
+def test_exact_restore_restart_remains_refused(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    _source_metadata(ctx,w,root,apply_fixture[3])
+    result=command(ctx,'native_review_restore',{'commit':w._prepared()['source'],'selected':['homeassistant/configuration.yaml']})
+    assert not result['ok'] and 'restart Restore' in result['message'] and not calls
+
+
+def test_typed_disposition_requires_exact_stopped_status_and_key():
+    import supervisor
+    unavailable=lambda *a:(_ for _ in ()).throw(RuntimeError('unavailable'))
+    assert supervisor.core_disposition(lambda *a:{'state':'RUNNING'},lambda *a:None)=='running'
+    assert supervisor.core_disposition(unavailable,lambda *a:(400,{'result':'error','error_key':'homeassistant_not_running_error'}))=='stopped'
+    for status,body in [(200,{'result':'error','error_key':'homeassistant_not_running_error'}),(400,{'result':'error','message':'not running'}),(503,{'error_key':'homeassistant_not_running_error'})]:
+        assert supervisor.core_disposition(unavailable,lambda *a:(status,body))=='unknown'
+
+
+def test_interval_log_parser_aware_bounds_continuations_controls_and_repeats():
+    from native_apply import filter_operation_logs
+    from native_git import GitFailure
+    from datetime import datetime,timezone
+    start=datetime(2026,11,24,20,tzinfo=timezone.utc);end=datetime(2026,11,24,21,tzinfo=timezone.utc)
+    raw='2026-11-24 19:59:59+00:00 old\n  secret old continuation\n2026-11-24 20:01:00+00:00 same\n  accepted continuation\n2026-11-24 20:01:00+00:00 same\n2026-11-24 22:00:00+00:00 future\n'
+    value=filter_operation_logs(raw,start,end)
+    assert len(value['lines'])==2 and all('old' not in row['text'] and 'future' not in row['text'] for row in value['lines'])
+    assert value['lines'][0]['id']!=value['lines'][1]['id']
+    with pytest.raises(GitFailure):filter_operation_logs('unreliable historical data',start,end)
+    value=filter_operation_logs('2026-11-24T20:01:00Z \x1b[31m'+('x'*10000)+'\x00',start,end)
+    assert value['warning'] and len(value['lines'][0]['text'])<2200 and '\x1b' not in value['lines'][0]['text'] and '\x00' not in value['lines'][0]['text']
+
+
+def test_verified_new_boot_allows_guarded_exact_original_rollback(apply_fixture):
+    original=(apply_fixture[2]/'homeassistant/configuration.yaml').read_bytes()
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    snapshot=ctx.read_state()['active_operation']['evidence']['snapshot'];index=w._index()
+    ctx.host_boot_id=lambda:'22222222-2222-4222-8222-222222222222';ctx.core_disposition=lambda:'stopped'
+    inspected=command(ctx,'native_inspect_apply',{'operation_id':oid})
+    assert inspected['ok'] and inspected['native_result']['rollback_available'],inspected
+    assert ctx.read_state()['active_operation']['evidence']['snapshot']==snapshot
+    result=command(ctx,'native_rollback_apply',{'operation_id':oid})
+    assert result['ok'],result
+    assert (root/'homeassistant/configuration.yaml').read_bytes()==original and w._index()==index
+    assert calls==['check','restart','check'] and ctx.read_state()['active_operation'] is None
+
+
+def test_relevant_log_read_never_changes_claim_or_generation(apply_fixture):
+    import json
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    before=json.dumps(ctx.read_state(),sort_keys=True)
+    from datetime import datetime,timezone
+    stamp=datetime.now(timezone.utc).isoformat()
+    observed=[]
+    ctx.observe_supervisor=lambda method,path:(observed.append((method,path)) or (200,stamp+' interval log'))
+    value=w.apply.relevant_logs(ctx,oid)
+    assert value['lines'] and json.dumps(ctx.read_state(),sort_keys=True)==before
+    assert observed==[('GET','/supervisor/logs?lines=500&format=timestamp&no_colors=1')]
+
+
+def test_relevant_log_late_operation_change_discards_reply(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    from datetime import datetime,timezone
+    def observe(*args):
+        ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+        return 200,datetime.now(timezone.utc).isoformat()+' stale'
+    ctx.observe_supervisor=observe
+    from native_git import GitFailure
+    with pytest.raises(GitFailure,match='stale reply'):w.apply.relevant_logs(ctx,oid)
+
+
+def test_known_returned_restart_error_is_not_remote_unknown_and_allows_guarded_rollback(apply_fixture):
+    import supervisor
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def restart():calls.append('restart');raise supervisor.CoreRestartReturnedError(400)
+    ctx.core_restart=restart
+    assert not _apply(ctx,review)['ok'];op=ctx.read_state()['active_operation'];oid=op['command_id']
+    assert op['evidence']['lifecycle']['outcome']=='returned_error'
+    ctx.core_disposition=lambda:'stopped'
+    assert command(ctx,'native_inspect_apply',{'operation_id':oid})['native_result']['rollback_available']
+    assert command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+    assert calls==['check','restart','check']
+
+
+def test_known_returned_success_readiness_failure_allows_same_boot_guarded_rollback(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def restart():calls.append('restart');ctx.core_disposition=lambda:'stopped'
+    ctx.core_restart=restart
+    assert not _apply(ctx,review)['ok'];op=ctx.read_state()['active_operation'];oid=op['command_id']
+    assert op['evidence']['lifecycle']['outcome']=='returned_success'
+    assert command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+    assert calls==['check','restart','check']
+
+
+def test_interrupted_before_request_preserves_positive_never_sent_fact(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture)
+    def stop(phase):
+        if phase=='restart_intent':raise RuntimeError('live worker stopped before entering request')
+    w.apply.checkpoint=stop
+    assert not _apply(ctx,review)['ok']
+    assert ctx.read_state()['active_operation']['evidence']['lifecycle']['outcome']=='never_sent'
+    assert calls==['check']
+
+
+def test_verify_missing_boot_identity_retains_late_effect_uncertainty(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);ctx.host_boot_id=lambda:None
+    assert command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['command_records'][oid]['result']['lifecycle']['late_effect_possible'] is True
+
+
+def test_typed_restart_adapter_separates_returned_api_error_from_transport_and_malformed():
+    import supervisor
+    from types import SimpleNamespace
+    with mock.patch.dict(os.environ,{'SUPERVISOR_TOKEN':'fixture-only'}):
+        calls=[]
+        def response(command):calls.append(command);return SimpleNamespace(returncode=0,stdout='{"result":"ok"}\n200',stderr='')
+        supervisor.restart_core_observed(response)
+        assert calls[0][calls[0].index('--max-time')+1]=='180' and calls[0][-1]=='http://supervisor/core/restart'
+        with pytest.raises(supervisor.CoreRestartReturnedError):supervisor.restart_core_observed(lambda command:SimpleNamespace(returncode=0,stdout='{"result":"error","error_key":"job_group_rejected"}\n400',stderr=''))
+        for result in [SimpleNamespace(returncode=28,stdout='',stderr='fixture timeout'),SimpleNamespace(returncode=0,stdout='gateway unavailable\n504',stderr='')]:
+            with pytest.raises(RuntimeError) as error:supervisor.restart_core_observed(lambda command:result)
+            assert not isinstance(error.value,supervisor.CoreRestartReturnedError)
+
+
+def test_compatible_before_check_edit_is_preserved_by_restart_apply(apply_fixture):
+    ctx,w,root,calls,review=_restart_review(apply_fixture);path=root/'homeassistant/configuration.yaml'
+    path.write_bytes(path.read_bytes()+b'# compatible pre-check append\n')
+    assert _apply(ctx,review)['ok']
+    assert path.read_bytes().endswith(b'# compatible pre-check append\n') and calls==['check','restart']
+
+
+def test_returned_reboot_refusal_is_truthful_and_consumed(apply_fixture):
+    import supervisor
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);_expire_restart(ctx);ctx.core_disposition=lambda:'stopped'
+    def reboot():calls.append('host_reboot');raise supervisor.HostRebootReturnedError(400)
+    ctx.host_reboot=reboot
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert ctx.read_state()['active_operation']['evidence']['reboot']['outcome']=='returned_error'
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert calls.count('host_reboot')==1
+
+
+def test_production_core_check_has_finite_budget_and_nonforced_reboot_adapter(apply_fixture):
+    import supervisor
+    ctx,w,root,remote,calls=apply_fixture
+    from app_context import AppContext
+    with mock.patch.object(ctx,'call_supervisor',return_value={'result':'ok','data':{'result':'valid'}}) as call:
+        AppContext.do_core_check(ctx)
+        call.assert_called_once_with('POST','/core/check',None,timeout=120)
+    with mock.patch('supervisor.observe_supervisor',return_value=(200,{'result':'ok'})) as observe:
+        AppContext.host_reboot(ctx)
+        assert observe.call_args.args[:3]==('POST','/host/reboot',{'force':False})
+        assert observe.call_args.kwargs['max_time']==15
+
+
+@pytest.mark.parametrize('original,current',[(None,'22222222-2222-4222-8222-222222222222'),('malformed','22222222-2222-4222-8222-222222222222'),('11111111-1111-4111-8111-111111111111','malformed')])
+def test_invalid_original_or_current_boot_never_proves_new_boot(apply_fixture,original,current):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);op=ctx.read_state()['active_operation'];record=op['evidence']
+    record['lifecycle']['boot_id']=original
+    ctx.operation_store.update_native_apply_operation(oid,op['accepted_generation'],record,ctx.read_state()['operation_generation'])
+    ctx.host_boot_id=lambda:current;ctx.core_disposition=lambda:'stopped'
+    status=w.apply.recovery_status(ctx,record)
+    assert not status['new_boot'] and status['rollback_blocked'] and not status['reboot_available']
+    assert not command(ctx,'native_rollback_apply',{'operation_id':oid})['ok']
+
+
+def test_reboot_exact_299_and_300_seconds_survive_same_boot_process_change(apply_fixture):
+    from datetime import datetime,timezone
+    ctx,w,root,remote,calls=apply_fixture
+    record={'lifecycle':{'dispatch_at':datetime.fromtimestamp(1000,timezone.utc).isoformat(),'deadline':1300,'monotonic':100,'worker_token':'old-process'}}
+    with mock.patch('native_apply.time.time',return_value=1299),mock.patch('native_apply.time.monotonic',return_value=399):
+        assert w.apply._reboot_remaining(record)==1
+    with mock.patch('native_apply.time.time',return_value=1300),mock.patch('native_apply.time.monotonic',return_value=400):
+        assert w.apply._reboot_remaining(record)==0
+    with mock.patch('native_apply.time.time',return_value=1600),mock.patch('native_apply.time.monotonic',return_value=399):
+        assert w.apply._reboot_remaining(record)==1
+
+
+def test_relevant_log_identical_occurrences_timezone_and_unicode_byte_bound():
+    from native_apply import filter_operation_logs
+    from datetime import datetime,timezone
+    start=datetime(2026,11,24,20,tzinfo=timezone.utc);end=datetime(2026,11,24,21,tzinfo=timezone.utc)
+    value=filter_operation_logs('2026-11-24T21:01:00+01:00 repeated\n'*2,start,end)
+    assert len(value['lines'])==2 and value['lines'][0]['text']==value['lines'][1]['text'] and value['lines'][0]['id']!=value['lines'][1]['id']
+    value=filter_operation_logs('2026-11-24T20:01:00Z \x9b31m'+('😀'*3000)+'\u202e',start,end)
+    assert len(value['lines'][0]['text'].encode())<2100 and '\x9b' not in value['lines'][0]['text'] and '\u202e' not in value['lines'][0]['text'] and value['warning']
+
+
+
+@pytest.mark.parametrize('outcome',['unknown','returned_success'])
+def test_consumed_host_reboot_cannot_be_closed_by_same_boot_verify(apply_fixture,outcome):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);op=ctx.read_state()['active_operation'];record=op['evidence']
+    record['reboot']={'outcome':outcome,'force':False,'dispatch_at':record['lifecycle']['dispatch_at']}
+    ctx.operation_store.update_native_apply_operation(oid,op['accepted_generation'],record,ctx.read_state()['operation_generation'])
+    assert not command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation'] and calls==['check','restart']
+    ctx.host_boot_id=lambda:'22222222-2222-4222-8222-222222222222'
+    assert command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    terminal=ctx.read_state()['command_records'][oid]['result']
+    assert terminal['reboot']==record['reboot'] and terminal['lifecycle']['late_effect_possible'] is False
+
+
+
+def test_app_restart_during_reboot_preserves_original_owner_without_auxiliary_deadlock(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);_expire_restart(ctx);ctx.core_disposition=lambda:'stopped'
+    def die():calls.append('host_reboot');raise SystemExit('process died after request')
+    ctx.host_reboot=die
+    with pytest.raises(SystemExit):command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})
+    original=ctx.read_state()['active_operation']['evidence']
+    auxiliary=[row for row in ctx.read_state()['command_records'].values() if row['command']=='native_reboot_host'][0]
+    assert auxiliary['recovery_owner']==oid and auxiliary['status']=='running'
+    ctx.repair_startup_state()
+    assert ctx.read_state()['command_records'][auxiliary['command_id']]['status']=='terminal'
+    assert ctx.read_state()['active_operation']['evidence']==original
+    assert command(ctx,'native_inspect_apply',{'operation_id':oid})['ok']
+    assert not command(ctx,'native_reboot_host',{'operation_id':oid,'confirmed':True})['ok']
+    assert calls.count('host_reboot')==1 and calls.count('restart')==1
+
+
+def test_app_restart_after_verify_resolution_uses_durable_original_result_without_new_fence(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture)
+    update=ctx.update_command
+    def die(command_id,status,result=None):
+        if status=='terminal' and command_id!=oid:raise SystemExit('response publication crash after resolution')
+        return update(command_id,status,result)
+    with mock.patch.object(ctx,'update_command',side_effect=die):
+        with pytest.raises(SystemExit):command(ctx,'native_verify_apply',{'operation_id':oid})
+    original=ctx.read_state()['command_records'][oid]['result'];assert original['lifecycle']['configuration_verified']
+    assert ctx.read_state()['active_operation'] is None
+    ctx.repair_startup_state()
+    assert ctx.read_state()['active_operation'] is None and ctx.read_state()['command_records'][oid]['result']==original
+    assert all(row['status']=='terminal' for row in ctx.read_state()['command_records'].values())
+    assert calls==['check','restart','check']
+
+
+def test_concurrent_verify_keeps_recovery_commands_fenced_and_logs_read_only(apply_fixture):
+    import threading,json
+    from datetime import datetime,timezone
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);entered=threading.Event();release=threading.Event();results=[]
+    def check():calls.append('check');entered.set();assert release.wait(10)
+    ctx.do_core_check=check
+    thread=threading.Thread(target=lambda:results.append(command(ctx,'native_verify_apply',{'operation_id':oid})))
+    thread.start()
+    try:
+        assert entered.wait(10)
+        for name,payload in [('native_rollback_apply',{'operation_id':oid}),('native_reboot_host',{'operation_id':oid,'confirmed':True}),('native_verify_apply',{'operation_id':oid})]:
+            assert not command(ctx,name,payload)['ok']
+        before=json.dumps(ctx.read_state(),sort_keys=True)
+        ctx.observe_supervisor=lambda *a:(200,datetime.now(timezone.utc).isoformat()+' relevant')
+        assert w.apply.relevant_logs(ctx,oid)['lines']
+        assert json.dumps(ctx.read_state(),sort_keys=True)==before
+    finally:release.set();thread.join(10)
+    assert not thread.is_alive() and results[0]['ok'],results
+    assert calls==['check','restart','check'] and ctx.read_state()['active_operation'] is None
+
+
+def test_verify_generation_change_after_check_never_settles_old_authority(apply_fixture):
+    ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);original=ctx.read_state()['active_operation']['evidence'];ref=original['ref']
+    def check():
+        calls.append('check');ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+    ctx.do_core_check=check
+    assert not command(ctx,'native_verify_apply',{'operation_id':oid})['ok']
+    assert ctx.read_state()['active_operation']['evidence']==original
+    assert w.git._raw(('rev-parse',ref)).strip().decode()==original['snapshot']
+    assert calls==['check','restart','check']
+
+
+@pytest.mark.parametrize('path',['restart','reboot','verify','completion'])
+def test_c1_core_drift_during_real_git_guard_cannot_dispatch_or_settle(path,apply_fixture):
+    if path in {'restart','completion'}:
+        ctx,w,root,calls,review=_restart_review(apply_fixture);oid=None
+    else:
+        ctx,w,root,calls,oid=_uncertain_restart(apply_fixture);review=None
+    state={'core':'stopped' if path=='reboot' else 'running','armed':False,'changed':False,'observations':0}
+    if path=='reboot':_expire_restart(ctx)
+    original=w.git.remote_commit;effects=[]
+    def core():
+        phase=(ctx.read_state()['active_operation'].get('evidence') or {}).get('phase')
+        state['observations']+=1
+        if path=='verify' and state['observations']==2:state['armed']=True
+        if path=='completion' and phase=='observing_core' and not state['changed']:state['armed']=True
+        return state['core']
+    def source(*args,**kwargs):
+        value=original(*args,**kwargs);phase=(ctx.read_state()['active_operation'].get('evidence') or {}).get('phase')
+        trigger=state['armed'] or path=='restart' and phase=='restart_intent' or path=='reboot' and phase=='host_reboot_intent'
+        if trigger and not state['changed']:
+            state.update(core='running' if path=='reboot' else 'stopped',changed=True,armed=False)
+        return value
+    ctx.core_disposition=core;w.git.remote_commit=source
+    ctx.core_restart=lambda:effects.append(('restart',state['core']))
+    ctx.host_reboot=lambda:effects.append(('reboot',state['core']))
+    result=(_apply(ctx,review) if review else command(ctx,'native_reboot_host' if path=='reboot' else 'native_verify_apply',{'operation_id':oid,**({'confirmed':True} if path=='reboot' else {})}))
+    assert state['changed'] and not result['ok'],result
+    assert not effects if path in {'restart','reboot','verify'} else effects==[('restart','running')]
+    op=ctx.read_state()['active_operation'];assert op
+    assert w.git._raw(('rev-parse',op['evidence']['ref'])).strip().decode()==op['evidence']['snapshot']
+    assert op['evidence'].get('lifecycle',{}).get('configuration_verified') is not True
+
+
+@pytest.mark.parametrize('drift',['index','source','prepared','scope','options','generation','selected'])
+def test_c1_final_core_observation_still_fences_local_authority_and_selected_outputs(apply_fixture,drift):
+    ctx,w,root,calls,review=_restart_review(apply_fixture);changed=[]
+    def core():
+        op=ctx.read_state()['active_operation'] or {};record=op.get('evidence') or {}
+        if record.get('phase')=='restart_intent' and not changed:
+            changed.append(drift)
+            if drift=='index':w.git._raw(('update-index','--skip-worktree','homeassistant/configuration.yaml'))
+            elif drift=='source':w.git._raw(('update-ref','-d','refs/remotes/origin/'+record['prepared']['branch']))
+            elif drift=='prepared':(w.data/'prepared.json').write_text('{}')
+            elif drift=='scope':(w.data/'selection.json').write_text('{}')
+            elif drift=='options':
+                options=ctx.load_options();options['restart_core_after_apply']=False;ctx.load_options=lambda:dict(options)
+            elif drift=='generation':ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+            else:
+                target=root/'homeassistant/configuration.yaml';target.write_bytes(target.read_bytes()+b'# during final Core read\n')
+        return 'running'
+    ctx.core_disposition=core
+    assert not _apply(ctx,review)['ok']
+    assert changed and calls==['check'] and ctx.read_state()['active_operation']
+
+
+@pytest.mark.parametrize('where',['effect','terminal'])
+def test_c1_stopped_rollback_core_drift_in_guard_retains_evidence_without_compensation(apply_fixture,where):
+    ctx,w,root,remote,calls=apply_fixture;target=root/'homeassistant/configuration.yaml';before=target.read_bytes()
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})['native_result']
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('fixture invalid'))
+    assert not _apply(ctx,review)['ok'];oid=ctx.read_state()['active_operation']['command_id'];applied=target.read_bytes()
+    state={'core':'stopped','armed':False,'changed':False,'finishing':False};original=w.git.remote_commit;finish=w.apply._finish
+    def finishing(*args,**kwargs):state['finishing']=True;return finish(*args,**kwargs)
+    w.apply._finish=finishing
+    def core():
+        phase=(ctx.read_state()['active_operation'].get('evidence') or {}).get('phase')
+        if not state['changed'] and (where=='effect' and phase=='rolling_back' or where=='terminal' and state['finishing']):state['armed']=True
+        return state['core']
+    def source(*args,**kwargs):
+        value=original(*args,**kwargs)
+        if state['armed']:state.update(core='running',changed=True,armed=False)
+        return value
+    ctx.core_disposition=core;w.git.remote_commit=source;ctx.do_core_check=lambda:calls.append('check')
+    result=command(ctx,'native_rollback_apply',{'operation_id':oid})
+    assert state['changed'] and not result['ok'] and ctx.read_state()['active_operation'],result
+    assert 'reload' not in calls and target.read_bytes()==(applied if where=='effect' else before)
+
+
+def test_c1_short_byte_multiline_log_cap_warns_for_dropped_interval_record():
+    from native_apply import filter_operation_logs
+    from datetime import datetime,timezone
+    raw='2026-11-24 20:01:00+00:00 traceback head\n'+'  continuation\n'*501+'2026-11-24 20:01:01+00:00 last record\n'
+    assert len(raw.encode())<65536
+    value=filter_operation_logs(raw,datetime(2026,11,24,20,tzinfo=timezone.utc),datetime(2026,11,24,21,tzinfo=timezone.utc))
+    assert len(value['lines'])==1 and 'last record' in value['lines'][0]['text'] and value['warning']
+    assert 'continuation' not in value['lines'][0]['text']
+
+
+@pytest.mark.parametrize('change',['root_device','root_inode','git_device','target_device','same_worker','missing_worker'])
+def test_c1_only_proven_recovery_process_can_tolerate_production_root_overlay_device(apply_fixture,change):
+    from pathlib import Path
+    ctx,w,root,remote,calls=apply_fixture
+    saved=[['/',50,262192],['/data/native/repository.git',65032,138699],['/homeassistant',65032,146467],['/addon_configs',65032,146677]]
+    actual=[list(row) for row in saved];actual[0][1]=49
+    record={'binding':saved,'worker_token':'0'*32,'worker_boot_id':'11111111-1111-4111-8111-111111111111'}
+    if change=='root_inode':actual[0][2]+=1
+    elif change=='git_device':actual[1][1]+=1
+    elif change=='target_device':actual[2][1]+=1
+    elif change=='same_worker':record['worker_token']=ctx.lifecycle_worker_token
+    elif change=='missing_worker':record.pop('worker_token')
+    ctx.host_boot_id=lambda:'11111111-1111-4111-8111-111111111111'
+    with mock.patch.object(w.git,'root',Path('/')),mock.patch.object(w.apply,'_binding',return_value=actual),mock.patch.object(w.apply,'_root_is_overlay',return_value=True),mock.patch.object(ctx,'config_dir',Path('/homeassistant')),mock.patch.object(ctx,'addon_configs_dir',Path('/addon_configs')):
+        assert w.apply._binding_matches(ctx,record,True) is (change=='root_device')
+        assert not w.apply._binding_matches(ctx,record,False)
+
+
+def test_c1_worker_nonce_is_process_wide_and_admission_keeps_nonlifecycle_provenance(apply_fixture):
+    from app_context import AppContext
+    a=object.__new__(AppContext);b=object.__new__(AppContext)
+    assert a.lifecycle_worker_token==b.lifecycle_worker_token
+    ctx,w,root,remote,calls=apply_fixture;ctx.host_boot_id=lambda:'11111111-1111-4111-8111-111111111111'
+    review=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})['native_result']
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('fixture invalid'))
+    assert not _apply(ctx,review)['ok']
+    evidence=ctx.read_state()['active_operation']['evidence']
+    assert evidence['worker_token']==ctx.lifecycle_worker_token and evidence['worker_boot_id']==ctx.host_boot_id() and not evidence.get('lifecycle')
+
+
+
+@pytest.mark.parametrize('case',['new_boot','same_boot','malformed_original','missing_current','nonoverlay','git_inode','target_inode','root_path','apply'])
+def test_c2_new_host_boot_only_tolerates_actual_production_overlay_root_identity(case,apply_fixture):
+    from pathlib import Path
+    ctx,w,root,remote,calls=apply_fixture
+    original='11111111-1111-4111-8111-111111111111';current='22222222-2222-4222-8222-222222222222'
+    saved=[['/',49,262192],['/data/native/repository.git',65032,138699],['/homeassistant',65032,146467],['/addon_configs',65032,146677]]
+    actual=[list(row) for row in saved];actual[0]=['/',50,262191]
+    record={'binding':saved,'lifecycle':{'boot_id':original,'worker_token':'0'*32}}
+    if case=='same_boot':current=original
+    elif case=='malformed_original':record['lifecycle']['boot_id']='not-a-boot-id'
+    elif case=='missing_current':current=None
+    elif case=='git_inode':actual[1][2]+=1
+    elif case=='target_inode':actual[2][2]+=1
+    elif case=='root_path':actual[0][0]='/unrelated'
+    ctx.host_boot_id=lambda:current
+    with mock.patch.object(w.git,'root',Path('/')),mock.patch.object(w.apply,'_binding',return_value=actual),mock.patch.object(w.apply,'_root_is_overlay',return_value=case!='nonoverlay'),mock.patch.object(ctx,'config_dir',Path('/homeassistant')),mock.patch.object(ctx,'addon_configs_dir',Path('/addon_configs')):
+        assert w.apply._binding_matches(ctx,record,case!='apply') is (case=='new_boot')
+    assert record['binding']==saved and saved[0]==['/',49,262192]
+
+
+@pytest.mark.parametrize('raw,device,expected',[
+    ('1 2 0:50 / / rw - overlay overlay rw\n',50,True),
+    ('1 2 0:50 / / rw shared:7 - overlay overlay rw\n',50,True),
+    ('1 2 0:50 / / rw - ext4 /dev/vda rw\n',50,False),
+    ('1 2 0:51 / / rw - overlay overlay rw\n',50,False),
+    ('1 2 0:50 /subdir / rw - overlay overlay rw\n',50,False),
+    ('1 2 0:50 / / rw - overlay overlay rw\n1 2 0:50 / / rw - overlay overlay rw\n',50,False),
+    ('malformed mount metadata\n',50,False),
+    ('',50,False),
+])
+def test_c2_kernel_root_overlay_recognition_is_exact_and_fails_unknown(raw,device,expected):
+    from native_apply import root_overlay_mount
+    assert root_overlay_mount(raw,device) is expected
+
+
+def test_c2_unknown_or_replaced_kernel_root_metadata_refuses_overlay_proof(apply_fixture):
+    import io
+    from types import SimpleNamespace
+    ctx,w,root,remote,calls=apply_fixture
+    with mock.patch('native_apply.open',return_value=io.BytesIO(b'1 2 0:50 / / rw - overlay overlay rw\n')),mock.patch('native_apply.os.fstat',return_value=SimpleNamespace(st_dev=50,st_ino=262191)):
+        assert w.apply._root_is_overlay(['/',50,262191])
+    with mock.patch('native_apply.open',side_effect=OSError('no kernel mount data')):
+        assert not w.apply._root_is_overlay(['/',50,262191])
+    with mock.patch('native_apply.open',return_value=io.BytesIO(b'1 2 0:50 / / rw - overlay overlay rw\n')),mock.patch('native_apply.os.fstat',return_value=SimpleNamespace(st_dev=50,st_ino=262190)):
+        assert not w.apply._root_is_overlay(['/',50,262191])

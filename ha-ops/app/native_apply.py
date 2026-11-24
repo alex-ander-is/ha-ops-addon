@@ -5,10 +5,13 @@ import json
 import os
 import secrets
 import stat
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import backups
 import policies
+import supervisor
 import manifest as manifest_logic
 from native_git import GitFailure
 from native_paths import directory_at, path_bytes, refusal
@@ -17,6 +20,26 @@ from native_preview import _observe
 
 BLOB_LIMIT = 8 * 1024 * 1024
 TOTAL_CAPTURE_LIMIT = 16 * 1024 * 1024
+
+
+def valid_boot_id(value):
+    import uuid
+    try:return isinstance(value,str) and str(uuid.UUID(value))==value
+    except (ValueError,TypeError,AttributeError):return False
+
+
+def root_overlay_mount(raw,device):
+    """Recognize one kernel-reported whole overlay mounted at actual /."""
+    try:
+        roots=[]
+        for line in raw.splitlines():
+            fields=line.split();separator=fields.index('-')
+            if separator<6 or len(fields)!=separator+4:return False
+            major,minor=fields[2].split(':')
+            if not major.isdigit() or not minor.isdigit():return False
+            if fields[4]=='/':roots.append((fields[3],fields[separator+1],os.makedev(int(major),int(minor))))
+        return roots==[('/','overlay',device)]
+    except (ValueError,TypeError,OverflowError):return False
 
 
 class NativeApply:
@@ -43,6 +66,31 @@ class NativeApply:
                 info = os.fstat(fd)
                 identities.append([str(path), info.st_dev, info.st_ino])
         return identities
+
+    def _root_is_overlay(self,root):
+        try:
+            with open('/proc/self/mountinfo','rb') as source:raw=source.read(1024*1024+1)
+            if len(raw)>1024*1024 or not root_overlay_mount(raw.decode('utf8'),root[1]):return False
+            with directory_at('/') as fd:
+                info=os.fstat(fd)
+                return [info.st_dev,info.st_ino]==root[1:]
+        except (OSError,UnicodeError,ValueError,TypeError):return False
+
+    def _binding_matches(self,ctx,record,recovery=False):
+        actual=self._binding(ctx);saved=record.get('binding')
+        if actual==saved:return True
+        if not recovery or self.w.git.root!=Path('/') or Path(ctx.config_dir)!=Path('/homeassistant') or Path(ctx.addon_configs_dir)!=Path('/addon_configs'):return False
+        if not isinstance(saved,list) or len(saved)!=4 or len(actual)!=4 or actual[1:]!=saved[1:]:return False
+        old,new=saved[0],actual[0]
+        if (not isinstance(old,list) or len(old)!=3 or len(new)!=3 or old[0]!='/' or new[0]!='/'
+                or any(type(value) is not int or value<=0 for value in old[1:]+new[1:])):return False
+        lifecycle=record.get('lifecycle') or {}
+        token=record.get('worker_token') or lifecycle.get('worker_token')
+        other_process=isinstance(token,str) and len(token)==32 and all(c in '0123456789abcdef' for c in token) and token!=ctx.lifecycle_worker_token
+        original_boot=record.get('worker_boot_id') or lifecycle.get('boot_id');boot=ctx.host_boot_id()
+        if not valid_boot_id(original_boot) or not valid_boot_id(boot) or not self._root_is_overlay(new):return False
+        new_boot=original_boot!=boot
+        return bool(new_boot or other_process and old[2]==new[2])
 
     def _capture(self, paths):
         result = {}
@@ -140,7 +188,7 @@ class NativeApply:
     def _fresh_guard(self, ctx, record, recovery=False):
         operation = ctx.operation_store.native_apply_ownership(record['operation_id'], record['generation'], record.get('recovery_generation', record['generation']) if recovery else record['generation'])
         if operation.get('phase') != ('recovery_required' if recovery else 'dispatching'):raise GitFailure('Apply dispatch phase changed')
-        if self._binding(ctx) != record['binding']:
+        if not self._binding_matches(ctx,record,recovery):
             raise GitFailure('Apply mount binding changed; retain recovery evidence')
         for key in ('created_parents','rollback_parents'):
             owned=record.get(key,{})
@@ -151,7 +199,7 @@ class NativeApply:
         if (self.w._read_file(self.w.data, b'selection.json') != record['scope'].encode()
                 or hashlib.sha256(self.w._index()).hexdigest() != record['index']):
             raise GitFailure('Apply source/scope/index changed; retain recovery evidence')
-        if self._binding(ctx) != record['binding']: raise GitFailure('Apply mounts changed after source check')
+        if not self._binding_matches(ctx,record,recovery): raise GitFailure('Apply mounts changed after source check')
         operation = ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
         evidence=operation.get('evidence') or {}
         if evidence and (evidence.get('phase') != record['phase'] or any(evidence.get(key)!=record.get(key) for key in ('binding','paths','snapshot','ref') if key in evidence)):
@@ -163,7 +211,7 @@ class NativeApply:
             refs=self.w.git._raw(('show-ref','--verify',tracking,expected_ref))
             actual={row.split(b' ',1)[1].decode():row.split(b' ',1)[0].decode() for row in refs.splitlines() if b' ' in row}
             if actual!={tracking:record['prepared']['source'],expected_ref:record['snapshot']}:raise GitFailure('Owned recovery/source ref changed')
-            if (self.w._prepared()!=record['prepared'] or self.w._read_file(self.w.data,b'selection.json').decode()!=record['scope'] or hashlib.sha256(self.w._index()).hexdigest()!=record['index'] or self._binding(ctx)!=record['binding']):raise GitFailure('Apply binding changed during recovery-ref wait')
+            if (self.w._prepared()!=record['prepared'] or self.w._read_file(self.w.data,b'selection.json').decode()!=record['scope'] or hashlib.sha256(self.w._index()).hexdigest()!=record['index'] or not self._binding_matches(ctx,record,recovery)):raise GitFailure('Apply binding changed during recovery-ref wait')
         options=ctx.load_options()
         self.w._check_configuration(record['prepared'],options)
         if record.get('service_policy') != self._service_policy(options,record.get('policy_target')) or options.get('manifest_path','ha-ops.json')!=record.get('manifest_path'): raise GitFailure('Apply service policy changed')
@@ -197,7 +245,11 @@ class NativeApply:
 
     def _phase(self, ctx, record, phase, recovery=False):
         self._guard(ctx, record, recovery)
+        self._status_cache=None
         record['phase'] = phase
+        journal=record.setdefault('journal',[])
+        if not journal or journal[-1]['phase']!=phase:journal.append(dict(at=datetime.now(timezone.utc).isoformat(),phase=phase))
+        record['journal']=journal[-80:]
         ctx.operation_store.update_native_apply_operation(record['operation_id'], record['generation'], record, record.get('recovery_generation', record['generation']) if recovery else record['generation'])
         self.checkpoint(phase)
         self._guard(ctx, record, recovery)
@@ -225,7 +277,7 @@ class NativeApply:
         if not prepared:raise GitFailure('Prepare a native source before Apply')
         configuration=ctx.load_options();policy_target=self._policy_target(prepared,configuration)
         service_policy=self._service_policy(configuration,policy_target)
-        if service_policy['restart'] or service_policy['rollback_restart']:raise GitFailure('Core-restart Apply/recovery remains unqualified and disabled')
+        if service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
         self.w.save._source_fresh(ctx,prepared)
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
@@ -239,6 +291,7 @@ class NativeApply:
             raw=path_bytes(path)
             if not raw.startswith(b'homeassistant/') or b'.storage' in raw.split(b'/'):
                 raise GitFailure('Core-stop/App-service Apply is unqualified and disabled')
+            if service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
         tree=self.w._tree(prepared['source']);patches=[];patch_paths=[];attributes=[];parent_targets={};target_bytes=0
         file_metadata_required=False
         current=self._capture(selected)
@@ -290,7 +343,7 @@ class NativeApply:
         if epoch!=self.epoch or version!=ctx.addon_version(): raise GitFailure('Apply review expired')
         self.reviewed=record
         return dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
-                    backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message='Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.')
+                    service_policy=service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message='Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.')
 
     def _mkdir_owned(self,ctx,record,path,recovery=False,expected_parents=None):
         parent,_,leaf=path_bytes(path).rpartition(b'/')
@@ -298,6 +351,8 @@ class NativeApply:
         with directory_at(self.w.git.root,parent) as fd:
             self._guard(ctx,record,recovery)
             if expected_parents is not None:self._expect_parents(expected_parents)
+            if recovery and record.get('rollback_disposition'):
+                self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(expected_parents or {}))
             os.mkdir(leaf,0o700,dir_fd=fd)  # expected absence, no adoption
             # Establish the actual successful creation identity BEFORE any wait.
             value=self._parent_states([path])[path]
@@ -320,7 +375,9 @@ class NativeApply:
         if expected is None:expected=self._parent_states([path])[path]
         with directory_at(self.w.git.root,path_bytes(path)) as fd:
             def check():
-                self._guard(ctx,record,recovery);self._expect_parents({path:expected})
+                if recovery and record.get('rollback_disposition'):
+                    self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents({path:expected}))
+                else:self._guard(ctx,record,recovery);self._expect_parents({path:expected})
                 info=os.fstat(fd)
                 if [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Parent descriptor identity changed')
             check();os.fchown(fd,attrs['uid'],attrs['gid'])
@@ -342,12 +399,95 @@ class NativeApply:
             expected=(dict(record['created_parent_states'][row['path']],identity=record['created_parents'][row['path']]) if row['creation'] else parents[row['path']])
             self._parent_attrs(ctx,record,row['path'],attrs,expected=expected)
 
-    def _reload_after_validation(self,ctx,record,recovery=False):
+    def _reload_after_validation(self,ctx,record,recovery=False,check=None):
         paths=record['paths']
         if any(path.startswith('homeassistant/themes/') for path in paths):
+            if recovery:self._core_boundary(ctx,record,'running',True,check)
             ctx.core_reload_themes();self._guard(ctx,record,recovery)
         if record['service_policy']['rollback_reload_yaml' if recovery else 'reload_yaml'] and any(not path.startswith('homeassistant/themes/') and (path.endswith(('.yaml','.yml')) or path.split('/')[1] in policies.HOMEASSISTANT_EXPORT_DIRS) for path in paths):
+            if recovery:self._core_boundary(ctx,record,'running',True,check)
             ctx.core_reload_yaml();self._guard(ctx,record,recovery)
+
+    def _expect_output(self,record):
+        captured=self._capture(record['paths'])
+        if (self._public_state(captured)!=record.get('output')
+                or {path:None if value is None else value['identity'] for path,value in captured.items()}!=record.get('output_ids')
+                or self._parent_states(record.get('parent_output',{}))!=record.get('parent_output')):
+            raise GitFailure('Selected output or parent changed after validation; recovery retained')
+
+    def _boundary_inputs(self,ctx,record,recovery=False):
+        """Local bytes bridge a completed Git guard across a Core observation.
+
+        Git qualifies ref/index semantics; these bounded descriptor reads only
+        detect authority drift during that observation, without another Git wait.
+        """
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        owner=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        if owner.get('phase')!=('recovery_required' if recovery else 'dispatching'):raise GitFailure('Apply phase changed at lifecycle boundary')
+        names=['config','packed-refs','refs/remotes/origin/'+record['prepared']['branch']]
+        if record.get('ref_owned'):names.append(record['ref'])
+        refs=tuple((name,self.w._read_file(self.w.git.git_dir,path_bytes(name),missing=True)) for name in names)
+        return (owner,self._binding(ctx),self.w._read_file(self.w.data,b'prepared.json',missing=True),
+                self.w._read_file(self.w.data,b'selection.json'),self.w._index_snapshot(),refs,
+                json.dumps(ctx.load_options(),sort_keys=True),ctx.addon_version(),ctx.host_boot_id())
+
+    def _core_boundary(self,ctx,record,expected,recovery=False,check=None,same_boot=False):
+        before=self._boundary_inputs(ctx,record,recovery)
+        self._guard(ctx,record,recovery)
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final lifecycle guard')
+        if check:check()
+        disposition=ctx.core_disposition()
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final Core observation')
+        if check:check()
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        if ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)!=before[0]:raise GitFailure('Apply owner changed after final selected readback')
+        if same_boot and before[-1]!=(record.get('lifecycle') or {}).get('boot_id'):raise GitFailure('Host boot changed at lifecycle boundary')
+        if (expected=='unavailable' and disposition=='running') or (expected!='unavailable' and disposition!=expected):
+            raise GitFailure('Core disposition changed at final lifecycle boundary; recovery retained')
+        # No subprocess or Supervisor wait follows this observation before the
+        # requested effect/publication. The atomic store still checks ownership.
+        return disposition
+
+    def _restart(self,ctx,record):
+        self._guard(ctx,record);self._expect_output(record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core readiness changed after validation; restart not sent')
+        self._guard(ctx,record);self._expect_output(record)
+        boot=ctx.host_boot_id()
+        if not valid_boot_id(boot):raise GitFailure('Host boot identity unavailable; restart not sent')
+        now=datetime.now(timezone.utc)
+        record['lifecycle']=dict(outcome='unknown',dispatch_at=now.isoformat(),deadline=now.timestamp()+300,boot_id=boot,
+                                 monotonic=time.monotonic(),worker_token=ctx.lifecycle_worker_token,configuration_verified=False,restart_count_verified=False)
+        # An intent is durable before the only request. Unknown never authorizes replay.
+        try:
+            self._phase(ctx,record,'restart_intent')
+            self._expect_output(record)
+            ctx.log('Reviewed configuration validated. Sending one Core restart; recovery is retained until readiness is verified.')
+            if ctx.host_boot_id()!=boot:raise GitFailure('Host boot changed before restart dispatch')
+            self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record),same_boot=True)
+        except Exception:
+            # This live worker knows it has not entered the request adapter.
+            # Failure to preserve that fact remains conservatively unknown.
+            try:self._record_lifecycle_outcome(ctx,record,'never_sent',None)
+            except Exception:pass
+            raise
+        try:ctx.core_restart()
+        except supervisor.CoreRestartReturnedError as error:
+            self._record_lifecycle_outcome(ctx,record,'returned_error',error.status)
+            raise
+        self._record_lifecycle_outcome(ctx,record,'returned_success',200)
+        self._guard(ctx,record);self._expect_output(record)
+        self._phase(ctx,record,'observing_core')
+        self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record))
+
+    def _record_lifecycle_outcome(self,ctx,record,outcome,status):
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['generation'])
+        evidence=operation.get('evidence') or {}
+        if evidence.get('phase')!=record['phase'] or evidence.get('lifecycle')!=record.get('lifecycle'):raise GitFailure('Lifecycle owner changed before recording returned response')
+        record['lifecycle'].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+
+    def _unsettled_restart(self,record):
+        return bool(record.get('lifecycle') and record['lifecycle'].get('outcome') not in {'returned_success','returned_error','never_sent'})
 
     def _snapshot(self, ctx, record, current, parents):
         g=self.w.git;entries=[];manifest={}
@@ -399,7 +539,7 @@ class NativeApply:
         restore=review.get('write_policy')=='restore'
         record={key:value for key,value in review.items() if key not in ('patch','nonce','targets','review_current','review_parents')}
         if restore:self.strict=dict(operation_id=command_id,current=dict(review['review_current']),parents=dict(review['review_parents']))
-        record.update(operation_id=command_id,phase='admission',patch=base64.b64encode(review['patch']).decode(),metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
+        record.update(worker_token=ctx.lifecycle_worker_token,worker_boot_id=ctx.host_boot_id(),started_at=datetime.now(timezone.utc).isoformat(),operation_id=command_id,phase='admission',patch=base64.b64encode(review['patch']).decode(),metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
         if restore:self.strict.update(record=record,ctx=ctx)
         self._guard(ctx,record)
         ctx.enforce_apply_limits(ctx.load_options(),{'deletions':sum(row['deletion'] for row in record['attributes'])})
@@ -408,6 +548,9 @@ class NativeApply:
         if policy!=review['backup_policy'] or status=='unavailable' or status in {'missing','stale'} and not (review['backup_status'] in {'missing','stale'} and payload['backup_ack']):
             raise GitFailure('Fresh backup unavailable; explicit new review/backup acknowledgement required')
         record['backup_policy']=policy
+        if record['service_policy']['restart']:
+            if ctx.core_disposition()!='running':raise GitFailure('Core must be positively ready before reviewed restart Apply')
+            self._guard(ctx,record)
         if not restore:self._check(review['patch'])
         self._guard(ctx,record)
         current=self._capture(record['paths']);self._guard(ctx,record)
@@ -438,6 +581,11 @@ class NativeApply:
         self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
         if self._capture(record['paths'])!=current:raise GitFailure('Selected prewrite bytes changed after applicability wait')
         self._expect_parents({path:value for path,value in parents.items() if value is not None})
+        if record['service_policy']['restart']:
+            def prewrite_readback():
+                if self._capture(record['paths'])!=current:raise GitFailure('Selected input changed after readiness observation')
+                self._expect_parents({path:value for path,value in parents.items() if value is not None})
+            self._core_boundary(ctx,record,'running',check=prewrite_readback)
         self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch']) if review['patch'] else None
         applied_inputs=self._capture(record['paths'])
         self._guard(ctx,record)
@@ -457,7 +605,12 @@ class NativeApply:
         record['parent_output']=self._parent_states(parents)
         self._phase(ctx,record,'validating')
         ctx.do_core_check();self._guard(ctx,record)
-        self._reload_after_validation(ctx,record)
+        if record['service_policy']['restart']:
+            self._expect_output(record)
+        if record['service_policy']['restart']:
+            self._restart(ctx,record)
+        else:self._reload_after_validation(ctx,record)
+        if record['service_policy']['restart']:self._expect_output(record)
         self._check(review['patch'],True);self._guard(ctx,record)
         after=self._capture(record['paths']);self._guard(ctx,record)
         if payload['metadata_ack']:
@@ -476,8 +629,9 @@ class NativeApply:
         """One owned raw installer for Restore and explicit rollback."""
         parent,_,leaf=path_bytes(path).rpartition(b'/')
         def guard():
-            self._guard(ctx,record,recovery)
-            self._expect_parents(parents)
+            if recovery and record.get('rollback_disposition'):
+                self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(parents))
+            else:self._guard(ctx,record,recovery);self._expect_parents(parents)
         if raw is None and expected is None:
             guard();self._expect_file(path,None)
             return None
@@ -643,6 +797,122 @@ class NativeApply:
         if self._binding(ctx)!=binding or self.w._prepared()!=prepared:raise GitFailure('Unstarted Apply binding changed during inspection')
         return generation,worker
 
+    def relevant_logs(self,ctx,operation_id):
+        operation=ctx.read_state().get('active_operation') or {};record=operation.get('evidence') or {}
+        if operation.get('command')!='native_apply' or operation.get('command_id')!=operation_id or record.get('operation_id')!=operation_id:
+            raise GitFailure('Current Apply operation required for relevant logs')
+        generation=ctx.read_state()['operation_generation'];started=record.get('started_at')
+        if not isinstance(started,str):raise GitFailure('Operation interval unavailable; historical logs withheld')
+        start=datetime.fromisoformat(started)
+        if start.tzinfo is None:raise GitFailure('Operation interval timezone unavailable')
+        status,raw=ctx.observe_supervisor('GET','/supervisor/logs?lines=500&format=timestamp&no_colors=1')
+        after=ctx.read_state();active=after.get('active_operation') or {}
+        if after['operation_generation']!=generation or active.get('command_id')!=operation_id or active.get('evidence',{}).get('started_at')!=started:
+            raise GitFailure('Operation changed while reading logs; stale reply discarded')
+        if status!=200 or not isinstance(raw,str):raise GitFailure('Timestamped relevant Supervisor logs unavailable')
+        return filter_operation_logs(raw,start,datetime.now(timezone.utc))
+
+    def _reboot_remaining(self,record):
+        import math
+        lifecycle=record.get('lifecycle') or {}
+        try:
+            dispatch=datetime.fromisoformat(lifecycle['dispatch_at'])
+            deadline=lifecycle['deadline'];origin=lifecycle['monotonic']
+            if (dispatch.tzinfo is None or type(deadline) not in (int,float) or type(origin) not in (int,float)
+                    or not math.isfinite(deadline) or not math.isfinite(origin) or abs(deadline-dispatch.timestamp()-300)>.001):return 300
+            # Monotonic time is host-wide on Linux and survives an App restart.
+            elapsed=min(time.time()-dispatch.timestamp(),time.monotonic()-origin)
+            if not math.isfinite(elapsed) or elapsed<0:return 300
+            return max(0,300-int(elapsed))
+        except (KeyError,ValueError,TypeError,OverflowError):return 300
+
+    def recovery_status(self,ctx,record):
+        lifecycle=record.get('lifecycle')
+        if not lifecycle:return {}
+        remaining=self._reboot_remaining(record)
+        # Cached observations affect display only. Admission always observes afresh.
+        cache=getattr(self,'_status_cache',None)
+        key=(record['operation_id'],ctx.read_state()['operation_generation'])
+        if not cache or cache[0]!=key or time.monotonic()-cache[1]>3:
+            disposition=ctx.core_disposition();boot=ctx.host_boot_id();capability=ctx.host_reboot_available()
+            cache=(key,time.monotonic(),disposition,boot,capability);self._status_cache=cache
+        _,_,disposition,boot,capability=cache
+        new_boot=bool(valid_boot_id(boot) and valid_boot_id(lifecycle.get('boot_id')) and boot!=lifecycle['boot_id'])
+        return dict(remaining=remaining,core=disposition,new_boot=new_boot,
+                    reboot_available=self._unsettled_restart(record) and valid_boot_id(boot) and valid_boot_id(lifecycle.get('boot_id')) and not new_boot and remaining==0 and disposition!='running' and capability and not record.get('reboot'),
+                    verify_available=self._unsettled_restart(record) and disposition=='running' and (not record.get('reboot') or record['reboot'].get('outcome') in {'returned_error','never_sent'} or new_boot),rollback_blocked=self._unsettled_restart(record) and not new_boot,
+                    reboot=record.get('reboot'),unknown_restart=lifecycle.get('outcome')=='unknown')
+
+    def _lifecycle_recovery_guard(self,ctx,record):
+        self._guard(ctx,record,True)
+        if not self._unsettled_restart(record):raise GitFailure('This recovery has no uncertain Core restart intent')
+
+    def reboot(self,ctx,operation_id,confirmed):
+        if confirmed is not True:raise GitFailure('Explicit host reboot confirmation required')
+        record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
+        if record.get('reboot'):raise GitFailure('Host reboot attempt is already consumed; never replay')
+        status=self.recovery_status(ctx,record)
+        if status['remaining'] or status['new_boot']:raise GitFailure('Original five-minute deadline not elapsed or host already rebooted')
+        if not ctx.host_reboot_available():raise GitFailure('Host reboot capability unavailable')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()=='running':raise GitFailure('Core is ready; host reboot is unavailable')
+        self._lifecycle_recovery_guard(ctx,record)
+        # Recheck the durable record immediately before consuming this one attempt.
+        current=(ctx.read_state().get('active_operation') or {}).get('evidence') or {}
+        if current.get('reboot'):raise GitFailure('Host reboot attempt is already consumed')
+        boot=ctx.host_boot_id()
+        if not valid_boot_id(boot) or boot!=record['lifecycle'].get('boot_id'):raise GitFailure('Host boot unavailable or changed; do not dispatch another reboot')
+        self._lifecycle_recovery_guard(ctx,record)
+        record['reboot']=dict(outcome='unknown',dispatch_at=datetime.now(timezone.utc).isoformat(),force=False)
+        try:
+            self._phase(ctx,record,'host_reboot_intent',True)
+            self._core_boundary(ctx,record,'unavailable',True,same_boot=True)
+        except Exception:
+            try:self._record_reboot_outcome(ctx,record,'never_sent')
+            except Exception:pass
+            raise
+        try:ctx.host_reboot()
+        except supervisor.HostRebootReturnedError as error:
+            self._record_reboot_outcome(ctx,record,'returned_error',error.status)
+            raise
+        self._record_reboot_outcome(ctx,record,'returned_success',200)
+        self._lifecycle_recovery_guard(ctx,record)
+        self._phase(ctx,record,'host_reboot_requested',True)
+        return dict(message='One non-forced host reboot requested. Reconnect only reads this recovery; no request repeats.')
+
+    def _record_reboot_outcome(self,ctx,record,outcome,status=None):
+        worker=record.get('recovery_generation',record['generation'])
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        evidence=operation.get('evidence') or {}
+        if evidence.get('phase')!=record['phase'] or evidence.get('reboot')!=record.get('reboot'):raise GitFailure('Reboot owner changed before recording response')
+        record['reboot'].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+
+    def verify(self,ctx,operation_id):
+        record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
+        reboot=record.get('reboot') or {}
+        if reboot and reboot.get('outcome') not in {'returned_error','never_sent'}:
+            boot=ctx.host_boot_id();original=record['lifecycle'].get('boot_id')
+            if not valid_boot_id(boot) or not valid_boot_id(original) or boot==original:raise GitFailure('A consumed host reboot may still execute; Verify requires a positively new host boot')
+            self._lifecycle_recovery_guard(ctx,record)
+        if ctx.lifecycle_remote_inflight():raise GitFailure('A Core lifecycle job is positively in flight; retain recovery')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core must be RUNNING to verify current configuration')
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        ctx.do_core_check()
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        if ctx.lifecycle_remote_inflight():raise GitFailure('A Core lifecycle job is in flight; retain recovery')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core readiness changed during Verify Apply')
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        boot=ctx.host_boot_id()
+        late_possible=not bool(valid_boot_id(boot) and valid_boot_id(record['lifecycle'].get('boot_id')) and boot!=record['lifecycle']['boot_id'])
+        record['lifecycle'].update(configuration_verified=True,restart_count_verified=False,late_effect_possible=late_possible)
+        message='Current configuration verified. Restart outcome/count remains unknown.'
+        message+=(' A late same-boot restart cannot be ruled out.' if late_possible else ' A verified new host boot ended the original host request.')
+        self._finish(ctx,record,message,True)
+        return dict(message=message,configuration_verified=True,restart_count_verified=False)
+
     def inspect(self,ctx,operation_id):
         self.clear_review()
         if self._unstarted(ctx,operation_id):return dict(message='Apply interrupted before live write intent; unchanged prepared index verified',rollback_available=True,unstarted=True)
@@ -651,7 +921,9 @@ class NativeApply:
             current,before,parents,captured=self._recovery_inputs(ctx,record);available=True;reason=''
         except GitFailure as error:
             current=self._public_state(self._capture(record['paths']));available=False;reason=str(error)
-        return dict(message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
+        status=self.recovery_status(ctx,record)
+        if status.get('rollback_blocked'):available=False;reason='Original restart may still execute on this host boot. Verify current configuration when Core is ready, or wait and explicitly reboot HA.'
+        return dict(recovery_status=status,message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
 
     def resolve(self,ctx,operation_id,rollback):
         self.clear_review()
@@ -661,9 +933,18 @@ class NativeApply:
             ctx.operation_store.complete_native_apply_operation(operation_id,generation,dict(ok=True,message='Apply abandoned before live write intent; no effects repeated'),worker)
             return dict(message='Unstarted Apply safely abandoned',rolled_back=False)
         record=self._recovery(ctx,operation_id)
+        if self._unsettled_restart(record):
+            if not rollback:raise GitFailure('Uncertain restart cannot be left as is; use Verify Apply or guarded Roll Back')
+            boot=ctx.host_boot_id();original=record['lifecycle'].get('boot_id')
+            if not valid_boot_id(boot) or not valid_boot_id(original) or boot==original:raise GitFailure('Restart may still execute on this host boot; retain recovery until a verified new boot')
         current,before,parents,captured=self._recovery_inputs(ctx,record)
         if rollback:
+            disposition=ctx.core_disposition();self._guard(ctx,record,True)
+            if disposition not in {'running','stopped'}:raise GitFailure('Core disposition unknown; rollback withheld before file effects')
+            record['rollback_disposition']=disposition
             self._phase(ctx,record,'rolling_back',True)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed before rollback')
+            self._guard(ctx,record,True)
             # Recreate only recorded preexisting parents; every mkdir requires
             # absence and is durably associated with this recovery worker.
             for path,original in sorted(record['parent_manifest'].items(),key=lambda item:item[0].count('/')):
@@ -686,6 +967,7 @@ class NativeApply:
                     with directory_at(self.w.git.root,parent) as directory:
                         self._guard(ctx,record,True)
                         self._expect_parents(parents)
+                        self._core_boundary(ctx,record,disposition,True,lambda:self._expect_parents(parents))
                         os.rmdir(leaf,dir_fd=directory)  # never remove unknown/nonempty children
                     parents[path]=None
                     record.setdefault('removed_parents',[]).append(path)
@@ -693,7 +975,15 @@ class NativeApply:
                 elif original is not None and self._attrs_only(current_parent)!=self._attrs_only(original):
                     parents[path]=self._parent_attrs(ctx,record,path,original,True,expected=current_parent)
             ctx.do_core_check();self._guard(ctx,record,True)
-            self._reload_after_validation(ctx,record,True)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed during rollback; no lifecycle compensation is attempted')
+            self._guard(ctx,record,True)
+            if disposition=='running':
+                def restored_readback():
+                    if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('Rollback output changed before reload')
+                    self._expect_parents(parents)
+                self._reload_after_validation(ctx,record,True,restored_readback)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed after rollback; retain recovery')
+            self._guard(ctx,record,True)
             if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('Rollback output changed during validation/reload; retain evidence')
             after_parents=self._parent_states(record['parent_manifest'])
             if any(self._attrs_only(after_parents[path])!=self._attrs_only(value) for path,value in record['parent_manifest'].items()):raise GitFailure('Rollback parent readback mismatch')
@@ -704,7 +994,27 @@ class NativeApply:
     def _finish(self,ctx,record,message,recovery=False):
         self._guard(ctx,record,recovery)
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
-        proof=dict(ok=True,message=message,snapshot=record['snapshot'],recovery_ref=record['ref'])
+        if (not recovery and record['service_policy']['restart'] or recovery and record.get('lifecycle',{}).get('configuration_verified') and record.get('phase')!='rolling_back'):self._expect_output(record)
+        if recovery and record.get('phase')=='rolling_back':
+            current,before,parents,captured=self._recovery_inputs(ctx,record)
+            self._guard(ctx,record,True)
+            if current!=before or self._capture(record['paths'])!=captured:raise GitFailure('Rollback changed before terminal publication')
+            if any(self._attrs_only(parents[path])!=self._attrs_only(value) for path,value in record['parent_manifest'].items()):raise GitFailure('Rollback parent changed before completion')
+            if ctx.core_disposition()!=record.get('rollback_disposition'):raise GitFailure('Core disposition changed before rollback completion')
+            self._guard(ctx,record,True)
+            if self._capture(record['paths'])!=captured or self._parent_states(parents)!=parents:raise GitFailure('Rollback outputs changed after final observation')
+        if recovery and record.get('phase')=='rolling_back':
+            def rollback_readback():
+                if self._capture(record['paths'])!=captured or self._parent_states(parents)!=parents:raise GitFailure('Rollback changed at final disposition boundary')
+            self._core_boundary(ctx,record,record['rollback_disposition'],True,rollback_readback)
+        elif not recovery and record['service_policy']['restart'] or recovery and record.get('lifecycle',{}).get('configuration_verified'):
+            self._core_boundary(ctx,record,'running',recovery,lambda:self._expect_output(record))
+            record['lifecycle']['configuration_verified']=True
+            if not recovery:
+                record['journal'].append(dict(at=datetime.now(timezone.utc).isoformat(),phase='core_ready'))
+        proof=dict(ok=True,message=message,snapshot=record['snapshot'],recovery_ref=record['ref'],journal=record.get('journal',[]))
+        if record.get('lifecycle'):proof['lifecycle']=dict(record['lifecycle'])
+        if record.get('reboot'):proof['reboot']=dict(record['reboot'])
         ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
         # Terminal proof is durable before retiring its sole reachable resource.
         # Failure here retains an owned ref; startup never cleans it by prefix.
@@ -713,7 +1023,40 @@ class NativeApply:
             if (state.get('operation_generation')==worker and not state.get('active_operation')
                     and ctx.operation_store.readiness_snapshot()['status']=='repaired'
                     and terminal.get('status')=='terminal' and terminal.get('result')==proof
-                    and self._binding(ctx)==record['binding']):
+                    and self._binding_matches(ctx,record,recovery)):
                 self.w.git._raw(('update-ref','-d',record['ref'],record['snapshot']))
         except Exception:
             pass  # Completed resolution remains durable; retained ref is safe.
+
+
+def filter_operation_logs(raw,start,end):
+    """Only aware interval timestamps and their bounded continuations are shown."""
+    import re,unicodedata
+    raw=re.sub(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)','',raw)
+    raw=''.join(c for c in raw if c in '\n\t' or unicodedata.category(c) not in {'Cc','Cf'})
+    def bounded(value,limit):return value.encode('utf8')[:limit].decode('utf8','ignore')
+    pattern=re.compile(r'^\[?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:?\d\d))\]?\s*(.*)$')
+    physical_lines=raw.splitlines()
+    rows=[];accepted=None;reliable=False;truncated=len(raw.encode())>65536 or len(physical_lines)>500
+    for line in physical_lines[-500:]:
+        match=pattern.match(line)
+        if match:
+            reliable=True;accepted=None
+            try:stamp=datetime.fromisoformat(match[1].replace('Z','+00:00'))
+            except ValueError:continue
+            if stamp.tzinfo is not None and start<=stamp<=end:
+                accepted=[stamp.isoformat(),bounded(match[2],2048)];rows.append(accepted)
+                truncated=truncated or len(match[2].encode())>2048
+        elif accepted is not None and line[:1].isspace():
+            joined=accepted[1]+'\n'+line
+            accepted[1]=bounded(joined,4096);truncated=truncated or len(joined.encode())>4096
+        else:accepted=None
+    if not reliable:raise GitFailure('Reliable timestamps unavailable; unrelated historical logs withheld')
+    counts={};result=[];size=0
+    for timestamp,message in rows[-200:]:
+        key=timestamp+' '+message;counts[key]=counts.get(key,0)+1
+        text=timestamp+' '+message;size+=len(text.encode())
+        if size>65536:truncated=True;break
+        result.append(dict(id=hashlib.sha256((key+'#'+str(counts[key])).encode()).hexdigest(),text=text))
+    return dict(lines=result,warning='Bounded log window may contain gaps or truncation.' if truncated or len(rows)>200 else '',
+                interval='Interval-relevant Supervisor entries; these do not establish request attribution.')

@@ -96,9 +96,9 @@ const t = (key, values = {}) => {
   for (const [name, value] of Object.entries(values)) result = result.replaceAll(`{${name}}`, String(value));
   return result;
 };
-const DIRECT_RECOVERY = new Set(["native_inspect_save","native_inspect_apply","native_rollback_apply","native_leave_apply"]);
+const DIRECT_RECOVERY = new Set(["native_inspect_save","native_inspect_apply","native_rollback_apply","native_leave_apply","native_verify_apply","native_reboot_host"]);
 const WS_COMMANDS = new Set([
-  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply",
+  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply","native_verify_apply","native_reboot_host",
   "disk_usage",
   "deleted_devices_preview", "retained_devices_preview", "retained_devices_delete",
   "select_retained_device",
@@ -326,18 +326,50 @@ class HaOpsStatusBadge extends LitElement {
 customElements.define("ha-ops-status-badge", HaOpsStatusBadge);
 
 class HaOpsLog extends LitElement {
-  static properties = { lines: { type: Array }, status: { type: String } };
+  static properties = { lines: { type: Array }, status: { type: String }, operation:{type:Object}, journal:{type:Array}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
   static styles = css`
     :host { display: contents; }
-    pre { box-sizing: border-box; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; }
+    vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
+    vaadin-button[disabled]::part(label) { color:#7b838b; }
+    pre { box-sizing: border-box; min-height:160px; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; }
   `;
   constructor() {
     super();
     this.lines = [];
-    this.status = "idle";
+    this.status = "idle"; this.supervisorLines=[];this.logNotice="";this.logsEnabled=false;this.logLoading=false;this.logEpoch=0;this.seenLogIds=new Set();
   }
   render() {
-    return html`<pre data-testid="operation-log" aria-label="Operation log">${this.lines.join("\n")}</pre>`;
+    return html`<p><a href="https://www.home-assistant.io/docs/locked_out/" target="_blank" rel="noopener noreferrer">Home Assistant OS access help</a></p>
+      ${this.operation ? html`<vaadin-button data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
+      ${this.logNotice ? html`<p role="status">${this.logNotice}</p>`:nothing}
+      <pre data-testid="operation-log" aria-label="Operation log">${[...this.lines,...(this.journal || []).map(row=>`${row.at} Apply: ${row.phase.replaceAll('_',' ')}`),...this.supervisorLines].join("\n")}</pre>`;
+  }
+  stopRelevantLogs() {
+    this.logsEnabled=false;this.logEpoch++;clearTimeout(this.logTimer);this.logController?.abort();this.logController=null;this.logLoading=false;
+  }
+  disconnectedCallback() {this.stopRelevantLogs();super.disconnectedCallback?.();}
+  toggleRelevantLogs() {
+    if (!this.operation || !['connected','http'].includes(this.connection) || this.logLoading) return;
+    if(this.logsEnabled){this.stopRelevantLogs();return;}
+    this.logsEnabled=true;this.fetchRelevantLogs();
+  }
+  async fetchRelevantLogs() {
+    if(!this.logsEnabled || this.logLoading || !this.operation || !['connected','http'].includes(this.connection))return;
+    const id=this.operation.operation_id,epoch=this.logEpoch;this.logLoading=true;
+    const controller=new AbortController();this.logController=controller;const timeout=setTimeout(()=>controller.abort(),12000);
+    try {
+      const response=await fetch(new URL('native-apply-logs',baseUrl()),{method:'POST',headers:{'Content-Type':'application/json',...(window.haOpsDirect?{'X-CSRF-Token':this.csrf || ''}:{})},body:JSON.stringify({operation_id:id}),signal:controller.signal});
+      const value=await response.json();
+      if(epoch!==this.logEpoch || id!==this.operation?.operation_id || !this.logsEnabled || !['connected','http'].includes(this.connection))return;
+      if([401,403].includes(response.status)){this.stopRelevantLogs();this.logNotice='Supervisor log refresh stopped. Reopen protected authorization before loading logs again.';return;}
+      if(!response.ok || !value.ok)throw Error('Relevant timestamped Supervisor logs are unavailable.');
+      for(const row of value.lines || [])if(!this.seenLogIds.has(row.id)){this.seenLogIds.add(row.id);this.supervisorLines=[...this.supervisorLines,String(row.text)];}
+      this.supervisorLines=this.supervisorLines.slice(-500);
+      while(this.supervisorLines.join('\n').length>65536)this.supervisorLines.shift();
+      if(this.seenLogIds.size>2000){this.seenLogIds=new Set((value.lines || []).map(row=>row.id));this.logNotice='Bounded display history; earlier entries may be omitted.';}
+      else this.logNotice=[value.interval,value.warning].filter(Boolean).join(' ');
+    }catch(error){if(epoch===this.logEpoch && this.logsEnabled)this.logNotice='Relevant timestamped Supervisor logs are unavailable; local progress is preserved.';}
+    finally{clearTimeout(timeout);if(epoch===this.logEpoch){this.logLoading=false;this.logController=null;if(this.logsEnabled)this.logTimer=setTimeout(()=>this.fetchRelevantLogs(),5000);}}
   }
   firstUpdated() {
     const log = this.renderRoot.querySelector("pre");
@@ -351,7 +383,9 @@ class HaOpsLog extends LitElement {
       sessionStorage.setItem("haOpsLogScrollState", JSON.stringify({ sticky, scrollTop: log.scrollTop }));
     }, { passive: true });
   }
-  updated() {
+  updated(changed) {
+    if(changed?.has('operation') && changed.get('operation')?.operation_id!==this.operation?.operation_id){this.stopRelevantLogs();this.supervisorLines=[];this.seenLogIds=new Set();this.logNotice='';}
+    if(!this.operation || !['connected','http'].includes(this.connection))this.stopRelevantLogs();
     const log = this.renderRoot.querySelector("pre");
     let saved = null;
     try { saved = JSON.parse(sessionStorage.getItem("haOpsLogScrollState") || "null"); } catch (_error) {}
@@ -595,7 +629,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -619,8 +653,23 @@ class HaOpsNativePreview extends LitElement {
     if (previous !== value) { this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.requestUpdate?.('result', previous); }
   }
   invalidateResult() { this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.displayEpoch++; }
-  connectedCallback() { super.connectedCallback?.(); this.invalidateResult(); }
-  disconnectedCallback() { this.invalidateResult(); super.disconnectedCallback?.(); }
+  connectedCallback() { super.connectedCallback?.(); this.invalidateResult();this.recoveryTimer=setInterval(()=>{this.recoveryTick=performance.now();if(this.config?.apply_operation?.lifecycle)this.refreshRecoveryStatus();},1000); }
+  async refreshRecoveryStatus() {
+    if(this.recoveryRefreshing || !['connected','http'].includes(this.connection))return;
+    if(this.lastRecoveryRefresh && performance.now()-this.lastRecoveryRefresh<3000)return;
+    this.lastRecoveryRefresh=performance.now();this.recoveryRefreshing=true;const id=this.config?.apply_operation?.operation_id;
+    try{const response=await fetch(new URL('api/v1/state',baseUrl()),{cache:'no-store'});const value=await response.json();
+      if(this.isConnected && id===this.config?.apply_operation?.operation_id && ['connected','http'].includes(this.connection) && value.view?.native)this.config=value.view.native;
+    }catch(_error){}finally{this.recoveryRefreshing=false;}
+  }
+  recoveryRemaining(operation) {
+    const remaining=operation?.recovery_status?.remaining ?? 300;
+    return Math.max(0,remaining-Math.floor(Math.max(0,performance.now()-(this.recoveryReceived || performance.now()))/1000));
+  }
+  recoveryDeadline(operation) {
+    const date=new Date(operation?.lifecycle?.deadline*1000);return Number.isFinite(date.getTime()) ? date.toISOString() : 'unavailable';
+  }
+  disconnectedCallback() { clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult(); super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
     const exists = this.result?.patches?.some(file => file.path === path);
@@ -656,6 +705,8 @@ class HaOpsNativePreview extends LitElement {
     if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateResult();
     if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.saveConfirmOpen = false; this.applyConfirmOpen = false; }
     if (changed.has('config') && this.config) {
+      this.recoveryReceived=performance.now();if(changed.get('config')?.apply_operation?.operation_id!==this.config.apply_operation?.operation_id)this.recoveryConfirm=null;
+      if(!this.config.apply_operation && this.config.apply_status)this.applyMessage=this.config.apply_status.message || '';
       if (changed.get('config')?.save_operation && !this.config.save_operation && this.config.save_status) {
         this.error = this.config.save_status.ok ? '' : this.config.save_status.message || '';
         this.saveMessage = this.config.save_status.ok ? this.config.save_status.message || '' : '';
@@ -836,28 +887,37 @@ class HaOpsNativePreview extends LitElement {
     try { const value = await this.runCommand('native_apply',payload); this.applyMessage = value?.native_result?.message || value?.message || 'Apply command recorded; inspect recovery.'; }
     catch (error) { this.error = error.message; } finally { this.pending = false; }
   }
-  async resolveApply(command) {
+  async resolveApply(command,confirmed=false) {
     const operation = this.config?.apply_operation;
     if (this.pending || !operation?.available || !['connected','http'].includes(this.connection)) return;
-    this.pending = true; this.invalidateResult(); this.error = '';
-    try { const value = await this.runCommand(command,{operation_id:operation.operation_id}); this.applyMessage = value?.native_result?.message || value?.message || 'Recovery command recorded'; }
+    if(command==='native_reboot_host' && (this.rebootAttempted===operation.operation_id || !confirmed || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0))return;
+    if(command==='native_verify_apply' && (!confirmed || !operation.recovery_status?.verify_available))return;
+    if(command==='native_rollback_apply' && operation.recovery_status?.rollback_blocked)return;
+    if(command==='native_reboot_host')this.rebootAttempted=operation.operation_id;
+    this.recoveryConfirm=null;this.pending = true; this.invalidateResult(); this.error = '';
+    try { const value = await this.runCommand(command,{operation_id:operation.operation_id,...(command==='native_reboot_host'?{confirmed:true}:{})}); this.applyMessage = value?.native_result?.message || value?.message || 'Recovery command recorded'; }
     catch (error) { this.error = error.message; } finally { this.pending = false; }
   }
   applyTemplate(blocked) {
     const review = this.applyReview, operation = this.config?.apply_operation; const restore=review?.write_policy==='restore';
     return html`${this.result ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
-      ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p><p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
+      ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.service_policy ? html`<p data-testid="native-apply-lifecycle">After validation: ${review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy'}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Separate parent attribute group</h4><pre>${this.applyAttributesText(review.parent_changes)}</pre>
         <vaadin-checkbox label="Approve displayed parent attribute deltas and required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>
         <vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>
         <p>Backup admission: ${review.backup_status}</p>
         ${review.backup_warning ? html`<vaadin-checkbox .label=${restore ? 'Continue without a fresh backup for this exact Restore' : 'Continue without a fresh backup for this reviewed Apply'} .checked=${this.applyBackupAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyBackupAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button>
-        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} A recovery point is captured first.</p></vaadin-confirm-dialog>` : nothing}
+        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} A recovery point is captured first. ${review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
       ${operation ? html`<p>Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
         <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
-        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
-        <vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}
+        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
+        ${operation.lifecycle && !['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome) ? html`<p data-testid="native-calm-wait">Please allow Home Assistant time to recover. Last observed Core readiness: ${operation.recovery_status?.core || 'unknown'}. Elapsed: ${Math.max(0,300-this.recoveryRemaining(operation))} seconds of the original 300-second wait. Original deadline: ${this.recoveryDeadline(operation)}. No restart or reboot repeats automatically.</p><p>Restart response: ${operation.lifecycle.outcome}. The original request is never repeated. ${operation.recovery_status?.rollback_blocked ? 'Roll Back is blocked until a verified new host boot because the old restart could still execute.' : ''}</p>
+          ${operation.recovery_status?.reboot ? html`<p>Host reboot attempt: ${operation.recovery_status.reboot.outcome}. This attempt is consumed and will not repeat. ${!operation.recovery_status.new_boot && !['returned_error','never_sent'].includes(operation.recovery_status.reboot.outcome) ? 'Core readiness cannot settle a possible host reboot; Verify waits for a positively new host boot.' : ''}</p>`:nothing}
+          <vaadin-button data-testid="native-verify-apply" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.verify_available || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.verify_available)this.recoveryConfirm='native_verify_apply';}}>Verify Apply</vaadin-button>
+          <vaadin-button data-testid="native-reboot-host" ?disabled=${this.pending || this.rebootAttempted===operation.operation_id || !operation.available || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0 || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.reboot_available && !this.recoveryRemaining(operation))this.recoveryConfirm='native_reboot_host';}}>${this.recoveryRemaining(operation)>0 ? `Reboot HA (${this.recoveryRemaining(operation)})` : 'Reboot HA'}</vaadin-button>
+          <vaadin-confirm-dialog .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
+        ${!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome) ? html`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
       ${this.applyMessage ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
   }
   saveTemplate(blocked) {
@@ -1159,7 +1219,8 @@ class HaOpsApp extends LitElement {
             </div>
           </section>
           <section class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
-            <ha-ops-log .lines=${[...(this.state.last_details || []),
+            <ha-ops-log .journal=${this.view.native?.apply_operation?.journal || this.view.native?.apply_status?.journal || []} .operation=${this.view.native?.apply_operation} .connection=${this.connection} .csrf=${this.directCsrf} .lines=${[...(this.state.last_details || []),
+              ...(this.view.native?.apply_status?.message ? [this.view.native.apply_status.message] : []),
               ...((this.state.last_message && this.state.last_details?.at(-1) !== this.state.last_message)
                 ? [this.state.last_message] : [])]} .status=${this.state.last_status || "idle"}></ha-ops-log>
           </section>
