@@ -7,6 +7,41 @@ remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
 
+## Ordinary YAML Apply restart and recovery — November 24
+
+Audit `20261124-211120-6df33bba` qualifies the ordinary reviewed YAML slice
+of M27 and its M22 preflight. The implementation reuses the current Apply
+journal and pre-write Git snapshot, the Supervisor adapter, and protected
+Vaadin recovery. Main, the exact `2.6.4` tag and both archives were checked
+for reusable behavior. Supervisor has no request identifier for looking up
+a lost restart response. The journal records dispatch before sending, and
+the host boot ID establishes when the previous host can no longer run that
+request. The snapshot and existing ownership checks authorize the file restore.
+
+| Observable outcome | Check in the isolated installed App | Repeat when |
+| --- | --- | --- |
+| One chosen Core restart after successful validation, then readiness | Reviewed Apply through Vaadin and a later valid Apply through the installed public API. Supervisor reported validation and readiness, and the main Core container emitted one restart and one start event for the latter operation. Selected attributes, neighbors and the ordinary index were checked. | Validation/restart ordering, restart policy or Supervisor readiness changes. |
+| Explicit Roll Back leaves an already stopped Core stopped | Stopped Core independently, induced a real YAML validation error, then used protected Inspect and Roll Back. Core stayed exited with the same start time and no start/restart events. Selected bytes, UID/GID/mode, neighbors and index matched. | Stopped-Core classification, rollback disposition or the shared raw installer changes. |
+| Interruption leaves a recoverable snapshot without repeating the request | Interrupted the App after the real Core stop event and before the response. Restart intent and snapshot survived. The later Verify Apply returned current configuration verified and restart count unknown after a new host boot. Readiness on the original boot made Verify available but did not establish the original restart outcome. | Journal durability, command admission, readiness or Verify changes. |
+| Five-minute wait, on-demand logs and one explicit host reboot | Protected Vaadin retained the deadline across reload, kept Reboot HA disabled during the countdown and enabled it at expiry with Core stopped. The help link was visible. The explicit log load and automatic refresh returned bounded Apply-interval Supervisor logs. After confirmation the browser sent one request, Supervisor returned HTTP 200 for nonforced reboot, and the guest reported a different boot ID. A temporary fixture injected a lost response before dispatch for this reboot trial and was removed before pressing the button. The actual post-dispatch loss was exercised separately. | Countdown/authentication, Supervisor logs, reboot admission or boot identity changes. |
+| The original snapshot permits explicit exact Roll Back after the new boot | Protected Inspect succeeded after the confirmed reboot. The original operation recorded terminal Roll Back success, and guest readback matched selected bytes and UID/GID/mode, neighbors and index. Core stayed exited. The browser timed out waiting for the rollback response, then reload showed the durable result with zero reboot or rollback requests. | Recovery mount binding, snapshot authority or result replay protection changes. |
+
+The final install matched all 35 runtime source hashes. A real cold start
+exposed a changed container root overlay identity while the owned underlying
+mounts stayed exact. The reviewed correction checks fresh boot and current
+overlay provenance before permitting that specific drift. The three independent
+final reviews closed without open findings. Focused tests and actual Lab probes
+qualify this story. The full suite remains a pre-release gate.
+
+M02 already has the exact command/effect table and the selected Git effect
+witnesses below. M05 already has a real configured SSH public fetch witness;
+the installed proof covers the Lab SSH fixture. The later M31 cold-start
+comparison below closes the earlier persistence gap. The installed destructive
+3.x transition remains unqualified. These records require no extra probe in
+this ordinary YAML slice. M27 still requires separate `.storage` and
+App-service qualification, including verified installed-service mapping for
+App paths. Task 6 stays IN_PROGRESS at 30/35.
+
 ## Protected direct HTTPS correction and qualification limit
 
 Initial independent contract/failure reviews were clean; integration found
