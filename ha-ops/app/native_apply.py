@@ -18,7 +18,7 @@ import manifest as manifest_logic
 from native_git import GitFailure
 from native_paths import directory_at, path_bytes, refusal
 from native_preview import _observe
-from native_storage_tree import StorageTree
+from native_storage_tree import StorageTree, storage_file_policy
 
 
 BLOB_LIMIT = 8 * 1024 * 1024
@@ -170,6 +170,8 @@ class NativeApply:
         if self.strict and self.strict['operation_id']==record['operation_id']:
             self._expect_parents(self.strict['parents'])
             if self._capture(record['paths'])!=self.strict['current']:raise GitFailure('Restore selected inputs changed after wait; new review required')
+            anchor=record.get('storage_anchor')
+            if anchor and not anchor.get('removed'):self._storage_anchor_readback(anchor)
 
     def _remember_expected(self):
         if not self.strict:return
@@ -195,6 +197,7 @@ class NativeApply:
         if not self._binding_matches(ctx,record,recovery):
             raise GitFailure('Apply mount binding changed; retain recovery evidence')
         for key in ('created_parents','rollback_parents'):
+            if recovery and (record.get('storage_tree') or {}).get('ready'):continue
             owned=record.get(key,{})
             for path,value in self._parent_states(owned).items():
                 if path in record.get('removed_parents',[]):continue
@@ -276,7 +279,7 @@ class NativeApply:
         epoch=self.epoch;version=ctx.addon_version()
         if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(path,str) for path in selected) or len(set(selected))!=len(selected):
             raise GitFailure('Choose a bounded nonempty file set')
-        storage=selected==['homeassistant/.storage/lovelace']
+        storage=all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
         binding = self._binding(ctx)
         prepared=self.w._prepared()
         if not prepared:raise GitFailure('Prepare a native source before Apply')
@@ -298,11 +301,11 @@ class NativeApply:
                 raise GitFailure('Core-stop/App-service Apply is unqualified and disabled')
             if not storage and service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
         tree=self.w._tree(prepared['source']);patches=[];patch_paths=[];attributes=[];parent_targets={};target_bytes=0
-        if storage and (tree.get(path_bytes(selected[0])) or (None,))[0] not in (b'100644',b'100755'):raise GitFailure('Storage source must be an existing regular-file blob')
         file_metadata_required=False
         current=self._capture(selected)
         for path in sorted(selected):
             row=rows[path];target=row['metadata']['before']
+            if storage and path_bytes(path) in tree and tree[path_bytes(path)][0] not in (b'100644',b'100755'):raise GitFailure('Storage source must be a regular-file blob')
             creation=current[path] is None and path.encode() in tree
             if creation and target is None:raise GitFailure('Same-source creation metadata unavailable; Apply withheld')
             file_metadata_required=file_metadata_required or creation
@@ -327,9 +330,11 @@ class NativeApply:
             if creation and target is None:raise GitFailure('Same-source required parent metadata unavailable; Apply withheld')
             desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
             changes={key:dict(before=parents[path][key],after=value) for key,value in desired.items() if parents[path] is not None and parents[path][key]!=value}
+            # Ancestors outside the private tree bind the operation but are never mutation targets.
+            if storage and path!='homeassistant/.storage' and not path.startswith('homeassistant/.storage/'):
+                if creation:raise GitFailure('Storage mount ancestor must already exist')
+                target=None;changes={}
             parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation))
-        if storage and (any(row['creation'] or row['deletion'] or row['target'] is None for row in attributes) or any(row['creation'] for row in parent_rows)):
-            raise GitFailure('Storage Apply requires one existing default Lovelace file and existing recorded parents')
         patch=b''.join(patches)
         if len(patch)>1024*1024: raise GitFailure('Bounded Apply patch required')
         if patch:
@@ -351,7 +356,7 @@ class NativeApply:
         if epoch!=self.epoch or version!=ctx.addon_version(): raise GitFailure('Apply review expired')
         self.reviewed=record
         return dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
-                    storage=storage,service_policy=service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Exact default Lovelace patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
+                    storage=storage,service_policy=service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
 
     def _mkdir_owned(self,ctx,record,path,recovery=False,expected_parents=None):
         parent,_,leaf=path_bytes(path).rpartition(b'/')
@@ -359,6 +364,8 @@ class NativeApply:
         with directory_at(self.w.git.root,parent) as fd:
             self._guard(ctx,record,recovery)
             if expected_parents is not None:self._expect_parents(expected_parents)
+            if record.get('storage') and not recovery:
+                self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
             if recovery and record.get('rollback_disposition'):
                 self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(expected_parents or {}))
             os.mkdir(leaf,0o700,dir_fd=fd)  # expected absence, no adoption
@@ -400,6 +407,7 @@ class NativeApply:
 
     def _install_apply_parents(self,ctx,record,parents):
         for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
+            if record.get('storage') and self.strict and self.strict['parents'][row['path']] is None:continue
             if not row['creation'] and not (record['parents_ack'] and row['changes']):continue
             if row['creation']:
                 if self._parent_states([row['path']])[row['path']]['identity']!=record['created_parents'].get(row['path']):raise GitFailure('Unknown created parent identity')
@@ -543,46 +551,70 @@ class NativeApply:
         try:return self._execute(ctx,payload,command_id)
         finally:self.strict=None
 
-    def _storage_json(self,raw):
-        def pairs(rows):
-            result={}
-            for key,value in rows:
-                if key in result:raise GitFailure('Duplicate Lovelace JSON key')
-                result[key]=value
-            return result
-        def invalid(value):raise GitFailure('Non-finite Lovelace JSON value')
-        try:value=json.loads(raw.decode('utf8'),object_pairs_hook=pairs,parse_constant=invalid)
-        except (UnicodeError,ValueError) as error:raise GitFailure('Invalid UTF-8 Lovelace storage JSON') from error
-        pending=[value]
-        while pending:
-            item=pending.pop()
-            if isinstance(item,float) and not math.isfinite(item):raise GitFailure('Non-finite decoded Lovelace JSON number')
-            if isinstance(item,str):
-                try:item.encode('utf8')
-                except UnicodeError as error:raise GitFailure('Invalid Unicode scalar in Lovelace JSON') from error
-            elif isinstance(item,dict):pending.extend(item.keys());pending.extend(item.values())
-            elif isinstance(item,list):pending.extend(item)
-        if (not isinstance(value,dict) or type(value.get('version')) is not int or value['version']!=1 or value.get('key')!='lovelace'
-                or 'minor_version' in value and (type(value['minor_version']) is not int or value['minor_version']!=1)
-                or not isinstance(value.get('data'),dict) or not isinstance(value['data'].get('config'),dict)):
-            raise GitFailure('Unsupported default Lovelace storage envelope')
-
     def _storage_readback(self,record):
         current=self._capture(record['paths'])
         if (self._public_state(current)!=record['storage_input'] or {p:None if v is None else v['identity'] for p,v in current.items()}!=record['storage_ids']
                 or self._parent_states(record['storage_parents'])!=record['storage_parents']):
-            raise GitFailure('Selected Lovelace input changed; requires new Review')
+            raise GitFailure('Selected .storage input changed; requires new Review')
         return current
 
     def _storage_projection(self,record,current,patch):
-        raw=current[record['paths'][0]]['raw'];self._storage_json(raw)
-        with tempfile.TemporaryDirectory(prefix='lovelace-candidate-',dir=self.w.data) as directory:
-            target=Path(directory)/record['paths'][0];target.parent.mkdir(parents=True,mode=0o700);target.write_bytes(raw)
-            self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(Path(directory).parent)) if patch else None
-            candidate=target.read_bytes()
-            if len(candidate)>BLOB_LIMIT or (Path(directory)/'.git').exists() or (Path(directory)/'index').exists():raise GitFailure('Invalid bounded Git candidate scratch')
-            self._storage_json(candidate)
-            return hashlib.sha256(candidate).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='storage-candidate-',dir=self.w.data) as directory:
+            scratch=Path(directory)
+            for path,value in current.items():
+                storage_file_policy(path, b'' if value is None else value['raw'][:16])
+                if value is None:continue
+                target=scratch/path;target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);target.write_bytes(value['raw'])
+            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent))
+            candidate={};total=0
+            for path in record['paths']:
+                target=scratch/path
+                try:info=target.lstat()
+                except FileNotFoundError:candidate[path]=None;continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>BLOB_LIMIT:raise GitFailure('Invalid bounded Git candidate output')
+                raw=target.read_bytes();total+=len(raw)
+                if len(raw)>BLOB_LIMIT or total>TOTAL_CAPTURE_LIMIT:raise GitFailure('Git candidate byte budget exceeded')
+                storage_file_policy(path,raw[:16])
+                candidate[path]=hashlib.sha256(raw).hexdigest()
+            if (scratch/'.git').exists() or (scratch/'index').exists():raise GitFailure('Invalid Git candidate scratch')
+            return candidate
+
+    def _storage_projected_output(self,record,candidate):
+        current=self._capture(record['paths'])
+        actual={path:None if value is None else hashlib.sha256(value['raw']).hexdigest() for path,value in current.items()}
+        if actual!=candidate:raise GitFailure('Actual .storage outputs differ from reviewed Git candidate')
+        return current
+
+    def _storage_anchor_readback(self,expected):
+        with directory_at(self.w.git.root,b'homeassistant/.storage') as directory:
+            info=os.stat(expected['name'],dir_fd=directory,follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=0
+                    or [info.st_dev,info.st_ino]!=expected['identity'] or stat.S_IMODE(info.st_mode)!=0o600
+                    or [info.st_uid,info.st_gid]!=expected['owner']):raise GitFailure('Storage anchor changed; preserve recovery')
+
+    def _storage_anchor(self,ctx,record,remove=False):
+        # Git prunes empty directories on deletion. Keep the exchange root present
+        # through every interruption, including an all-selected deletion patch.
+        if not any(row['deletion'] for row in record['attributes']):return
+        name='.ha-ops-recovery-apply-'+record['operation_id']
+        if len(name)>128 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in record['operation_id']):raise GitFailure('Invalid storage anchor owner')
+        self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
+        with directory_at(self.w.git.root,b'homeassistant/.storage') as directory:
+            if remove:
+                expected=record.get('storage_anchor')
+                info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                if (not expected or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=0
+                        or [info.st_dev,info.st_ino]!=expected['identity'] or stat.S_IMODE(info.st_mode)!=0o600
+                        or [info.st_uid,info.st_gid]!=expected['owner']):raise GitFailure('Storage anchor changed; preserve recovery')
+                os.unlink(name,dir_fd=directory)
+                record['storage_anchor']['removed']=True
+            else:
+                fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+                try:
+                    info=os.fstat(fd)
+                    record['storage_anchor']=dict(name=name,identity=[info.st_dev,info.st_ino],owner=[info.st_uid,info.st_gid])
+                finally:os.close(fd)
+        self._phase(ctx,record,record['phase'])
 
     def _storage_outcome(self,ctx,record,action,outcome,status=None):
         operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['generation'])
@@ -609,7 +641,7 @@ class NativeApply:
         current=self._storage_readback(record);self._guard(ctx,record)
         candidate=self._storage_projection(record,current,review['patch']);self._guard(ctx,record)
         self._storage_readback(record)
-        record['reserve_bytes']=sum(len(v['raw']) for v in current.values())+record['target_bytes']
+        record['reserve_bytes']=sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes']
         self._admit_capacity(ctx,record,record['reserve_bytes']);self._storage_readback(record)
         boot=ctx.host_boot_id()
         if not valid_boot_id(boot):raise GitFailure('Host boot identity required for storage lifecycle')
@@ -630,25 +662,36 @@ class NativeApply:
         StorageTree(ctx,record).capture(lambda phase:self._phase(ctx,record,phase),lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record)))
         self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record))
         self.strict=dict(operation_id=record['operation_id'],current=dict(current),parents=dict(parents),record=record,ctx=ctx)
+        record['parent_manifest']=dict(parents)
         self._phase(ctx,record,'before_live_write');self._admit_capacity(ctx,record,record['reserve_bytes'])
-        self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record))
+        self._create_apply_parents(ctx,record)
+        self._storage_anchor(ctx,record)
+        self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
         self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch']) if review['patch'] else None
-        self.strict['current']=self._capture(record['paths']);self._remember_expected()
-        path=record['paths'][0]
-        if hashlib.sha256(self.strict['current'][path]['raw']).hexdigest()!=candidate:raise GitFailure('Actual Lovelace output differs from validated Git candidate')
+        self.strict['current']=self._storage_projected_output(record,candidate)
+        resulting_parents=self._parent_states(parents)
+        for path,value in resulting_parents.items():
+            expected=self.strict['parents'][path]
+            if value is None and expected is not None:
+                if path in {'homeassistant','homeassistant/.storage'} or not any(row['deletion'] and row['path'].startswith(path+'/') for row in record['attributes']):raise GitFailure('Unexpected missing storage parent after Git patch')
+                record.setdefault('removed_parents',[]).append(path)
+            elif value!=expected:raise GitFailure('Storage parent changed during Git patch')
+        self.strict['parents']=resulting_parents;self._remember_expected()
         for row in record['attributes']:
-            attrs=self._attrs_only(current[row['path']])
+            if row['deletion']:continue
+            attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else self._attrs_only(current[row['path']]))
             if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
             self._attrs(row['path'],attrs,lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record)),expected=self.strict['current'][row['path']])
         self._install_apply_parents(ctx,record,parents)
+        self._storage_anchor(ctx,record,True)
         self._remember_expected();self._phase(ctx,record,'storage_validating')
         self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
         ctx.do_core_check();self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
         self._phase(ctx,record,'storage_before_start')
         self._storage_action(ctx,record,'start',lambda:self._expect_output(record))
         self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record))
-        self._finish(ctx,record,'Lovelace Apply validated; Core started and ready')
-        return dict(message='Lovelace Apply validated; Core started and ready',applied=True)
+        self._finish(ctx,record,'Reviewed .storage patch applied; Core started and ready')
+        return dict(message='Reviewed .storage patch applied; Core started and ready',applied=True)
 
     def _storage_rollback_allowed(self,ctx,record):
         lifecycle=record.get('storage_lifecycle') or {};start=lifecycle.get('start') or {}
@@ -936,6 +979,7 @@ class NativeApply:
             return record
         if operation.get('command_id')!=operation_id or record.get('operation_id')!=operation_id or not record.get('snapshot') or record.get('ref_owned') is not True or record.get('ref')!='refs/ha-ops/native-apply/'+operation_id:
             raise GitFailure('No proven Apply recovery resource; keep fence')
+        if record.get('storage') and record.get('paths')!=['homeassistant/.storage/lovelace']:raise GitFailure('Historical storage recovery requires the exact legacy target')
         record=dict(record,recovery_generation=ctx.read_state()['operation_generation'],recovery_version=ctx.addon_version())
         self._guard(ctx,record,True)
         if self.w.git._raw(('rev-parse',record['ref'])).strip().decode()!=record['snapshot']:

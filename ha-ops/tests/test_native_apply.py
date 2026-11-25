@@ -1384,12 +1384,12 @@ def test_lovelace_exact_review_input_drift_refuses_without_stop(lovelace_fixture
     b'{"version":1,"key":"lovelace","data":{"config":{"title":"A","title":"B"}}}',
     b'\xff\xfe malformed',
 ])
-def test_lovelace_git_candidate_invalid_json_refuses_before_stop_and_cleans_scratch(lovelace_fixture,bad):
+def test_storage_git_candidate_is_opaque_without_lovelace_schema(lovelace_fixture,bad):
     ctx,w,root,remote,calls,state,before,after=lovelace_fixture;source=remote.parent/'source';(source/'homeassistant/.storage/lovelace').write_bytes(bad)
     git(source,'add','.');git(source,'commit','-m','Invalid candidate fixture');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
     review=_lovelace_review(ctx);index=w._index_snapshot();result=_apply(ctx,review)
-    assert not result['ok'] and not calls and (root/'homeassistant/.storage/lovelace').read_bytes()==before,result
-    assert w._index_snapshot()==index and not list(w.data.glob('lovelace-candidate-*'))
+    assert result['ok'] and calls==['stop','check','start'] and (root/'homeassistant/.storage/lovelace').read_bytes()==bad,result
+    assert w._index_snapshot()==index and not list(w.data.glob('storage-candidate-*'))
 
 
 @pytest.mark.parametrize('selection',[['homeassistant/.storage/lovelace','homeassistant/configuration.yaml'],['homeassistant/.storage/lovelace.other']])
@@ -1398,12 +1398,13 @@ def test_lovelace_mixed_or_other_key_never_reaches_lifecycle(lovelace_fixture,se
     result=command(ctx,'native_review_apply',{'selected':selection});assert not result['ok'] and not calls
 
 
-def test_lovelace_creation_and_historical_restore_remain_refused(lovelace_fixture):
+def test_storage_creation_uses_same_source_metadata_and_historical_restore_remains_refused(lovelace_fixture):
     ctx,w,root,remote,calls,state,before,after=lovelace_fixture
     result=command(ctx,'native_review_restore',{'commit':w._prepared()['source'],'selected':['homeassistant/.storage/lovelace']})
     assert not result['ok'] and not calls
     (root/'homeassistant/.storage/lovelace').unlink()
-    assert not command(ctx,'native_review_apply',{'selected':['homeassistant/.storage/lovelace']})['ok'] and not calls
+    review=_lovelace_review(ctx);assert review['file_metadata_required'] and not calls
+    assert _apply(ctx,review,metadata=True)['ok']
 
 
 @pytest.mark.parametrize('core',['running','stopped'])
@@ -1566,31 +1567,16 @@ def test_lovelace_successful_start_with_removed_target_never_reports_success_or_
     assert calls==['stop','check','start']
 
 
-@pytest.mark.parametrize('fragment',[b'1e999',b'-1e999',b'"\\ud800"',b'"\\udfff"',b'{"\\ud800":1}',b'["ok",{"nested":"\\udc00"}]'])
-def test_lovelace_r1_rejects_invalid_decoded_scalars(fragment):
-    from native_apply import NativeApply
-    from native_git import GitFailure
-    raw=b'{"version":1,"key":"lovelace","data":{"config":{"value":'+fragment+b'}}}'
-    with pytest.raises(GitFailure):object.__new__(NativeApply)._storage_json(raw)
-
-
-@pytest.mark.parametrize('fragment',[b'1e308',b'-1e308',b'0.125',b'"\\ud83d\\ude00"','"Český 😀"'.encode()])
-def test_lovelace_r1_preserves_valid_finite_unicode_raw_json(fragment):
-    from native_apply import NativeApply
-    raw=b'{"version":1,"key":"lovelace","data":{"config":{"value":'+fragment+b'}}}'
-    assert object.__new__(NativeApply)._storage_json(raw) is None
-
-
 @pytest.mark.parametrize('fragment',[b'1e999',b'"\\ud800"',b'{"\\udfff":1}'])
 @pytest.mark.parametrize('where',['base','candidate'])
-def test_lovelace_r1_actual_git_bad_scalars_refuse_before_stop(lovelace_fixture,fragment,where):
+def test_storage_actual_git_opaque_scalars_preserve_exact_candidate(lovelace_fixture,fragment,where):
     ctx,w,root,remote,calls,state,before,after=lovelace_fixture;raw=b'{"version":1,"key":"lovelace","data":{"config":{"bad":'+fragment+b'}}}'
     target=root/'homeassistant/.storage/lovelace'
     if where=='base':target.write_bytes(raw)
     else:
         source=remote.parent/'source';(source/'homeassistant/.storage/lovelace').write_bytes(raw);git(source,'add','.');git(source,'commit','-m','Invalid scalar fixture');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
-    old=target.read_bytes();index=w._index_snapshot();result=_apply(ctx,_lovelace_review(ctx))
-    assert not result['ok'] and not calls and target.read_bytes()==old and w._index_snapshot()==index
+    index=w._index_snapshot();result=_apply(ctx,_lovelace_review(ctx))
+    assert result['ok'] and calls==['stop','check','start'] and target.read_bytes()==(after if where=='base' else raw) and w._index_snapshot()==index
 
 
 def _lovelace_r1_prestart(lovelace_fixture):
@@ -1837,3 +1823,165 @@ def test_storage_tree_c1_stage_owner_publication_gap_preserves_unknown_and_uses_
     assert 'retained' in result['native_result']['message'] and (private/'baseline/lovelace').read_bytes()==before
     receipt=ctx.read_state()['command_records'][oid]['result']['storage_tree_receipt']
     assert receipt['core']=='stopped' and receipt['seal']==ctx.read_state()['command_records'][oid]['result']['storage_tree_seal']
+
+
+def _general_storage_fixture(lovelace_fixture, live, desired):
+    from native_metadata import Manifest, Record
+    ctx,w,root,remote,calls,state,_,_=lovelace_fixture
+    source=remote.parent/'source';prefix='homeassistant/.storage/'
+    (root/(prefix+'lovelace')).unlink();(source/(prefix+'lovelace')).unlink()
+    for name,raw in live.items():
+        target=root/(prefix+name);target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);target.write_bytes(raw);target.chmod(0o640)
+    entries={b'homeassistant':Record(b'homeassistant','directory',os.getuid(),os.getgid(),0o755),b'homeassistant/.storage':Record(b'homeassistant/.storage','directory',os.getuid(),os.getgid(),0o700)}
+    for name,raw in desired.items():
+        target=source/(prefix+name);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(raw)
+        relative=prefix+name;entries[relative.encode()]=Record(relative.encode(),'file',os.getuid(),os.getgid(),0o640)
+        parent=relative.rsplit('/',1)[0]
+        while parent!='homeassistant':
+            entries[parent.encode()]=Record(parent.encode(),'directory',os.getuid(),os.getgid(),0o700);parent=parent.rsplit('/',1)[0]
+    (source/'.ha-ops/permissions.json').write_bytes(Manifest(tuple(entries.values()) if desired else ()).encode())
+    git(source,'add','.');git(source,'commit','-m','General storage fixture');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
+    selected=sorted(prefix+name for name in live.keys()|desired.keys())
+    return ctx,w,root,remote,calls,state,selected
+
+
+def test_general_storage_multi_component_modify_create_delete_and_exact_rollback(lovelace_fixture):
+    from native_storage_tree import StorageTree
+    live={'core.restore_state':b'[{"state":"old"}]\n','person':b'{"data":{"name":"old"}}\n','nested/old':b'delete me\n'}
+    desired={'core.restore_state':b'[{"state":"new"}]\n','person':b'{"data":{"name":"new"}}\n','new/levels/prefs':b'\0opaque\xff\r\n'}
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,live,desired)
+    baseline=StorageTree(ctx,{'operation_id':'fixture'}).inventory(root/'homeassistant/.storage');index=w._index_snapshot();ancestor=(root/'homeassistant').stat()
+    review=_creation_review(ctx,selected)
+    def pause(phase):
+        if phase=='storage_before_start':raise RuntimeError('stopped checkpoint')
+    w.apply.checkpoint=pause;result=_creation_apply(ctx,review);assert not result['ok'],result
+    op=ctx.read_state()['active_operation'];assert op['evidence']['phase']=='storage_before_start',result
+    for name,raw in desired.items():assert (root/'homeassistant/.storage'/name).read_bytes()==raw
+    assert not (root/'homeassistant/.storage/nested/old').exists() and w._index_snapshot()==index
+    assert (root/'homeassistant').stat().st_mode==ancestor.st_mode
+    assert calls==['stop','check'] and state['core']=='stopped'
+    w.apply.checkpoint=lambda phase:None
+    result=command(ctx,'native_rollback_apply',{'operation_id':op['command_id']});assert result['ok'],result
+    restored=StorageTree(ctx,{'operation_id':'fixture'}).inventory(root/'homeassistant/.storage')
+    assert restored['rows']==baseline['rows'] and restored['seal']==baseline['seal'] and w._index_snapshot()==index
+    assert calls==['stop','check'] and state['core']=='stopped'
+
+
+@pytest.mark.parametrize('pause',['before_cleanup','after_cleanup'])
+def test_general_storage_all_deleted_keeps_exchange_root_and_exact_rollback(lovelace_fixture,pause):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'old\n'}, {})
+    root_mode=(root/'homeassistant/.storage').stat().st_mode
+    if pause=='before_cleanup':
+        original=w.apply._storage_anchor
+        def anchor(ctx,record,remove=False):
+            if remove:raise RuntimeError('before anchor cleanup')
+            return original(ctx,record,remove)
+        w.apply._storage_anchor=anchor
+    else:
+        def stop(phase):
+            if phase=='storage_validating':raise RuntimeError('after cleanup')
+        w.apply.checkpoint=stop
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'],result
+    storage=root/'homeassistant/.storage';assert storage.is_dir() and storage.stat().st_mode==root_mode
+    assert not (storage/'person').exists() and calls==['stop'] and state['core']=='stopped'
+    op=ctx.read_state()['active_operation'];w.apply.checkpoint=lambda phase:None
+    result=command(ctx,'native_rollback_apply',{'operation_id':op['command_id']});assert result['ok'],result
+    assert (storage/'person').read_bytes()==b'old\n' and not list(storage.glob('.ha-ops-recovery-*')) and state['core']=='stopped'
+
+
+@pytest.mark.parametrize('name,raw',[('person',b'SQLite format 3\0payload'),('opaque.SQLITE3-WAL',b'opaque'),('person.db',b'opaque')])
+@pytest.mark.parametrize('creation',[False,True])
+def test_general_storage_projected_database_rejected_before_stop(lovelace_fixture,name,raw,creation):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{} if creation else {name:b'safe\n'},{name:raw})
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and not calls,result
+    assert state['core']=='running' and not list(w.data.glob('storage-candidate-*'))
+
+
+def test_general_storage_second_selected_projection_mismatch_fences_start(lovelace_fixture):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'old\n','core.restore_state':b'old\n'},{'person':b'new\n','core.restore_state':b'new\n'})
+    original=w.git._raw
+    def raw(args,*a,**kw):
+        result=original(args,*a,**kw)
+        if args[:3]==('-C',str(root),'apply') and '--check' not in args and '--numstat' not in args:
+            (root/'homeassistant/.storage/person').write_bytes(b'unknown second output')
+        return result
+    w.git._raw=raw
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and calls==['stop'],result
+    op=ctx.read_state()['active_operation'];assert op['evidence']['storage_tree']['ready']
+    result=command(ctx,'native_rollback_apply',{'operation_id':op['command_id']});assert result['ok'],result
+    assert (root/'homeassistant/.storage/person').read_bytes()==b'old\n'
+
+
+@pytest.mark.parametrize('change',['removed','replaced','bytes'])
+def test_general_storage_anchor_stale_after_git_check_refuses_patch(lovelace_fixture,change):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'old\n'}, {})
+    original=w.apply._check;changed=[]
+    def check(patch,reverse=False):
+        result=original(patch,reverse)
+        anchor=list((root/'homeassistant/.storage').glob('.ha-ops-recovery-apply-*'))
+        if anchor and not changed:
+            changed.append(True);target=anchor[0]
+            if change=='removed':target.unlink()
+            elif change=='replaced':
+                replacement=target.with_name('foreign-anchor');replacement.write_bytes(b'');replacement.chmod(0o600);os.replace(replacement,target)
+            else:target.write_bytes(b'foreign')
+        return result
+    w.apply._check=check
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and changed and calls==['stop'],result
+    assert (root/'homeassistant/.storage/person').read_bytes()==b'old\n'
+    op=ctx.read_state()['active_operation']
+    result=command(ctx,'native_rollback_apply',{'operation_id':op['command_id']});assert result['ok'],result
+    assert not list((root/'homeassistant/.storage').glob('.ha-ops-recovery-*'))
+
+
+def test_general_storage_metadata_only_keeps_outside_ancestor_read_only(lovelace_fixture):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'same\n'},{'person':b'same\n'})
+    target=root/'homeassistant/.storage/person';target.chmod(0o600)
+    ancestor=root/'homeassistant';ancestor.chmod(0o700);before=ancestor.stat()
+    review=_creation_review(ctx,selected);assert not review['patch']
+    parent=next(row for row in review['parent_changes'] if row['path']=='homeassistant')
+    assert parent['target'] is None and not parent['changes'] and not parent['creation']
+    result=_creation_apply(ctx,review);assert result['ok'],result
+    assert target.read_bytes()==b'same\n' and target.stat().st_mode&0o7777==0o640
+    assert (ancestor.stat().st_uid,ancestor.stat().st_gid,ancestor.stat().st_mode)==(before.st_uid,before.st_gid,before.st_mode)
+    assert calls==['stop','check','start']
+
+
+def test_general_storage_second_selected_shutdown_flush_requires_review(lovelace_fixture):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'old\n','core.restore_state':b'old\n'},{'person':b'new\n','core.restore_state':b'new\n'})
+    review=_creation_review(ctx,selected)
+    def stop():
+        calls.append('stop');state['core']='stopped';(root/'homeassistant/.storage/person').write_bytes(b'Core flush\n')
+    ctx.native_storage_stop=stop
+    result=_creation_apply(ctx,review);assert not result['ok'] and 'new Review' in result['message'] and calls==['stop'],result
+    assert (root/'homeassistant/.storage/core.restore_state').read_bytes()==b'old\n'
+    assert not (ctx.read_state()['active_operation']['evidence'].get('storage_tree') or {}).get('ready')
+
+
+def test_general_storage_partial_git_failure_retains_whole_tree_rollback(lovelace_fixture):
+    from native_git import GitFailure
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{'person':b'old\n','core.restore_state':b'old\n'},{'person':b'new\n','core.restore_state':b'new\n'})
+    original=w.git._raw
+    def raw(args,*a,**kw):
+        if args==('-C',str(root),'apply','--binary','-'):
+            (root/'homeassistant/.storage/person').write_bytes(b'partial output\n');raise GitFailure('injected partial Git failure')
+        return original(args,*a,**kw)
+    w.git._raw=raw
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and calls==['stop'],result
+    op=ctx.read_state()['active_operation'];assert op['evidence']['storage_tree']['ready']
+    result=command(ctx,'native_rollback_apply',{'operation_id':op['command_id']});assert result['ok'],result
+    for name in ('person','core.restore_state'):assert (root/'homeassistant/.storage'/name).read_bytes()==b'old\n'
+    assert state['core']=='stopped' and calls==['stop']
+
+
+def test_general_storage_new_parent_stopped_job_boundary_refuses_mkdir(lovelace_fixture):
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,{}, {'new/levels/person':b'created\n'})
+    jobs={'pending':False};ctx.storage_lifecycle_remote_inflight=lambda:jobs['pending']
+    def disposition():
+        op=ctx.read_state().get('active_operation') or {}
+        if (op.get('evidence') or {}).get('phase')=='before_live_write':jobs['pending']=True
+        return state['core']
+    ctx.core_disposition=disposition
+    result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and jobs['pending'] and calls==['stop'],result
+    assert not (root/'homeassistant/.storage/new').exists()
+    assert ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']

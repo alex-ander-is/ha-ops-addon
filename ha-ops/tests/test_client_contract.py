@@ -195,7 +195,7 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
  assert.equal(sent.length,0);
  n.config.apply_operation.recovery_status.rollback_blocked=false;await n.resolveApply('native_rollback_apply');assert.deepEqual(sent,[{command:'native_rollback_apply',payload:{operation_id:'owned'}}]);
  n.applyReview={storage:true,service_policy:{restart:true},source:'source',message:'Exact storage patch',attributes:[],parent_changes:[],backup_status:'fresh'};
- const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed Lovelace patch'));assert(rendered.includes('Core is stopped before the recovery point is captured'));
+ const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed .storage patch'));assert(rendered.includes('Core is stopped before the recovery point is captured'));
  assert(!rendered.includes('restart Core once'));assert(!rendered.includes('Leave as Is'));assert(!rendered.includes('>Verify Apply<'));assert(!rendered.includes('>Reboot HA<'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

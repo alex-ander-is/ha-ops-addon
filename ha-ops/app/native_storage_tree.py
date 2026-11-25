@@ -18,6 +18,15 @@ FILE_LIMIT = 32 * 1024 * 1024
 XATTR_LIMIT = 1024 * 1024
 
 
+def storage_file_policy(name, head=b''):
+    """Shared precise database exclusion for checkpoints and patch candidates."""
+    lower = os.fsdecode(name).rsplit('/', 1)[-1].lower()
+    if any(lower.endswith(s) for s in ('.db', '.sqlite', '.sqlite3', '-wal', '-shm', '-journal', '.wal', '.shm', '.journal')):
+        raise GitFailure('Database-like storage content is excluded')
+    if head.startswith(b'SQLite format 3\0'):
+        raise GitFailure('SQLite storage content is excluded')
+
+
 def seal(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -105,17 +114,14 @@ class StorageTree:
                     row = dict(kind='directory' if directory else 'file', uid=before.st_uid,
                                gid=before.st_gid, mode=stat.S_IMODE(before.st_mode), xattrs=attrs)
                     if not directory:
-                        lower = os.fsdecode(name).lower()
-                        if any(lower.endswith(s) for s in ('.db', '.sqlite', '.sqlite3', '-wal', '-shm', '-journal', '.wal', '.shm', '.journal')):
-                            raise GitFailure('Database-like storage content is excluded')
+                        storage_file_policy(name)
                         if before.st_size > FILE_LIMIT or total + before.st_size > BYTE_LIMIT:
                             raise GitFailure('Storage tree byte limit exceeded')
                         digest = hashlib.sha256(); size = 0
                         while True:
                             chunk = os.read(child, 1024 * 1024)
                             if not chunk: break
-                            if size == 0 and chunk.startswith(b'SQLite format 3\0'):
-                                raise GitFailure('SQLite storage content is excluded')
+                            if size == 0: storage_file_policy(name, chunk)
                             size += len(chunk)
                             if size > FILE_LIMIT or total + size > BYTE_LIMIT:
                                 raise GitFailure('Storage tree grew beyond byte limit')
