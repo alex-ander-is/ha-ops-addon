@@ -515,6 +515,27 @@ class AppContext:
             return pending(value)
         except Exception:return False
 
+    def storage_lifecycle_remote_inflight(self):
+        # Storage replacement requires a positive jobs observation. YAML retains its existing policy.
+        try:
+            value=self.call_supervisor('GET','/jobs/info',timeout=8)
+            if not isinstance(value,dict) or value.get('result')!='ok' or not isinstance(value.get('data'),dict) or not isinstance(value['data'].get('jobs'),list):return True
+            def pending(rows):
+                for row in rows:
+                    if not isinstance(row,dict) or not isinstance(row.get('name'),str) or type(row.get('done')) is not bool:return True
+                    if row['name'] in {'home_assistant_core_restart','home_assistant_core_start','home_assistant_core_stop'} and not row['done']:return True
+                    children=row.get('child_jobs',[])
+                    if not isinstance(children,list) or pending(children):return True
+                return False
+            return pending(value['data']['jobs'])
+        except Exception:return True
+
+    def native_storage_stop(self):
+        return supervisor.storage_core_action('stop',lambda command:self.run_command(command,timeout=185))
+
+    def native_storage_start(self):
+        return supervisor.storage_core_action('start',lambda command:self.run_command(command,timeout=185))
+
     def core_restart(self):
         return supervisor.restart_core_observed(lambda command:self.run_command(command,timeout=185))
 

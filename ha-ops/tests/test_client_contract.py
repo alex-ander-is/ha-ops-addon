@@ -179,3 +179,25 @@ class ClientContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_lovelace_review_and_recovery_use_existing_vaadin_without_yaml_resolution_bypass():
+    source=(APP.parent/'frontend/src/ha-ops.js').read_text()
+    component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script="""
+const assert=require('node:assert/strict');class LitElement{};const css=()=>'',nothing='';
+const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.length?String(values[i]??''):''),'');
+"""+component+"""
+(async()=>{
+ const n=new HaOpsNativePreview();n.connection='http';n.pending=false;n.config={apply_operation:{storage:true,operation_id:'owned',available:true,recovery_status:{rollback_blocked:true}}};let sent=[];
+ n.runCommand=async(command,payload)=>{sent.push({command,payload});return {native_result:{message:'resolved'}};};
+ for(const command of ['native_leave_apply','native_verify_apply','native_reboot_host','native_rollback_apply'])await n.resolveApply(command,true);
+ assert.equal(sent.length,0);
+ n.config.apply_operation.recovery_status.rollback_blocked=false;await n.resolveApply('native_rollback_apply');assert.deepEqual(sent,[{command:'native_rollback_apply',payload:{operation_id:'owned'}}]);
+ n.applyReview={storage:true,service_policy:{restart:true},source:'source',message:'Exact storage patch',attributes:[],parent_changes:[],backup_status:'fresh'};
+ const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed Lovelace patch'));assert(rendered.includes('Core is stopped before the recovery point is captured'));
+ assert(!rendered.includes('restart Core once'));assert(!rendered.includes('Leave as Is'));assert(!rendered.includes('>Verify Apply<'));assert(!rendered.includes('>Reboot HA<'));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr

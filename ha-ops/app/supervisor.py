@@ -90,6 +90,20 @@ def restart_core_observed(run_command):
     raise RuntimeError('Core restart response is not authoritative; outcome remains unknown')
 
 
+class CoreLifecycleReturnedError(RuntimeError):
+    def __init__(self,action,status):
+        self.status=status
+        super().__init__('Supervisor returned a Core '+action+' error; retain explicit recovery')
+
+
+def storage_core_action(action,run_command):
+    if action not in {'stop','start'}:raise ValueError('Exact storage Core action required')
+    status,value=observe_supervisor('POST','/core/'+action,{'force':False} if action=='stop' else None,run_command,max_time=180)
+    if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
+    if 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str):raise CoreLifecycleReturnedError(action,status)
+    raise RuntimeError('Core '+action+' outcome is unknown; no automatic retry')
+
+
 def observe_supervisor(method,path,payload=None,run_command=default_run_command,max_time=8):
     """Bounded typed observation; never changes generic mutation classification."""
     token=os.environ.get('SUPERVISOR_TOKEN')

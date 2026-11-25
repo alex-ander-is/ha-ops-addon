@@ -265,3 +265,63 @@ def test_ingress_relevant_log_read_is_bounded_and_bypasses_mutation_claims():
         assert invoke('/native-apply-logs?url=/arbitrary',{'operation_id':'own'}).kwargs['status']==400
         assert invoke('/native-apply-logs',{'operation_id':'own'},90000).kwargs['status']==400
         read.assert_not_called();dispatch.assert_not_called()
+
+
+def _storage_channel(tmp_path):
+    options={'direct_enabled':True,'direct_origin':'https://localhost:8100'}
+    ctx=SimpleNamespace(load_options=lambda:dict(options),addon_version=lambda:'fixture',data_dir=tmp_path)
+    channel=direct.Channel(ctx,options,tmp_path/'ssl',None,[]);ctx.direct_channel=channel
+    context=('owned ingress',);grant=channel.authority.issue(channel.authority.nonce(context),context,channel.address).split('#grant=')[1]
+    bearer=channel.authority.exchange(grant,channel.address);cookie=channel.authority.cookie(bearer)
+    return ctx,channel,options,cookie
+
+
+def _storage_session_request(channel,cookie,send=None):
+    from email.message import Message
+    handler=object.__new__(direct.create_handler(channel));handler.path='/direct/api/session';handler.command='GET'
+    handler.raw_requestline=b'GET /direct/api/session HTTP/1.1\r\n';handler.client_address=('127.0.0.1',123)
+    handler.headers=Message();handler.headers['Host']='localhost:8100';handler.headers['Cookie']=cookie
+    handler.validated=lambda:None;handler.send=send or mock.Mock();handler.dispatch();return handler.send
+
+
+@pytest.mark.parametrize('damage',['age','negative','nan','channel','version','tls','origin','revoked'])
+def test_storage_direct_preflight_requires_actual_current_authenticated_request(tmp_path,damage):
+    ctx,channel,options,cookie=_storage_channel(tmp_path)
+    with mock.patch.object(direct,'certificates',return_value=[]):
+        with pytest.raises(Refused):channel.storage_ready() # enrollment/remembered cookie alone is insufficient
+        sender=_storage_session_request(channel,cookie);assert sender.call_args.args[0]==200
+        assert channel.storage_ready() is channel
+        timestamp=channel.reached[0]
+        if damage in {'age','negative','nan'}:
+            value=timestamp+31 if damage=='age' else timestamp-1 if damage=='negative' else float('nan')
+            with mock.patch.object(direct.time,'monotonic',return_value=value):
+                with pytest.raises(Refused):channel.storage_ready()
+            return
+        if damage=='channel':ctx.direct_channel=object()
+        elif damage=='version':ctx.addon_version=lambda:'changed'
+        elif damage=='tls':channel.witnesses=['changed']
+        elif damage=='origin':options['direct_origin']='https://other.invalid'
+        else:
+            with channel.authority._disk() as fd:
+                value=channel.authority._load(fd);value['tokens']=[];channel.authority._save(fd,value)
+        with pytest.raises(Refused):channel.storage_ready()
+
+
+def test_storage_direct_new_channel_and_failed_response_do_not_inherit_reachability(tmp_path):
+    ctx,channel,options,cookie=_storage_channel(tmp_path)
+    with mock.patch.object(direct,'certificates',return_value=[]):
+        with pytest.raises(BrokenPipeError):_storage_session_request(channel,cookie,mock.Mock(side_effect=BrokenPipeError('disconnected')))
+        assert channel.reached is None
+        _storage_session_request(channel,cookie);assert channel.storage_ready() is channel
+        fresh=direct.Channel(ctx,options,tmp_path/'ssl',None,[]);ctx.direct_channel=fresh
+        with pytest.raises(Refused):fresh.storage_ready()
+        _storage_session_request(fresh,cookie);assert fresh.storage_ready() is fresh
+
+
+
+def test_storage_direct_rechecks_witness_age_after_blocking_auth_read(tmp_path):
+    ctx,channel,options,cookie=_storage_channel(tmp_path)
+    with mock.patch.object(direct,'certificates',return_value=[]):
+        _storage_session_request(channel,cookie);timestamp=channel.reached[0]
+        with mock.patch.object(direct.time,'monotonic',side_effect=[timestamp+1,timestamp+31]):
+            with pytest.raises(Refused):channel.storage_ready()

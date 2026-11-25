@@ -425,7 +425,7 @@ def native_snapshot(ctx, options):
         prepared = evidence.get("prepared") if isinstance(evidence.get("prepared"),dict) else {}
         return dict(confirmed=selection is not None, selection=selection, prepared=False, source=prepared.get("source"),
                     error=("Native exact Restore requires explicit recovery" if evidence.get("write_policy")=="restore" else "Native Apply requires explicit recovery") if operation.get("phase") == "recovery_required" else "",
-                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),lifecycle=evidence.get('lifecycle'),journal=evidence.get('journal',[]),recovery_status=ctx.native_workflow.apply.recovery_status(ctx,evidence) if evidence.get('lifecycle') else {},
+                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),storage=evidence.get('storage',False),storage_lifecycle=evidence.get('storage_lifecycle'),lifecycle=evidence.get('lifecycle'),journal=evidence.get('journal',[]),recovery_status=ctx.native_workflow.apply.storage_status(ctx,evidence) if evidence.get('storage') else ctx.native_workflow.apply.recovery_status(ctx,evidence) if evidence.get('lifecycle') else {},
                         available=operation.get("phase")=="recovery_required" and not others and not job_is_running(ctx)))
     if operation.get("command") == "native_save":
         evidence = operation.get("evidence") or {}

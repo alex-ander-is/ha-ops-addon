@@ -118,9 +118,23 @@ class DirectServer(ThreadingHTTPServer):
 class Channel:
     def __init__(self,ctx,options,root,tls,witnesses):
         self.ctx=ctx;self.options={k:options.get(k) for k in CONFIG};self.address=origin(options['direct_origin']);self.root=root;self.witnesses=witnesses;self.tls=tls
-        self.version=ctx.addon_version();self.authority=Authority(ctx.data_dir)
+        self.version=ctx.addon_version();self.authority=Authority(ctx.data_dir);self.reached=None
     def fresh(self):
         if self.ctx.addon_version()!=self.version or {k:self.ctx.load_options().get(k) for k in CONFIG}!=self.options or certificates(self.root,self.ctx.load_options())!=self.witnesses:raise Refused('Direct configuration changed')
+
+    def mark_reached(self,auth):
+        self.reached=(time.monotonic(),auth[0])
+
+    def storage_ready(self):
+        self.fresh()
+        if getattr(self.ctx,'direct_channel',None) is not self or not self.reached:raise Refused('Open the protected recovery browser before storage Apply')
+        proof=self.reached;age=time.monotonic()-proof[0]
+        if not 0<=age<=30:raise Refused('Protected recovery browser reachability expired')
+        with self.authority._disk() as fd:
+            if not any(row['id']==proof[1] and row['origin']==self.address for row in self.authority._load(fd)['tokens']):raise Refused('Protected recovery authorization was revoked')
+        self.fresh()
+        if getattr(self.ctx,'direct_channel',None) is not self or not 0<=time.monotonic()-proof[0]<=30:raise Refused('Protected recovery reachability changed during authorization check')
+        return self
 
 
 def create_handler(channel):
@@ -170,11 +184,12 @@ def create_handler(channel):
                     return self.send(200,dict(ok=True),cookie=channel.authority.cookie(bearer,True))
                 auth=channel.authority.authenticate(self.headers.get('Cookie'),channel.address)
                 if not auth:raise Refused('Allow this browser from ingress')
-                if self.command=='GET' and path=='/direct/api/session':return self.send(200,dict(csrf=channel.authority.session(auth[0])))
+                if self.command=='GET' and path=='/direct/api/session':
+                    self.validated();self.send(200,dict(csrf=channel.authority.session(auth[0])));channel.mark_reached(auth);return
                 if self.command=='GET' and path=='/direct/api/v1/state':
                     self.validated();import web
                     value=web._snapshot_payload(channel.ctx);value['direct_mode']=True
-                    return self.send(200,value)
+                    self.send(200,value);channel.mark_reached(auth);return
                 if self.command=='POST' and path=='/direct/native-apply-logs':
                     if (self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site' or not hmac.compare_digest(self.headers.get('X-CSRF-Token',''),channel.authority.session(auth[0]))):raise Refused('CSRF refused')
                     value=body(self)

@@ -70,7 +70,7 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None, discovery_ceiling=None):
         """Drain both bounded streams and reap only this command's process group."""
         blob_input = tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
         blob_output = len(command) == 3 and tuple(command[:2]) == ('cat-file', 'blob') and isinstance(command[2], str) and re.fullmatch('[0-9a-f]{40}', command[2])
@@ -80,6 +80,9 @@ class NativeGit:
         stdout_limit = blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
         argv = self._argv(command, framed)
         environment = self._environment()
+        if discovery_ceiling is not None:
+            if framed or not Path(discovery_ceiling).is_absolute():raise GitFailure('Owned unframed discovery ceiling required')
+            environment['GIT_CEILING_DIRECTORIES']=str(discovery_ceiling)
         if ssh_auth is not None:
             if not isinstance(ssh_auth, NativeSSHCommand):
                 raise GitFailure("Trusted native SSH context required")
