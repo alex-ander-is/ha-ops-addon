@@ -7,6 +7,30 @@ remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
 
+## Multi-file Git Apply inside .storage — November 25
+
+Audit `20261125-213934-39571dd7` extends the stopped-Core workflow to reviewed,
+eligible files inside `homeassistant/.storage`. It uses the ordinary Git patch
+and index, checked per-file output, the existing metadata approval and the
+private whole-tree checkpoint. File bytes do not need a component-specific
+schema. Selection, private-path, credential and database exclusions still
+apply. App-service, mixed storage/YAML batches and historical storage Restore
+remain outside this qualification.
+
+| Observable outcome | Check | Repeat when |
+| --- | --- | --- |
+| One reviewed Git Apply changes two storage components | Protected access was authorized, and Vaadin reviewed exactly the Frontend system data and one named Lovelace dashboard file. Core was stopped and the private checkpoint was ready before both selected outputs matched the Git fixture. One early attempt was refused before Stop when the recovery browser witness expired. Fresh Review and a renewed witness allowed the recorded Apply. | Selection, patch projection, protected access admission or stopped-write ordering changes. |
+| Interrupted Apply keeps the checkpoint and does not replay | A Lab-only hook paused the command after both outputs and before the Core check. The exact App was interrupted and relaunched from the same installed image. Protected Inspect recovered the same operation, offered Roll Back, and issued no mutation on reload. Core had no recorded Start request. | Command ownership, startup repair, validation boundary or protected recovery changes. |
+| Roll Back restores all of .storage while Core remains stopped | One explicit protected Roll Back worked from the retained checkpoint. Compared all 32 paths, contents, UID/GID, full modes and extended attributes using an independent stopped-tree inventory. The fixture covered an added file, a removed file and a move. Recorder files, the ordinary Git index and existing recovery refs kept their identities or hashes as applicable. | Storage coverage, supported metadata, recovery ownership or atomic exchange changes. |
+| Additions and deletions use the same path policy | Focused real-Git fixtures combined edits, deletion and binary creation below missing parents. Adverse tests covered an interrupted initial mkdir and a partial deletion. Git can prune empty directories during deletion, so an operation-owned anchor keeps the exchange root available through a partial write. | Path admission, Git write effects, parent metadata or anchor handling changes. |
+| Core accepts the restored component data | After the stopped comparison, an independent operator Start returned Core to ready. The authenticated Frontend and Lovelace APIs returned the original values. | Core lifecycle validation or storage compatibility changes. |
+
+All 34 installed App files matched the verified candidate. The 119-case
+selected regression run and three independent reviews passed. The full suite
+remains a pre-release check. The protected test and its cleanup used only HA
+Ops Lab. Task 6 remains IN_PROGRESS at 30/35 accepted steps. App-service remains
+the separate M27 qualification.
+
 ## Private whole-storage Apply recovery — November 25
 
 Audit `20261125-201313-928b53ec` qualifies the reviewed
