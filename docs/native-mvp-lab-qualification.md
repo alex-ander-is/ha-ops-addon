@@ -1,4 +1,4 @@
-# Isolated runtime qualification — November 23–24, 2026
+# Isolated runtime qualification — November 23–25, 2026
 
 This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
 Colima/current-image and copied-version 3.x proofs. The accepted local boundary
@@ -6,6 +6,39 @@ remains 30/35 M steps (85.7%, unweighted); task 6 stays IN_PROGRESS. Neither the
 remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
+
+## Private whole-storage Apply recovery — November 25
+
+Audit `20261125-201313-928b53ec` qualifies the reviewed
+`homeassistant/.storage/lovelace` write with a complete private checkpoint of
+the supported `.storage` tree. Apply still uses the reviewed native Git patch
+and the ordinary index. It captures the checkpoint after a confirmed Core Stop
+and before writing the patch. The mode-0700 recovery directory stays on the
+configuration mount so Roll Back can use one atomic directory exchange.
+Recovery content stays out of Git, including the credential files. A whole
+configuration backup can include the private files while they exist. Roll Back
+rewinds every change within `.storage` since the checkpoint and leaves Core
+stopped. Recorder and ordinary Git state are outside the exchange.
+
+| Observable outcome | Check in the isolated installed App | Repeat when |
+| --- | --- | --- |
+| Apply captures all of stopped `.storage` before the reviewed Git write | Vaadin Review selected only the legacy Lovelace path. The journal placed the 32-entry checkpoint after the confirmed Stop and before the Git write. Core started with the intended title and migrated the old path into the dashboard registry and canonical file. Apply retained recovery because the reviewed path was gone. | Selected storage policy, stopped observation, capture, or Git write ordering changes. |
+| Explicit Roll Back restores the complete tree including effects of a real migration | Compared paths, file bytes, UID/GID, full modes and extended attributes against the private checkpoint while Core was stopped. The tree had three added paths, three missing paths and five changed entries before Roll Back. All 32 original entries matched after exchange. The Recorder database and two pre-existing copies retained their identities and byte hashes across recovery. The ordinary Git index and recovery refs matched their pre-Apply values. | Supported tree types or metadata, mount ownership, privacy exclusions, or the exchange implementation changes. |
+| App interruption after the exchange preserves recovery without replay | A Lab-only tracer stopped the App immediately after successful `renameat2` and before the outcome was journaled. The installed App restarted into the original operation. Reload sent no mutation requests. Protected Inspect recognized the completed exchange, and explicit Roll Back finalized the durable result with the same restored directory identity. No Core start or restart event occurred during recovery. | Exchange intent or receipt, startup ownership, direct recovery, or command replay prevention changes. |
+| Core can start from the restored checkpoint | After the stopped comparison, one separate operator Start returned Core to ready. The authenticated Lovelace API returned the original title after the normal storage migration ran from the restored inputs. | Core lifecycle validation, supported storage format, or post-restore startup assumptions change. |
+
+The Apply used the intermediate build and the interrupted Roll Back used the
+corrected build on the same checkpoint. All 34 runtime hashes matched for each
+installation. The correction kept the checkpoint format, added pre-write
+authority checks, and made early capture failures and interrupted stage
+publication recoverable. The App rebuild changed only the container root
+overlay. Recovery correctly refused on that boot and resumed after a verified
+Lab-only host reboot. Focused correction tests and three independent reviews
+closed the four correction classes. The full suite remains a pre-release check.
+
+The snapshot covers storage recovery for the existing reviewed Lovelace write.
+M27 still requires App-service qualification with a verified installed-service
+mapping. Task 6 remains IN_PROGRESS at 30/35 accepted steps.
 
 ## Ordinary YAML Apply restart and recovery — November 24
 
