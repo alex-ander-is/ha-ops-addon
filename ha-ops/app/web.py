@@ -448,9 +448,9 @@ def native_snapshot(ctx, options):
              if record.get("command") == "native_save" and record.get("status") == "terminal"]
     applies=[record for record in (ctx.read_state().get('command_records') or {}).values() if record.get('command')=='native_apply' and record.get('status')=='terminal']
     if applies:
-        last=max(applies,key=lambda record:record.get('updated_at',''))
+        last=max(applies,key=lambda record:(record.get('updated_at',''),str(record.get('command_id') or '')))
         result=last.get('result') or {}
-        snapshot['apply_status']={key:result.get(key) for key in ('ok','message','lifecycle','journal')}
+        snapshot['apply_status']={'command_id':last.get('command_id'),**{key:result.get(key) for key in ('ok','message','lifecycle','journal')}}
     if saves:
         last = max(saves, key=lambda record: record.get("updated_at", ""))
         result = last.get("result") or {}
@@ -637,7 +637,24 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 )
             except Exception as exc:
                 record_duplicate_rejection(command)
-                return command_result(False, str(exc), status=409, **_snapshot_payload(ctx))
+                snapshot = _snapshot_payload(ctx)
+                # Correlate only this App's unclaimed Roll Back refusal. The
+                # existing authoritative response snapshot supplies absence;
+                # no transport timeout or stale browser snapshot can do so.
+                unclaimed = {}
+                try:
+                    owner = envelope_payload.get('operation_id') if isinstance(envelope_payload, dict) else None
+                    current = snapshot['state']
+                    if (command == 'native_rollback_apply' and isinstance(command_id, str) and str(uuid.UUID(command_id)) == command_id
+                            and isinstance(owner, str) and str(uuid.UUID(owner)) == owner
+                            and set(envelope_payload) == {'operation_id'} and type(generation) is int and generation >= 0
+                            and type(current.get('state_revision')) is int and current['state_revision'] >= 0
+                            and isinstance(current.get('command_records'), dict) and command_id not in current['command_records']):
+                        unclaimed['unclaimed_rollback'] = dict(command=command, command_id=command_id, operation_id=owner,
+                            generation=generation, state_revision=current['state_revision'])
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    pass
+                return command_result(False, str(exc), status=409, **snapshot, **unclaimed)
             if not claimed:
                 recorded_result = record.get("result") if isinstance(record.get("result"), dict) else None
                 return command_result(
@@ -1111,7 +1128,18 @@ def create_handler(ctx):
                     return
             if route.removeprefix("/").replace("-", "_") in WS_MUTATING_COMMANDS:
                 result = dispatch_command(ctx, body["command"], body)
-                status = int(result.pop("status", 200 if result.get("ok") else 409))
+                status = int(result.get("status", 200 if result.get("ok") else 409))
+                proof = result.get('unclaimed_rollback')
+                # This exact App refusal uses status in both the HTTP envelope
+                # and correlated body, just like the direct and WS adapters.
+                keep_status = (body['command'] == 'native_rollback_apply' and result.get('status') == 409
+                    and isinstance(proof, dict) and set(proof) == {'command','command_id','operation_id','generation','state_revision'}
+                    and proof['command'] == body['command'] and proof['command_id'] == body.get('command_id')
+                    and proof['operation_id'] == body['payload'].get('operation_id')
+                    and type(proof['generation']) is int and proof['generation'] == body.get('generation')
+                    and type(proof['state_revision']) is int and proof['state_revision'] == (result.get('state') or {}).get('state_revision'))
+                if not keep_status:
+                    result.pop('status', None)
                 self.send_json(result, status=status)
                 return
             if route == "/docker-build-cache-prune":

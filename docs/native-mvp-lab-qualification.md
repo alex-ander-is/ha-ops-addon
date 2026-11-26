@@ -7,6 +7,47 @@ remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
 
+## Journal-backed Roll Back receipt — November 26
+
+The previous large YAML Roll Back was accepted at 09:49:27.993661 UTC. The
+original Apply's durable terminal `Rolled back` outcome arrived at
+09:49:46.523899 UTC, 18.530238 seconds later; the recovery request terminal
+record followed at 18.553846 seconds. The browser observer's window was 18
+seconds. That bounded observation ended before durable completion. These
+measurements do not establish a product operation deadline or network cause.
+
+The Vaadin receipt now follows the matching durable journal while the original
+response can remain pending. It joins the exact Roll Back command UUID,
+`recovery_owner` and original Apply UUID, and preserves the original result
+rather than the child's generic completion text. Reload independently selects
+that receipt from authenticated state; another Apply, malformed/pruned records
+and unknown/interrupted request states cannot masquerade as a successful
+matching Roll Back. An interrupted request with a durable original resolution
+shows both facts separately. A correlated pre-claim App409 refusal with an authoritative absent-child snapshot
+keeps its actual reason and ends only that observer. Gateway errors and detach
+remain unknown; any contradictory real child keeps the fence. The parent
+reactive receipt is the sole UI writer, so an old resolved promise cannot
+restore a receipt beneath a newer owner.
+
+Focused component/App proofs keep the POST permanently unresolved, lose one
+GET, observe running then exact completion, release the correct pending state,
+ignore a late response error and reload using GET only. Adverse cases cover
+wrong identities, absent proof, stale revisions/newer owners, five-second read
+abort, auth/session retry, healthy ingress WS, detach, unrelated error retention
+and disabled repeat controls. The state projection adds only the original
+Apply command ID. Recovery/file effects, journal persistence, protected authority
+and command admission are unchanged.
+
+Installed acceptance uses the same near-bound YAML fixture and one explicit
+protected Roll Back. The browser forwards the original request once and
+withholds its acknowledgement, injects one temporary GET failure, then observes
+`native-rollback-status` during execution, after the exact stored outcome and
+after reload. Its trace records mutation count one, read-only observation,
+original/request journal times, exact files/UID/GID/full modes, ordinary index,
+unselected neighbors and positively stopped Core. These rendered/installed
+receipts remain distinct from the fake-fetch JS proofs and reuse unchanged
+recovery engine guarantees. Polling/reload never sends another recovery command.
+
 ## Larger native patch budget — November 26
 
 The selected implementation supports 8,388,608 aggregate raw patch bytes through

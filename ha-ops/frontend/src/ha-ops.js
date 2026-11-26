@@ -414,6 +414,42 @@ function hasCommandInFlight(state, commands) {
     .some((record) => commands.includes(record.command) && runningStatuses.has(record.status));
 }
 
+// A display receipt joins the exact recovery request to its original Apply.
+// This carries no approval and never causes a command to be sent.
+function nativeRollbackReceipt(state, native, expected = null) {
+  const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+  const records = state?.command_records || {};
+  const activeOwner = state?.active_operation?.command === 'native_apply' ? state.active_operation.command_id : native?.apply_operation?.operation_id;
+  const currentOwner=activeOwner || native?.apply_status?.command_id;
+  if (expected && currentOwner && currentOwner !== expected.ownerId) return null;
+  const ownerId = expected?.ownerId || activeOwner || native?.apply_status?.command_id;
+  if (!uuid(ownerId)) return null;
+  let commandId = expected?.id;
+  if (!commandId) {
+    const candidates = Object.entries(records).filter(([id, row]) => uuid(id) && row?.command_id === id
+      && row.command === 'native_rollback_apply' && row.recovery_owner === ownerId && Number.isFinite(Date.parse(row.accepted_at)));
+    candidates.sort(([a, x], [b, y]) => Date.parse(y.accepted_at) - Date.parse(x.accepted_at) || b.localeCompare(a));
+    commandId = candidates[0]?.[0];
+  }
+  if (!uuid(commandId)) return null;
+  const result = (kind, message, settled = false) => ({commandId, ownerId, kind, message, settled, revision:state?.state_revision});
+  const unknown = () => result('unknown', 'Roll Back outcome is unconfirmed. Checking the stored outcome; the request is not repeated.');
+  const child = records[commandId], owner = records[ownerId];
+  if (!child || child.command_id !== commandId || child.command !== 'native_rollback_apply' || child.recovery_owner !== ownerId
+      || !owner || owner.command_id !== ownerId || owner.command !== 'native_apply') return unknown();
+  if (['accepted', 'running'].includes(child.status)) return result('running', 'Roll Back is running. Checking the stored outcome; the request is not repeated.');
+  if (child.status !== 'terminal' || typeof child.result?.ok !== 'boolean' || (typeof child.result.message !== 'string' || !child.result.message.trim())) return unknown();
+  if (child.result.ok === false) {
+    if (child.result.original_resolution_durable === true) {
+      if (owner.status !== 'terminal' || owner.result?.ok !== true || (typeof owner.result.message !== 'string' || !owner.result.message.trim())) return unknown();
+      return result('interrupted', `${child.result.message} Stored Apply outcome: ${owner.result.message}`, true);
+    }
+    return result('failed', child.result.message, true);
+  }
+  if (owner.status !== 'terminal' || owner.result?.ok !== true || (typeof owner.result.message !== 'string' || !owner.result.message.trim())) return unknown();
+  return result('completed', owner.result.message, true);
+}
+
 const CLEANUP_RECOVERY_ACTIVE = new Set(["restore_required", "recovering", "manual_recovery"]);
 function deletedEntriesLabel(state, prefix = "last_deleted_devices") {
   const devices = Number(state[`${prefix}_device_count`] || 0);
@@ -629,7 +665,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -657,10 +693,8 @@ class HaOpsNativePreview extends LitElement {
   async refreshRecoveryStatus() {
     if(this.recoveryRefreshing || !['connected','http'].includes(this.connection))return;
     if(this.lastRecoveryRefresh && performance.now()-this.lastRecoveryRefresh<3000)return;
-    this.lastRecoveryRefresh=performance.now();this.recoveryRefreshing=true;const id=this.config?.apply_operation?.operation_id;
-    try{const response=await fetch(new URL('api/v1/state',baseUrl()),{cache:'no-store'});const value=await response.json();
-      if(this.isConnected && id===this.config?.apply_operation?.operation_id && ['connected','http'].includes(this.connection) && value.view?.native)this.config=value.view.native;
-    }catch(_error){}finally{this.recoveryRefreshing=false;}
+    this.lastRecoveryRefresh=performance.now();this.recoveryRefreshing=true;
+    try { await this.refreshState?.(); } finally {this.recoveryRefreshing=false;}
   }
   recoveryRemaining(operation) {
     const remaining=operation?.recovery_status?.remaining ?? 300;
@@ -669,7 +703,7 @@ class HaOpsNativePreview extends LitElement {
   recoveryDeadline(operation) {
     const date=new Date(operation?.lifecycle?.deadline*1000);return Number.isFinite(date.getTime()) ? date.toISOString() : 'unavailable';
   }
-  disconnectedCallback() { clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult(); super.disconnectedCallback?.(); }
+  disconnectedCallback() { this.recoveryAction=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult(); super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
     const exists = this.result?.patches?.some(file => file.path === path);
@@ -702,11 +736,12 @@ class HaOpsNativePreview extends LitElement {
     </section>`);
   }
   updated(changed) {
+    if (changed.has('rollbackReceipt')) this.showRollbackReceipt();
     if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateResult();
     if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.saveConfirmOpen = false; this.applyConfirmOpen = false; }
     if (changed.has('config') && this.config) {
       this.recoveryReceived=performance.now();if(changed.get('config')?.apply_operation?.operation_id!==this.config.apply_operation?.operation_id)this.recoveryConfirm=null;
-      if(!this.config.apply_operation && this.config.apply_status)this.applyMessage=this.config.apply_status.message || '';
+      if(!this.config.apply_operation && this.config.apply_status && !this.rollbackReceipt)this.applyMessage=this.config.apply_status.message ? `Recorded Apply outcome: ${this.config.apply_status.message}` : '';
       if (changed.get('config')?.save_operation && !this.config.save_operation && this.config.save_status) {
         this.error = this.config.save_status.ok ? '' : this.config.save_status.message || '';
         this.saveMessage = this.config.save_status.ok ? this.config.save_status.message || '' : '';
@@ -887,21 +922,48 @@ class HaOpsNativePreview extends LitElement {
     try { const value = await this.runCommand('native_apply',payload); this.applyMessage = value?.native_result?.message || value?.message || 'Apply command recorded; inspect recovery.'; }
     catch (error) { this.error = error.message; } finally { this.pending = false; }
   }
+  recoveryActionCurrent(action) {
+    const owner=this.config?.apply_operation?.operation_id || this.config?.apply_status?.command_id;
+    return this.recoveryAction===action && this.isConnected!==false && (!owner || owner===action.ownerId);
+  }
+  rollbackUnconfirmed(operation) {
+    return Boolean(this.rollbackReceipt && this.rollbackReceipt.ownerId===operation?.operation_id && !this.rollbackReceipt.settled);
+  }
+  showRollbackReceipt() {
+    const receipt=this.rollbackReceipt, action=this.recoveryAction;
+    if (!receipt || this.config?.apply_operation?.operation_id && this.config.apply_operation.operation_id!==receipt.ownerId) return;
+    if (receipt.settled && action?.command==='native_rollback_apply' && action.ownerId===receipt.ownerId) {
+      this.pending=false;
+      if (this.recoveryError?.action===action && this.error===this.recoveryError.message) { this.error='';this.recoveryError=null; }
+    }
+  }
   async resolveApply(command,confirmed=false) {
     const operation = this.config?.apply_operation;
     if (this.pending || !operation?.available || !['connected','http'].includes(this.connection)) return;
     if(operation.storage && ['native_leave_apply','native_verify_apply','native_reboot_host'].includes(command))return;
     if(command==='native_reboot_host' && (this.rebootAttempted===operation.operation_id || !confirmed || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0))return;
     if(command==='native_verify_apply' && (!confirmed || !operation.recovery_status?.verify_available))return;
-    if(command==='native_rollback_apply' && operation.recovery_status?.rollback_blocked)return;
+    if(command==='native_rollback_apply' && (operation.recovery_status?.rollback_blocked || this.rollbackUnconfirmed(operation)))return;
     if(command==='native_reboot_host')this.rebootAttempted=operation.operation_id;
+    const action={command,ownerId:operation.operation_id};this.recoveryAction=action;
+    if(command==='native_rollback_apply')this.applyMessage='';
     this.recoveryConfirm=null;this.pending = true; this.invalidateResult(); this.error = '';
-    try { const value = await this.runCommand(command,{operation_id:operation.operation_id,...(command==='native_reboot_host'?{confirmed:true}:{})}); this.applyMessage = [value?.native_result?.message || value?.message || 'Recovery command recorded',value?.native_result?.reason].filter(Boolean).join(' '); }
-    catch (error) { this.error = error.message; } finally { this.pending = false; }
+    try {
+      const value = await this.runCommand(command,{operation_id:operation.operation_id,...(command==='native_reboot_host'?{confirmed:true}:{})});
+      if (!this.recoveryActionCurrent(action) || value?.observerDetached) return;
+      if (command!=='native_rollback_apply')
+        this.applyMessage = [value?.native_result?.message || value?.message || 'Recovery command recorded',value?.native_result?.reason].filter(Boolean).join(' ');
+      this.showRollbackReceipt();
+    } catch (error) {
+      if (!this.recoveryActionCurrent(action)) return;
+      if (!(command==='native_rollback_apply' && this.rollbackReceipt?.settled && this.rollbackReceipt.ownerId===action.ownerId)) {
+        this.error=error.message;this.recoveryError={action,message:error.message};
+      }
+    } finally { if(this.recoveryActionCurrent(action))this.pending = false; }
   }
   applyTemplate(blocked) {
     const review = this.applyReview, operation = this.config?.apply_operation; const restore=review?.write_policy==='restore';
-    return html`${this.result ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
+    return html`${this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
       ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Separate parent attribute group</h4><pre>${this.applyAttributesText(review.parent_changes)}</pre>
         <vaadin-checkbox label="Approve displayed parent attribute deltas and required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>
@@ -913,14 +975,14 @@ class HaOpsNativePreview extends LitElement {
       ${operation ? html`<p>Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
         ${operation.storage ? html`<p>Whole .storage recovery. Roll Back rewinds ALL storage changes since the stopped checkpoint, including credentials and integration settings. Core remains stopped. Private copies can enter whole-config backups. Stop/Start never repeat. Roll Back requires positively stopped Core and no pending Start; no automatic compensation. Stop: ${operation.storage_lifecycle?.stop?.outcome || 'no recorded request'}. Start: ${operation.storage_lifecycle?.start?.outcome || 'no recorded request'}. ${operation.recovery_status?.reason || ''}</p>`:nothing}
         <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
-        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
+        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || this.rollbackUnconfirmed(operation) || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
         ${!operation.storage && operation.lifecycle && !['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome) ? html`<p data-testid="native-calm-wait">Please allow Home Assistant time to recover. Last observed Core readiness: ${operation.recovery_status?.core || 'unknown'}. Elapsed: ${Math.max(0,300-this.recoveryRemaining(operation))} seconds of the original 300-second wait. Original deadline: ${this.recoveryDeadline(operation)}. No restart or reboot repeats automatically.</p><p>Restart response: ${operation.lifecycle.outcome}. The original request is never repeated. ${operation.recovery_status?.rollback_blocked ? 'Roll Back is blocked until a verified new host boot because the old restart could still execute.' : ''}</p>
           ${operation.recovery_status?.reboot ? html`<p>Host reboot attempt: ${operation.recovery_status.reboot.outcome}. This attempt is consumed and will not repeat. ${!operation.recovery_status.new_boot && !['returned_error','never_sent'].includes(operation.recovery_status.reboot.outcome) ? 'Core readiness cannot settle a possible host reboot; Verify waits for a positively new host boot.' : ''}</p>`:nothing}
           <vaadin-button data-testid="native-verify-apply" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.verify_available || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.verify_available)this.recoveryConfirm='native_verify_apply';}}>Verify Apply</vaadin-button>
           <vaadin-button data-testid="native-reboot-host" ?disabled=${this.pending || this.rebootAttempted===operation.operation_id || !operation.available || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0 || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.reboot_available && !this.recoveryRemaining(operation))this.recoveryConfirm='native_reboot_host';}}>${this.recoveryRemaining(operation)>0 ? `Reboot HA (${this.recoveryRemaining(operation)})` : 'Reboot HA'}</vaadin-button>
           <vaadin-confirm-dialog .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
         ${!operation.storage && (!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome)) ? html`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
-      ${this.applyMessage ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
+      ${this.applyMessage && this.applyMessage!==this.rollbackReceipt?.message ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
   }
   saveTemplate(blocked) {
     const review = this.saveReview;
@@ -993,6 +1055,7 @@ class HaOpsApp extends LitElement {
     acceptedCommandId: { type: String },
     uncertainCommandId: { type: String },
     clientError: { type: String },
+    rollbackReceipt: {attribute:false},
   };
 
   static styles = css`
@@ -1103,6 +1166,8 @@ class HaOpsApp extends LitElement {
     this.acceptedCommandId = null;
     this.uncertainCommandId = null;
     this.commandIntent = null;
+    this.rollbackRequest = null;
+    this.rollbackReceipt = null;
     this.clientError = "";
   }
 
@@ -1119,6 +1184,9 @@ class HaOpsApp extends LitElement {
     if (this.httpPollTimer) clearTimeout(this.httpPollTimer);
     if (this.reconnectStableTimer) clearTimeout(this.reconnectStableTimer);
     this.shouldReconnect = false;
+    this.httpReadEpoch=(this.httpReadEpoch || 0)+1;
+    this.httpReadController?.abort();
+    this.rollbackRequest?.resolveJournal?.({observerDetached:true});
     this.forgetCommandIntent();
     if (this.socket) this.socket.close();
     super.disconnectedCallback();
@@ -1188,7 +1256,7 @@ class HaOpsApp extends LitElement {
     const displayedStatus = this.connection === "unknown" ? "unknown" : status === "success" ? TEXT.statusDone || "done" : status;
     return html`
       <main>
-        <ha-ops-native-preview .backendVersion=${this.backendVersion} .config=${this.view.native} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${async (command, payload) => { const value = await this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload); if (value?.view) this.applyBaseline(value); return value; }}></ha-ops-native-preview>
+        <ha-ops-native-preview .refreshState=${()=>this.loadHttpBaseline()} .rollbackReceipt=${this.rollbackReceipt} .backendVersion=${this.backendVersion} .config=${this.view.native} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${async (command, payload) => { const value = await this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload); if (value?.view) this.applyBaseline(value); return value; }}></ha-ops-native-preview>
         <div class="top-grid">
           <section class="card control-card">
             <div class="title-row"><h1>${t("title.site")}</h1><div class="header-badges">
@@ -1355,7 +1423,12 @@ class HaOpsApp extends LitElement {
       generation: Number(this.state.operation_generation || 0),
       payload: structuredClone(payload),
     };
-    const intent = { id: envelope.command_id, command, sent: false, recordSeen: false };
+    const intent = { id: envelope.command_id, generation:envelope.generation, command, sent: false, recordSeen: false };
+    if (command==='native_rollback_apply') {
+      intent.ownerId=payload.operation_id;
+      intent.journalPromise=new Promise(resolve=>{intent.resolveJournal=resolve;});
+      this.rollbackRequest=intent;this.updateRollbackReceipt();
+    }
     this.commandIntent = intent;
     this.requestUpdate();
     let rejected = false;
@@ -1371,7 +1444,9 @@ class HaOpsApp extends LitElement {
         socket.send(JSON.stringify({ id, ...envelope }));
         intent.sent = true;
         entry.sent = true;
-        const response = await result;
+        const response = await this.waitForRollbackJournal(intent,result);
+        if(response.observerDetached)return response;
+        if(this.provenRollbackRefusal(intent,response,response.status))intent.definitiveRefusal=response.message;
         if (!response.ok) { rejected = true; throw new Error(response.message || "Command rejected"); }
         if (this.commandIntent === intent) this.acceptedCommandId = envelope.command_id;
         this.reconcileAcceptedCommand();
@@ -1383,21 +1458,42 @@ class HaOpsApp extends LitElement {
         throw new Error("Connection state is unknown; the command was not retried.");
       }
       intent.sent = true;
-      const response = await fetch(action, {
+      let responseStatus;
+      const transport = fetch(action, {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json", "X-Requested-With": "fetch", ...(this.directMode ? {"X-CSRF-Token":this.directCsrf || ""} : {}) },
         body: JSON.stringify(envelope),
-      });
-      const resultPayload = await response.json();
-      if (!response.ok || !resultPayload.ok) { rejected = true; throw new Error(resultPayload.message || "Command rejected"); }
+      }).then(async response=>{responseStatus=response.status;const value=await response.json();return response.ok ? value : {...value,ok:false};});
+      const resultPayload = await this.waitForRollbackJournal(intent,transport);
+      if(resultPayload.observerDetached)return resultPayload;
+      if(this.provenRollbackRefusal(intent,resultPayload,responseStatus))intent.definitiveRefusal=resultPayload.message;
+      if (!resultPayload.ok) { rejected = true; throw new Error(resultPayload.message || "Command rejected"); }
       if (this.commandIntent === intent) this.acceptedCommandId = envelope.command_id;
       this.reconcileAcceptedCommand();
       this.requestUpdate();
-      await this.pollHttpCommand(envelope.command_id);
+      if (command!=='native_rollback_apply' && !resultPayload.journal_receipt) await this.pollHttpCommand(envelope.command_id);
       return resultPayload;
     } catch (error) {
       const ownsIntent = this.commandIntent === intent;
+      if (command==='native_rollback_apply' && intent.sent) {
+        const receipt=nativeRollbackReceipt(this.state,this.view.native,intent);
+        if (receipt?.settled) return this.rollbackJournalResult(receipt);
+        intent.transportError=error.message;
+        if (intent.definitiveRefusal && !Object.hasOwn(this.state.command_records || {},intent.id)) {
+          const refused=this.updateRollbackReceipt();
+          if (refused?.settled)return this.rollbackJournalResult(refused);
+        }
+        // A sent request remains fenced without exact terminal/refusal proof.
+        // In particular, 5xx, malformed acknowledgements and contradictory
+        // accepted/unknown records must never reach generic rejection cleanup.
+        if(this.rollbackRequest===intent) {
+          this.uncertainCommandId=intent.id;
+          this.scheduleHttpPoll(0);
+        }
+        throw error;
+      }
       if (!intent.sent || rejected) {
+        if(!intent.sent && this.rollbackRequest===intent) {this.rollbackRequest=null;this.updateRollbackReceipt();}
         // A definitive refusal also settles exact fences retained after lifecycle cleanup.
         // The response cannot settle a newer intent or any authoritative operation gate.
         if (ownsIntent) this.commandIntent = null;
@@ -1412,6 +1508,51 @@ class HaOpsApp extends LitElement {
       }
       throw error;
     }
+  }
+
+  provenRollbackRefusal(intent,value,status) {
+    if(intent.command!=='native_rollback_apply' || status!==409 || value?.status!==409 || value?.ok!==false || value.schema_version!==1
+        || typeof value.message!=='string' || !value.message.trim())return false;
+    const proof=value.unclaimed_rollback, state=value.state;
+    return Boolean(proof && Object.keys(proof).sort().join(',')==='command,command_id,generation,operation_id,state_revision'
+      && Number.isSafeInteger(proof.generation) && proof.generation>=0
+      && proof.command==='native_rollback_apply' && proof.command_id===intent.id && proof.operation_id===intent.ownerId && proof.generation===intent.generation
+      && Number.isSafeInteger(proof.state_revision) && proof.state_revision>=0 && proof.state_revision===state?.state_revision
+      && state?.command_records && typeof state.command_records==='object' && !Array.isArray(state.command_records)
+      && !Object.hasOwn(state.command_records,intent.id) && !Object.hasOwn(this.state.command_records || {},intent.id));
+  }
+
+  rollbackJournalResult(receipt) {
+    return {ok:receipt.kind==='completed',message:receipt.message,native_result:{message:receipt.message},journal_receipt:receipt};
+  }
+
+  updateRollbackReceipt() {
+    const request=this.rollbackRequest;
+    this.rollbackReceipt=nativeRollbackReceipt(this.state,this.view.native,request);
+    if (request?.definitiveRefusal && !Object.hasOwn(this.state.command_records || {},request.id) && this.rollbackReceipt?.kind==='unknown')
+      this.rollbackReceipt={commandId:request.id,ownerId:request.ownerId,kind:'failed',message:request.definitiveRefusal,settled:true};
+    const currentOwner=(this.state.active_operation?.command==='native_apply' ? this.state.active_operation.command_id : this.view.native?.apply_operation?.operation_id) || this.view.native?.apply_status?.command_id;
+    if(request && currentOwner && currentOwner!==request.ownerId)request.superseded=true;
+    const receipt=this.rollbackReceipt;
+    if(request && receipt && !receipt.settled && Object.hasOwn(this.state.command_records || {},request.id)) {
+      request.definitiveRefusal=null;request.observationSettled=false;
+      if(request.sent && !request.superseded)this.acceptedCommandId=request.id;
+    }
+    if (request && receipt?.settled && receipt.commandId===request.id && receipt.ownerId===request.ownerId) {
+      request.observationSettled=true;
+      if (this.commandIntent===request)this.commandIntent=null;
+      if(this.acceptedCommandId===request.id)this.acceptedCommandId=null;
+      if(this.uncertainCommandId===request.id)this.uncertainCommandId=null;
+      if(!this.httpAuthorizationFailed && (this.clientError===request.transportError || this.clientError===this.rollbackObservationError))this.clientError='';
+      request.resolveJournal?.(this.rollbackJournalResult(receipt));
+    }
+    return receipt;
+  }
+
+  waitForRollbackJournal(intent,transport) {
+    if (intent.command!=='native_rollback_apply') return transport;
+    this.scheduleHttpPoll(0);
+    return Promise.race([transport,intent.journalPromise]);
   }
 
   async pollHttpCommand(commandId) {
@@ -1436,12 +1577,7 @@ class HaOpsApp extends LitElement {
   connect() {
     if (this.directMode) {
       this.socket = null;
-      Promise.resolve(window.haOpsBootstrap).then(async () => {
-        const response = await fetch('/direct/api/session', {cache:'no-store'});
-        if (!response.ok) throw Error('Allow this browser from Home Assistant again.');
-        this.directCsrf = (await response.json()).csrf;
-        await this.loadHttpBaseline();
-      }).catch(error => {this.clientError=error.message;this.setConnection('unknown');});
+      Promise.resolve(window.haOpsBootstrap).then(()=>this.loadHttpBaseline());
       return;
     }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -1476,33 +1612,60 @@ class HaOpsApp extends LitElement {
   }
 
   async loadHttpBaseline() {
-    try {
-      const response = await fetch("api/v1/state");
-      const snapshot = await response.json();
-      if (!this.applyBaseline(snapshot)) return;
-      this.replayPending = false;
-      this.setConnection("http");
-      this.scheduleHttpPoll();
-    } catch (error) {
-      this.setConnection("unknown");
-      this.markUnknown(error);
-    }
+    if (this.httpReadPromise) return this.httpReadPromise;
+    if (!this.shouldReconnect || this.httpAuthorizationFailed) return;
+    const readEpoch=this.httpReadEpoch;
+    const controller=new AbortController();this.httpReadController=controller;
+    const connectedWs=!this.directMode && this.socket?.readyState===window.WebSocket.OPEN && this.connection==='connected' && !this.replayPending;
+    const timer=setTimeout(()=>controller.abort(),5000);
+    this.httpReadPromise=(async()=>{
+      await Promise.resolve(); // Install the in-flight witness before any synchronous failure.
+      try {
+        if (this.directMode && !this.directCsrf) {
+          const session=await fetch(new URL('api/session',baseUrl()),{cache:'no-store',signal:controller.signal});
+          if ([401,403].includes(session.status)) {this.httpAuthorizationFailed=true;throw new Error('Authorization required. Allow this browser from Home Assistant again.');}
+          if (!session.ok)throw new Error('Could not refresh the protected browser session.');
+          const value=await session.json();
+          if(typeof value.csrf!=='string' || !value.csrf)throw new Error('Protected browser session is unavailable.');
+          if(!this.shouldReconnect || readEpoch!==this.httpReadEpoch)return;
+          this.directCsrf=value.csrf;
+        }
+        const response=await fetch(new URL('api/v1/state',baseUrl()),{cache:'no-store',signal:controller.signal});
+        if (response.status===401 || response.status===403) {
+          this.httpAuthorizationFailed=true;
+          throw new Error('Authorization required. Allow this browser from Home Assistant again.');
+        }
+        if (!response.ok)throw new Error('Could not refresh HA Ops state.');
+        const snapshot=await response.json();
+        if (!this.shouldReconnect || readEpoch!==this.httpReadEpoch)return;
+        if (!this.applyBaseline(snapshot))return;
+        if (this.directMode || !this.socket || this.socket.readyState!==window.WebSocket.OPEN) {
+          this.replayPending=false;this.setConnection('http');
+        }
+      } catch(error) {
+        if (!this.shouldReconnect || readEpoch!==this.httpReadEpoch)return;
+        this.rollbackObservationError=error.message;
+        if (connectedWs && this.socket?.readyState===window.WebSocket.OPEN && !this.httpAuthorizationFailed) {
+          this.clientError=error.message;this.requestUpdate();
+        } else this.markUnknown(error);
+        if (this.rollbackReceipt && !this.rollbackReceipt.settled)
+          this.rollbackReceipt={...this.rollbackReceipt,kind:'unknown',message:this.httpAuthorizationFailed ? error.message : 'Roll Back outcome is unconfirmed. Checking the stored outcome; the request is not repeated.'};
+      } finally {
+        clearTimeout(timer);if(this.httpReadController===controller)this.httpReadController=null;
+        this.httpReadPromise=null;
+        this.scheduleHttpPoll();
+      }
+    })();
+    return this.httpReadPromise;
   }
 
-  scheduleHttpPoll() {
-    if (this.httpPollTimer) clearTimeout(this.httpPollTimer);
-    if (!this.shouldReconnect || this.connection !== "http") return;
-    this.httpPollTimer = setTimeout(async () => {
-      this.httpPollTimer = null;
-      try {
-        const response = await fetch("api/v1/state", { cache: "no-store" });
-        if (!response.ok) throw new Error("Could not refresh HA Ops state.");
-        this.applyBaseline(await response.json());
-        if (this.connection !== "unknown") this.scheduleHttpPoll();
-      } catch (error) {
-        this.markUnknown(error);
-      }
-    }, 2000);
+  scheduleHttpPoll(delay=2000) {
+    if (this.httpPollTimer)clearTimeout(this.httpPollTimer);
+    this.httpPollTimer=null;
+    if (!this.shouldReconnect || this.httpAuthorizationFailed)return;
+    const rollbackPending=this.rollbackRequest && !this.rollbackRequest.observationSettled && !this.rollbackRequest.superseded;
+    if (!this.directMode && this.socket?.readyState===window.WebSocket.OPEN && !rollbackPending)return;
+    this.httpPollTimer=setTimeout(()=>{this.httpPollTimer=null;this.loadHttpBaseline();},delay);
   }
 
   receive(frame) {
@@ -1549,7 +1712,7 @@ class HaOpsApp extends LitElement {
     if (!this.clientVersion && knownVersion(frame.backend_version)) this.clientVersion = String(frame.backend_version);
     this.observeBackendVersion(frame.backend_version);
     this.state = normalizePendingDeletedDevicesState(structuredClone(frame.state));
-    this.clientError = "";
+    if (!this.httpAuthorizationFailed && (!this.rollbackRequest || this.clientError===this.rollbackRequest.transportError || this.clientError===this.rollbackObservationError))this.clientError = "";
     this.reconcileAcceptedCommand();
     this.revision = incomingRevision;
     return true;
@@ -1571,8 +1734,8 @@ class HaOpsApp extends LitElement {
       return;
     }
     this.state = normalizePendingDeletedDevicesState({ ...this.state, ...(frame.patch || {}) });
-    this.reconcileAcceptedCommand();
     if (frame.view) this.view = frame.view;
+    this.reconcileAcceptedCommand();
     if (frame.text) {
       TEXT = Object.fromEntries(Object.entries(TEXT_KEYS).map(([name, key]) => [name, frame.text[key] || key]));
       TEXT.catalog = frame.text;
@@ -1627,8 +1790,10 @@ class HaOpsApp extends LitElement {
   }
 
   reconcileAcceptedCommand() {
+    this.updateRollbackReceipt();
+    const rollbackId=this.rollbackRequest?.id;
     const intent = this.commandIntent;
-    if (intent) {
+    if (intent && intent.id!==rollbackId) {
       const record = this.state.command_records?.[intent.id];
       if ((record && record.command !== intent.command) || (!record && intent.recordSeen)) {
         this.forgetCommandIntent();
@@ -1636,7 +1801,7 @@ class HaOpsApp extends LitElement {
         this.commandIntent = null;
       } else if (record) intent.recordSeen = true;
     }
-    if (this.uncertainCommandId) {
+    if (this.uncertainCommandId && this.uncertainCommandId!==rollbackId) {
       const record = this.state.command_records?.[this.uncertainCommandId];
       if (record?.status === "terminal") {
         this.uncertainCommandId = null;
@@ -1645,7 +1810,7 @@ class HaOpsApp extends LitElement {
         this.acceptedCommandId = this.uncertainCommandId;
       }
     }
-    if (!this.acceptedCommandId) return;
+    if (!this.acceptedCommandId || this.acceptedCommandId===rollbackId) return;
     const record = this.state.command_records?.[this.acceptedCommandId];
     if (record?.status === "terminal") this.acceptedCommandId = null;
   }

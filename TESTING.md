@@ -17,6 +17,51 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Durable Roll Back outcome in Vaadin
+
+The Roll Back panel observes the existing authenticated command journal as soon
+as its one request is sent, independently of the POST/WS acknowledgement. The
+receipt joins the exact Roll Back command ID and `recovery_owner` to the original
+Apply record. A successful child request uses that original record's exact
+stored outcome, including the Core disposition; generic child success text is
+insufficient. Reload reconstructs the same join from current recovery or the
+identity-bearing terminal Apply status. Missing/pruned/mismatched records and
+`failed_unknown` remain unconfirmed. An interrupted request with a durable
+original resolution displays the two outcomes separately.
+
+Select the `test_rollback_*` cases in `test_native_ui.py` for actual production
+component/App methods with a permanently unresolved POST, temporary/hung state
+reads, terminal/error receipts, reload, stale revisions/responses, changed
+owners, session/auth failures and detach. They assert one mutation, journal-led
+pending settlement and no automatic retry/Inspect/Core check. Same-owner
+unconfirmed receipts keep the Vaadin Roll Back control visibly disabled after a
+lost response; a proven App refusal retains its actual reason. A bounded correlated marker on the
+existing pre-claim 409 response uses the App snapshot and exact request/owner/
+generation. Gateway errors, untrusted shapes and observer detach remain unknown;
+any contradictory child record keeps the sent request fenced. The existing
+small/large display transport, storage control and command-claim proofs remain
+applicable. `test_native_apply_status_projects_exact_durable_owner_identity`
+checks the additive read-only status identity and deterministic timestamp tie.
+
+The parent owns one nonoverlapping baseline read at a time. It aborts a read
+wait after five seconds, retries temporary failures at the existing two-second
+interval and stops automatic reads on authorization refusal or detach. Protected
+session establishment precedes state reads/control enabling. A healthy ingress
+WS remains healthy when its independent observation GET fails. Lifecycle status
+refresh delegates to this same reader. These are observer bounds: no elapsed
+time declares the server operation failed or authorizes another mutation.
+
+The earlier Lab Roll Back took 18.530238 seconds from accepted journal entry to
+original Apply terminal outcome (18.553846 seconds to request terminal). The
+browser observer waited 18 seconds. This establishes that the observer ended
+before durable completion; it does not establish an App execution deadline or
+a network failure. Installed acceptance forwards one real request, delays or
+drops only its browser acknowledgement, injects one temporary observation GET
+failure, and checks waiting, exact durable outcome and reload with zero extra
+mutations. The qualification ledger separates that rendered Lab proof from the
+focused JS/controller tests and reuses unchanged exact filesystem recovery proof.
+No full suite or release is implied.
+
 ## Bounded large native patches
 
 The native Preview → Apply Review → Apply contour has an inclusive 8 MiB

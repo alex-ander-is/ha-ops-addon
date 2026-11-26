@@ -39,7 +39,7 @@ class ClientContractTests(unittest.TestCase):
         self.assertNotIn("<form", shell)
         self.assertNotIn("automations.yaml", shell)
         source = (APP.parent / "frontend" / "src" / "ha-ops.js").read_text(encoding="utf-8")
-        self.assertIn('fetch("api/v1/state", { cache: "no-store" })', source)
+        self.assertIn("fetch(new URL('api/v1/state',baseUrl()),{cache:'no-store',signal:controller.signal})", source)
         self.assertIn("this.scheduleHttpPoll()", source)
         self.assertIn("<vaadin-text-field", source)
         self.assertIn('if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
@@ -201,3 +201,74 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
 """
     result=subprocess.run(['node','-e',script],capture_output=True,text=True)
     assert result.returncode==0,result.stderr
+
+
+def test_native_apply_status_projects_exact_durable_owner_identity():
+    first='11111111-1111-4111-8111-111111111111'
+    second='22222222-2222-4222-8222-222222222222'
+    records={key:dict(command_id=key,command='native_apply',status='terminal',updated_at='2026-11-26T11:00:00Z',result=dict(ok=True,message='Rolled back '+key)) for key in (first,second)}
+    records['unrelated']=dict(command_id='unrelated',command='native_save',status='terminal',updated_at='2026-11-26T12:00:00Z',result=dict(ok=True,message='Saved'))
+    ctx=SimpleNamespace(read_state=lambda:dict(command_records=records),native_workflow=SimpleNamespace(snapshot=lambda options:{}))
+    result=web.native_snapshot(ctx,{})
+    assert result['apply_status']['command_id']==second
+    assert result['apply_status']['message']=='Rolled back '+second
+    assert result['save_status']['command_id']=='unrelated'
+
+
+def test_unclaimed_rollback_refusal_proof_uses_only_authoritative_app_snapshot():
+    from unittest import mock
+    command_id='22222222-2222-4222-8222-222222222222'
+    owner='11111111-1111-4111-8111-111111111111'
+    envelope=dict(command_id=command_id,generation=1,payload=dict(operation_id=owner))
+    ctx=SimpleNamespace(claim_command=mock.Mock(side_effect=RuntimeError('Exact App refusal')))
+    snapshot=dict(schema_version=1,state=dict(state_revision=9,command_records={}))
+    with mock.patch.object(web,'_snapshot_payload',return_value=snapshot):
+        refused=web.dispatch_command(ctx,'native_rollback_apply',envelope)
+    assert refused['status']==409 and refused['unclaimed_rollback']==dict(command='native_rollback_apply',command_id=command_id,operation_id=owner,generation=1,state_revision=9)
+    for change in ('present','invalid_id','extra_payload','boolean_generation','other_command'):
+        current=copy.deepcopy(snapshot);body=copy.deepcopy(envelope);command='native_rollback_apply'
+        if change=='present':current['state']['command_records'][command_id]=dict(status='running')
+        if change=='invalid_id':body['command_id']='not-a-uuid'
+        if change=='extra_payload':body['payload']['extra']=True
+        if change=='boolean_generation':body['generation']=True
+        if change=='other_command':command='native_inspect_apply'
+        with mock.patch.object(web,'_snapshot_payload',return_value=current):
+            refused=web.dispatch_command(ctx,command,body)
+        assert refused['status']==409 and 'unclaimed_rollback' not in refused
+
+
+def test_actual_normal_http_preserves_only_exact_rollback_app_refusal_body():
+    import io
+    from email.message import Message
+    from unittest import mock
+    from test_native_ui import _rollback_js
+    owner='11111111-1111-4111-8111-111111111111'
+    command_id='22222222-2222-4222-8222-222222222222'
+    snapshot=dict(schema_version=1,state=dict(state_revision=9,command_records={}))
+    ctx=SimpleNamespace(claim_command=mock.Mock(side_effect=RuntimeError('Exact App preclaim refusal')))
+    def post(path,command='native_rollback_apply',witness=snapshot):
+        handler=web.create_handler(ctx);request=handler.__new__(handler)
+        request.path=path;request.headers=Message()
+        body=json.dumps(dict(command=command,command_id=command_id,generation=1,payload=dict(operation_id=owner))).encode()
+        request.headers['Content-Type']='application/json';request.headers['Content-Length']=str(len(body))
+        request.rfile=io.BytesIO(body);request.wfile=io.BytesIO()
+        request.send_response=lambda status:setattr(request,'status',status)
+        request.send_header=lambda *args:None;request.end_headers=lambda:None
+        with mock.patch.object(web,'_snapshot_payload',return_value=witness):request.do_POST()
+        return request.status,json.loads(request.wfile.getvalue())
+    for prefix in ('','/api/hassio_ingress/fixture'):
+        status,value=post(prefix+'/native-rollback-apply')
+        assert status==409 and value['status']==409 and value['unclaimed_rollback']['command_id']==command_id
+        _rollback_js("""
+ const app=application();delete app.state.command_records[request];app.directMode=false;app.socket=null;let posts=0;
+ const actualBody="""+json.dumps(value)+""";
+ global.fetch=async()=>{posts++;return {ok:false,status:409,json:async()=>actualBody};};
+ const result=await app.dispatchCommand('native_rollback_apply','https://ha.test/native-rollback-apply',{operation_id:owner});
+ assert.equal(result.journal_receipt.kind,'failed');assert.equal(app.commandIntent,null);assert.equal(app.uncertainCommandId,null);assert.equal(posts,1);
+ app.disconnectedCallback();
+ """)
+    status,value=post('/native-inspect-apply','native_inspect_apply')
+    assert status==409 and 'unclaimed_rollback' not in value and 'status' not in value
+    present=copy.deepcopy(snapshot);present['state']['command_records'][command_id]=dict(status='running')
+    status,value=post('/native-rollback-apply',witness=present)
+    assert status==409 and 'unclaimed_rollback' not in value and 'status' not in value
