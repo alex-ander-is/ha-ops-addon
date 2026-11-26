@@ -9,44 +9,33 @@ wording below describes those intervals and does not reopen them.
 
 ## Journal-backed Roll Back receipt — November 26
 
-The previous large YAML Roll Back was accepted at 09:49:27.993661 UTC. The
-original Apply's durable terminal `Rolled back` outcome arrived at
-09:49:46.523899 UTC, 18.530238 seconds later; the recovery request terminal
-record followed at 18.553846 seconds. The browser observer's window was 18
-seconds. That bounded observation ended before durable completion. These
-measurements do not establish a product operation deadline or network cause.
+The previous large YAML Roll Back needed 18.530 seconds between command
+acceptance and the durable `Rolled back` outcome. The original browser probe
+waited 18 seconds. During the operation, the configuration check container ran
+for 14.487 seconds. The Supervisor log confirmed valid configuration just
+before HA Ops saved the outcome.
 
-The Vaadin receipt now follows the matching durable journal while the original
-response can remain pending. It joins the exact Roll Back command UUID,
-`recovery_owner` and original Apply UUID, and preserves the original result
-rather than the child's generic completion text. Reload independently selects
-that receipt from authenticated state; another Apply, malformed/pruned records
-and unknown/interrupted request states cannot masquerade as a successful
-matching Roll Back. An interrupted request with a durable original resolution
-shows both facts separately. A correlated pre-claim App409 refusal with an authoritative absent-child snapshot
-keeps its actual reason and ends only that observer. Gateway errors and detach
-remain unknown; any contradictory real child keeps the fence. The parent
-reactive receipt is the sole UI writer, so an old resolved promise cannot
-restore a receipt beneath a newer owner.
+Audit `20261126-110815-689076a1` ties the status to the exact Roll Back command
+UUID, its `recovery_owner` and the original Apply record. The panel reads the
+authenticated journal while the command response is pending. Missing or
+contradictory evidence stays unconfirmed, and a durable resolution from the
+journal supersedes a late response. Protected session establishment precedes
+control activation. A read times out after five seconds, and the existing
+two-second polling cadence resumes after transient faults.
 
-Focused component/App proofs keep the POST permanently unresolved, lose one
-GET, observe running then exact completion, release the correct pending state,
-ignore a late response error and reload using GET only. Adverse cases cover
-wrong identities, absent proof, stale revisions/newer owners, five-second read
-abort, auth/session retry, healthy ingress WS, detach, unrelated error retention
-and disabled repeat controls. The state projection adds only the original
-Apply command ID. Recovery/file effects, journal persistence, protected authority
-and command admission are unchanged.
+| Observable outcome | Verification | Repeat when |
+| --- | --- | --- |
+| One Roll Back settles in the visible UI even if the browser times out | One protected POST on the 7,320,620-byte, two-file YAML fixture in HA Ops Lab. The browser test timed out its acknowledgement at 8.003 s and failed one state read. The wire reply arrived at 18.325 s. The panel switched from unconfirmed to `Rolled back` from the journal and cleared pending state. Nine state reads succeeded and the mutation count stayed one. | Receipt matching, transport waiting, HTTP polling, or Vaadin rendering changes. |
+| Reload presents the exact saved outcome | Reload fetched authenticated state with HTTP 200 and displayed the same `Rolled back` receipt. The browser observed zero POSTs on reload. | Reload initialization, session/read routing, state projection, or receipt rendering changes. |
+| Exact rollback still leaves a stopped Core stopped | The terminal journal matched the single browser request UUID and original Apply UUID. Both files matched the pre-Apply bytes, UID/GID and full modes. The ordinary index, neighboring configuration and Recorder files matched their control receipts. Core kept the same exited container and start timestamp across rollback. | The restore engine, durable journal ownership, or Core recovery disposition changes. |
+| Ordinary HTTP preserves exact pre-claim refusal while uncertainty stays fenced | The actual root and ingress-prefixed HTTP handler retained the exact App refusal marker and status. Tests fed the response into the production client. Adverse cases exercised gateway error, detach, conflicting/unknown journal children, late replies and changed owners. | The normal HTTP response adapter, command admission or observation authority changes. |
 
-Installed acceptance uses the same near-bound YAML fixture and one explicit
-protected Roll Back. The browser forwards the original request once and
-withholds its acknowledgement, injects one temporary GET failure, then observes
-`native-rollback-status` during execution, after the exact stored outcome and
-after reload. Its trace records mutation count one, read-only observation,
-original/request journal times, exact files/UID/GID/full modes, ordinary index,
-unselected neighbors and positively stopped Core. These rendered/installed
-receipts remain distinct from the fake-fetch JS proofs and reuse unchanged
-recovery engine guarantees. Polling/reload never sends another recovery command.
+All 36 runtime file hashes matched the installed protected candidate. The
+final correction was confined to the ordinary HTTP POST adapter and its
+test. The bundled browser code, protected handler and shared dispatcher were
+verified identical to the installed proof. HA Ops Lab returned to the original
+App image and options. Core and App answered successfully, the Git fixture was
+stopped and the temporary HTTPS listener was closed.
 
 ## Larger native patch budget — November 26
 

@@ -51,16 +51,15 @@ WS remains healthy when its independent observation GET fails. Lifecycle status
 refresh delegates to this same reader. These are observer bounds: no elapsed
 time declares the server operation failed or authorizes another mutation.
 
-The earlier Lab Roll Back took 18.530238 seconds from accepted journal entry to
-original Apply terminal outcome (18.553846 seconds to request terminal). The
-browser observer waited 18 seconds. This establishes that the observer ended
-before durable completion; it does not establish an App execution deadline or
-a network failure. Installed acceptance forwards one real request, delays or
-drops only its browser acknowledgement, injects one temporary observation GET
-failure, and checks waiting, exact durable outcome and reload with zero extra
-mutations. The qualification ledger separates that rendered Lab proof from the
-focused JS/controller tests and reuses unchanged exact filesystem recovery proof.
-No full suite or release is implied.
+The earlier Lab Roll Back reached the durable terminal result after 18.530 s.
+The browser probe waited 18 s. In the installed repeat, one real protected
+Roll Back settled after an injected 8-second browser acknowledgement timeout
+and a transient state read failure. Vaadin read the exact journal result and
+showed it again after reload, with one mutation total and zero POSTs on reload.
+The final normal HTTP adapter delta has a focused actual-handler-to-client test.
+See the [qualification ledger](docs/native-mvp-lab-qualification.md) for exact
+file/Core readbacks and when to repeat each proof. The full suite remains the
+publication gate.
 
 ## Bounded large native patches
 
