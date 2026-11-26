@@ -52,10 +52,14 @@ neighbors and the ordinary index. New durable evidence omits the redundant
 patch copy; recovery remains owned snapshot/manifest based. Existing records
 remain readable. Select the new patch runner boundary, presentation, JSON and
 HTTP-first JS cases with the nearest normal Apply/creation/storage guards.
-These are focused disposable proofs with fake Supervisor adapters; installed
-HAOS validation, rendered large raw display and stopped-Core protected rollback
-are separately measured acceptance obligations in the qualification ledger.
-No full suite is implied; it remains the publication hook gate.
+These focused disposable proofs use a Supervisor adapter. In HA Ops Lab,
+the installed browser rendered and reviewed a 7,320,620-byte patch across
+two YAML files. Apply wrote the exact target bytes before real Supervisor
+validation failed on the intentional fixture error. After the App process
+restarted, explicit protected Roll Back restored both files while Core stayed
+stopped. See the [qualification ledger](docs/native-mvp-lab-qualification.md)
+for resource samples, the timeout and durable readback, and when to repeat.
+The full suite remains the publication hook gate.
 
 ## Protected direct HTTPS candidate
 

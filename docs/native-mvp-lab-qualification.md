@@ -1,4 +1,4 @@
-# Isolated runtime qualification — November 23–25, 2026
+# Isolated runtime qualification — November 23–26, 2026
 
 This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
 Colima/current-image and copied-version 3.x proofs. The accepted local boundary
@@ -21,26 +21,36 @@ oversize legacy callers must explicitly choose HTTP. No uncertain request is
 replayed. Optional intraline presentation is independently bounded and may
 report raw-only availability.
 
-| Obligation | Local proof and installed measurement boundary |
-| --- | --- |
-| Original and near-bound patch work end to end | Disposable public dispatcher/real Git processed 1,651,211 and 8,001,299 raw patch bytes across two realistic YAML files; both produced exact target bytes, retained recovery after injected validation failure and restored exact bytes/UID/GID/full modes after fresh AppContext startup. Unselected bytes and ordinary index matched. Installed acceptance uses real Supervisor validation and the protected browser, with Core positively stopped for rollback. |
-| Above-bound refusal is safe and actionable | The >8 MiB aggregate case refuses Preview and Review before an Apply snapshot ref or live write; numeric allowance and a smaller-selection remedy remain visible. Runner guards exercise inclusive input/output and deny unrelated/unframed commands. |
-| Display and recovery copies stay bounded | Full local responses were about 8.09 MB for the 8.00 MB raw fixture. A separate 8 MiB invalid-UTF-8 case proves >48 MiB JSON expansion fits the 64 MiB display allowance. Failed-operation state was about 12.3 KB after removing the unused durable patch copy; recovery reads only owned snapshot/manifest evidence. Installed Cyrillic/escaping response and rendered raw expansion must be measured independently. |
-| Resource claims remain scoped | One macOS development process observed ~178 MB peak RSS for both fixture cases together; near-bound Preview ~0.35 s, Review ~0.41 s, Apply ~2.77 s and rollback ~3.57 s. This is neither a hard memory limit nor an ARM/HAOS or whole-system performance claim. The installed receipt records App/Git versions, CPU/RAM, per-phase elapsed/CPU/RSS scope, raw/encoded sizes and disk retention. |
+One authorized read-only observation on the ODROID-N2Plus showed 6 logical
+CPUs, 3.69 GiB total RAM, 1.52 GiB available RAM and 2.46 GiB free on the data
+mount. HA Ops had no explicit Docker CPU or memory quota. All load and file
+writes ran in HA Ops Lab, an aarch64 HAOS guest with about 2 GiB RAM. The
+candidate for audit `20261126-092011-ec40017e` matched 34 installed runtime files.
 
-Independent safeguards remain: source/live/raw snapshot 8 MiB per file and
-16 MiB aggregate; 2,000 paths; index observation 8 MiB; ordinary controls 1 MiB;
-whole-storage 32 MiB per file/128 MiB aggregate and existing xattr/manifest
-limits; historical diff/Restore 1 MiB and Save Review 4 MiB. None is enlarged by
-the patch allowance. The existing capacity admission remains conservative:
-8 MiB reserve plus three times combined live/source bytes and parent allocation,
-checked on each affected filesystem with inode reserves. This covers the raw
-patch tempfile, target/object copies and small atomic journal rewrites after the
-duplicate durable patch is removed. Owned snapshots/ref history remain retained
-under the existing policy after rollback; terminal resolution is not a claim
-that all retained Git bytes disappear. Installed measurements distinguish
-scratch cleanup from retained recovery/history data. No production effects,
-release, version bump or tag are part of this qualification.
+| Observable outcome | Verification | Repeat when |
+| --- | --- | --- |
+| The browser can display and review a large patch even when its response exceeds the ingress WS ceiling | The installed Vaadin UI displayed both files and reviewed all 7,320,620 raw bytes over HTTP. Preview returned 19,999,565 bytes in 1.74 s and Review returned 19,974,777 bytes in 2.15 s. Both files showed the explicit raw-only reason. The browser's sampled JavaScript heap at Review was about 35.6 MiB. | Raw or display bounds, JSON encoding, ingress transport, or large-diff rendering changes. |
+| One confirmed Apply writes the exact Git targets and retains recovery on a real config error | Both YAML files matched the fixture commit byte for byte. Supervisor rejected the intentionally invalid YAML at `/core/check` with HTTP 400 about 22.1 s after acceptance. The same operation was recovered after restarting the App. The failed operation state contained no patch copy. | Git write, Review freshness, validation, durable state, or restart behavior changes. |
+| Explicit rollback is exact with Core stopped | Protected Inspect after restarting the App offered Roll Back and sent no mutation. One explicit request restored exact bytes, UID/GID and modes for both files. Recorder files, the neighboring config, the ordinary Git index and existing rollback refs matched their control receipts. The browser test's 18-second response wait expired. Durable `Rolled back` and guest readback verified success without resending. Core kept the same exited container and start timestamp. | Recovery UI or transport, snapshot ownership, lifecycle or installer changes. |
+| Near-bound and oversized patches follow the same admission rules | Disposable public-dispatch and real-Git checks ran 1,651,211 and 8,001,299 raw bytes through Apply and exact recovery after injected validation failures. An over-8-MiB aggregate was refused before snapshot publication or live writes. Focused checks cover inclusive runner limits, stale Review invalidation, and more than 48 MiB of JSON from an 8 MiB invalid-UTF-8 fixture. | Raw/encoded bounds, Git command framing, or Review authority changes. |
+| Memory and scratch stay bounded in the measured Lab workloads | The App cgroup, including Git children, peaked at 123.7 MiB through Preview, Review and Apply. The new cgroup after App restart peaked at 41.6 MiB through rollback. In a separate directory on the same Lab config mount, the installed storage routines captured and restored 96 MiB in 1.62 s and 3.60 s, with 27 MiB peak process RSS and about 144 MiB peak additional disk use. Created, removed and moved test files were included in the exact comparison. | Cgroup sampling scope, serialization, compression, staging, or storage copy/exchange changes. |
+
+The hardware sample and Lab measurements support the 8 MiB patch allowance.
+Keep 1 MiB for ordinary Git controls and stderr, 30 seconds per Git command,
+8 MiB per captured file, 16 MiB per live/source side, 2,000 selected paths,
+and 8 MiB for index observation. Apply file and selection limits protect
+snapshot and target work. Legacy historical diff/Restore and Save Review keep
+their separate 1 MiB and 4 MiB ceilings. Whole-storage remains limited to
+32 MiB per file and 128 MiB per tree with its existing entry, manifest and
+xattr bounds. The independent 96 MiB probe informs that decision. It used
+synthetic data and the storage routines directly, so the table reports its
+measurements separately from the installed Apply. Per-filesystem capacity
+admission still reserves 8 MiB plus three times the combined live/source bytes
+and parent allocation, with inode checks. The one guest and workload provide
+observations for these limits. After cleanup, the original App and the ready
+Core both answered HTTP 200. The temporary recovery listener was closed, the
+Git fixture was stopped, and there was no active operation. Full verification
+remains a pre-release check.
 
 ## Multi-file Git Apply inside .storage — November 25
 
