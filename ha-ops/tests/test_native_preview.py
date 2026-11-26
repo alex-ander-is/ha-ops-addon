@@ -325,7 +325,7 @@ def test_aggregate_patch_limit_withholds_result(fixture):
     original = repo._raw
     def output(command, *args, **kwargs):
         if 'diff' in command:
-            return b'x' * (3 * 1024 * 1024)
+            return b'x' * (5 * 1024 * 1024)
         return original(command,*args,**kwargs)
     with mock.patch.object(repo,'_raw',output):
         with pytest.raises(PreviewFailure,match='Aggregate'):
@@ -423,16 +423,17 @@ def test_second_read_failure_and_race_withhold_entire_preview(fixture):
             reader.read(source,[path])
 
 
-def test_combined_raw_and_word_reads_share_aggregate_limit(fixture):
+def test_large_aggregate_never_requests_optional_word_diff(fixture):
     root,repo,source,reader=fixture
     original=repo._raw
     def large(command,*args,**kwargs):
+        assert '--word-diff=porcelain' not in command
         if 'diff' in command:
             return b'x'*(768*1024)
         return original(command,*args,**kwargs)
     with mock.patch.object(repo,'_raw',large):
-        with pytest.raises(PreviewFailure,match='Aggregate'):
-            reader.read(source,['homeassistant/configuration.yaml','homeassistant/nested/deleted.yaml','homeassistant/tracked-binary'])
+        result=reader.read(source,['homeassistant/configuration.yaml','homeassistant/nested/deleted.yaml','homeassistant/tracked-binary'])
+    assert all(p.intraline['status']=='unavailable' for p in result.patches)
 
 
 def test_index_change_during_word_read_is_refused(fixture):
@@ -460,3 +461,64 @@ def test_unchanged_text_diff_never_auto_refreshes_ordinary_index(fixture):
     result=reader.read(source,[path]).patches[0]
     assert result.patch==b''
     assert (snapshot(root),snapshot(repo.git_dir))==before
+
+
+@pytest.mark.parametrize('kind',['bytes','runs','stream'])
+def test_optional_presentation_exhaustion_preserves_complete_raw(fixture,kind):
+    root,repo,source,reader=fixture
+    (root/'homeassistant/configuration.yaml').write_text('changed word\n')
+    original=repo._raw;calls=[]
+    def bounded(command,*args,**kwargs):
+        if '--word-diff=porcelain' in command:
+            calls.append(command)
+            if kind=='stream':raise native_preview.GitOutputLimit('Git output limit exceeded')
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',bounded),mock.patch.object(native_preview,'MAX_PRESENTATION_BYTES',1 if kind=='bytes' else 1024*1024),mock.patch.object(native_preview,'MAX_PRESENTATION_RUNS',1 if kind=='runs' else 50000):
+        result=reader.read(source,['homeassistant/configuration.yaml','homeassistant/nested/deleted.yaml'])
+    assert calls and result.patches[0].patch and result.patches[0].intraline['status']=='unavailable'
+    assert len(calls)==1
+
+
+def test_optional_overrun_cannot_hide_unverified_cleanup(fixture):
+    root,repo,source,reader=fixture
+    (root/'homeassistant/configuration.yaml').write_text('changed\n')
+    original=repo._raw
+    def failed(command,*args,**kwargs):
+        if '--word-diff=porcelain' in command:
+            error=native_preview.GitOutputLimit('Git output limit exceeded');error.cleanup_unverified=True
+            raise error
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',failed),pytest.raises(native_preview.GitOutputLimit):
+        reader.read(source,['homeassistant/configuration.yaml'])
+
+
+@pytest.mark.parametrize('kind',['stderr','timeout'])
+def test_optional_display_never_hides_nonpresentation_failure(fixture,kind):
+    root,repo,source,reader=fixture
+    (root/'homeassistant/configuration.yaml').write_text('changed\n')
+    original=repo._raw
+    def failed(command,*args,**kwargs):
+        if '--word-diff=porcelain' in command:
+            if kind=='stderr':raise native_preview.GitOutputLimit('stderr overrun',stream='stderr')
+            raise GitFailure('Git command timed out')
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',failed),pytest.raises(GitFailure):
+        reader.read(source,['homeassistant/configuration.yaml'])
+
+
+@pytest.mark.parametrize('budget',['bytes','runs'])
+def test_many_small_files_share_optional_display_budgets(fixture,budget):
+    root,repo,source,reader=fixture
+    paths=['homeassistant/configuration.yaml','homeassistant/nested/deleted.yaml','homeassistant/new.yaml']
+    for path in paths:(root/path).write_text('changed\n')
+    original=repo._raw;calls=[]
+    porcelain=b'diff --git a/a b/a\n@@ -1 +1 @@\n-old\n~\n+new\n~\n'
+    def small(command,*args,**kwargs):
+        if '--word-diff=porcelain' in command:
+            calls.append(command);return porcelain
+        return original(command,*args,**kwargs)
+    with mock.patch.object(repo,'_raw',small),mock.patch.object(native_preview,'MAX_PRESENTATION_BYTES',len(porcelain)*2-1 if budget=='bytes' else 1024*1024),mock.patch.object(native_preview,'MAX_PRESENTATION_RUNS',7 if budget=='runs' else 50000):
+        result=reader.read(source,paths)
+    assert len(calls)==2
+    assert [p.intraline['status'] for p in result.patches]==['available','unavailable','unavailable']
+    assert all(p.patch for p in result.patches)

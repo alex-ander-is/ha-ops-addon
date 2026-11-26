@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 import stat
 
-from native_git import NativeGit, GitFailure
+from native_git import NativeGit, GitFailure, PATCH_RESULT_LIMIT
 from native_auth import validate_ssh_remote
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue
@@ -15,7 +15,7 @@ from native_preview import NativePreview, _observe, _records
 from native_metadata import Manifest, Record, capture, _parents
 
 MAX_PATHS = 2000
-MAX_RESULT = 4 * 1024 * 1024
+MAX_RESULT = PATCH_RESULT_LIMIT
 # Binary entries/stat padding and standard extensions exceed framed path rows.
 # Preserve the 1MiB Git/control budgets with a separate bounded observation.
 MAX_INDEX_BYTES = 8 * 1024 * 1024
@@ -458,7 +458,7 @@ class NativeWorkflow:
                        metadata=metadata, policies=policies, blocked=blocked, issues=issues,
                        normalization='Git attribute and normalization rules apply; observations are not an atomic filesystem snapshot.')
         if len(json.dumps(payload).encode()) > MAX_RESULT:
-            raise GitFailure('Preview result limit exceeded')
+            raise GitFailure(f'Encoded Preview result exceeds {MAX_RESULT} bytes; select fewer files or a smaller change')
         if (self.scope.load().encode() != selection_before or self._index() != index_before
                 or self._read_file(self.data, b'prepared.json') != prepared_before
                 or self.git.remote_commit(prepared['branch']) != source

@@ -498,3 +498,56 @@ def test_ssh_lease_porcelain_redaction_keeps_exact_local_failure_proof(variant, 
     assert isinstance(caught.value, native_git.PublicationLeaseRejected) == (variant in {'original', 'redacted'})
     if variant not in {'original', 'redacted'}:
         assert caught.value is failure  # retain original process uncertainty
+
+
+@pytest.mark.parametrize('command,framed,extra', [
+    (('version',),True,{}),
+    (('apply','--unsafe-paths','--binary','-'),True,{}),
+    (('diff','--binary','--','homeassistant/a'),True,{}),
+    (('apply','--binary','-'),False,{}),
+])
+def test_patch_allowance_rejects_unqualified_commands(fixture,command,framed,extra):
+    _,repo=fixture
+    with mock.patch.object(subprocess,'Popen',side_effect=AssertionError('must reject before spawn')):
+        with pytest.raises(GitFailure,match='Trusted bounded patch'):
+            repo._raw(command,framed=framed,patch_io_limit=native_git.PATCH_LIMIT,**extra)
+
+
+@pytest.mark.parametrize('limit',[True,0,-1,native_git.PATCH_LIMIT+1])
+def test_patch_allowance_rejects_invalid_limit(fixture,limit):
+    _,repo=fixture
+    with pytest.raises(GitFailure,match='Trusted bounded patch'):
+        repo._raw(('apply','--check','--binary','-'),input_bytes=b'',patch_io_limit=limit)
+
+
+def test_patch_allowance_inclusive_input_and_separate_stream_limits(fixture,monkeypatch):
+    _,repo=fixture
+    original=subprocess.Popen;children=[]
+    def spawn(*args,**kwargs):
+        child=original([sys.executable,'-c','import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'],**kwargs)
+        children.append(child);return child
+    monkeypatch.setattr(subprocess,'Popen',spawn)
+    patch=b'x'*native_git.PATCH_LIMIT
+    with pytest.raises(GitFailure,match='output limit'):
+        repo._raw(('apply','--check','--binary','-'),input_bytes=patch,patch_io_limit=native_git.PATCH_LIMIT)
+    assert children[-1].poll() is not None
+    with pytest.raises(GitFailure,match=str(native_git.PATCH_LIMIT)):
+        repo._raw(('apply','--check','--binary','-'),input_bytes=patch+b'x',patch_io_limit=native_git.PATCH_LIMIT)
+    with pytest.raises(GitFailure,match=str(repo.output_limit)):
+        repo._raw(('version',),input_bytes=patch)
+
+
+@pytest.mark.parametrize('overrun,stream',[(False,1),(True,1),(True,2)])
+def test_patch_stdout_inclusive_bound_and_stderr_stays_small(fixture,monkeypatch,overrun,stream):
+    _,repo=fixture;original=subprocess.Popen;children=[]
+    count=(native_git.PATCH_LIMIT if stream==1 else repo.output_limit)+(1 if overrun else 0)
+    def spawn(*args,**kwargs):
+        child=original([sys.executable,'-c',f'import os;os.write({stream},b"x"*{count})'],**kwargs)
+        children.append(child);return child
+    monkeypatch.setattr(subprocess,'Popen',spawn)
+    command=('diff',)+native_git.PATCH_DIFF_OPTIONS+('a'*40,'--','homeassistant/a')
+    if overrun:
+        with pytest.raises(native_git.GitOutputLimit,match=str(native_git.PATCH_LIMIT if stream==1 else repo.output_limit)):
+            repo._raw(command,patch_io_limit=native_git.PATCH_LIMIT)
+    else:assert len(repo._raw(command,patch_io_limit=native_git.PATCH_LIMIT))==native_git.PATCH_LIMIT
+    assert children[0].poll() is not None and children[0].stdout.closed and children[0].stderr.closed

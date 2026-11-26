@@ -42,7 +42,7 @@ class ClientContractTests(unittest.TestCase):
         self.assertIn('fetch("api/v1/state", { cache: "no-store" })', source)
         self.assertIn("this.scheduleHttpPoll()", source)
         self.assertIn("<vaadin-text-field", source)
-        self.assertIn('if (WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
+        self.assertIn('if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
         self.assertNotRegex(source, re.compile(r"<(?:input|button|select|form|textarea)\b"))
 
     def test_claim_is_durable_and_deduplicated_before_effect(self):

@@ -1,5 +1,4 @@
 """Native exact-patch Apply with explicit owned recovery; no startup effects."""
-import base64
 import hashlib
 import json
 import math
@@ -15,7 +14,7 @@ import backups
 import policies
 import supervisor
 import manifest as manifest_logic
-from native_git import GitFailure
+from native_git import GitFailure, PATCH_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import directory_at, path_bytes, refusal
 from native_preview import _observe
 from native_storage_tree import StorageTree, storage_file_policy
@@ -263,7 +262,7 @@ class NativeApply:
 
     def _check(self, patch, reverse=False):
         if patch:
-            self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch)
+            self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch,patch_io_limit=PATCH_LIMIT)
 
     def _capacity(self, ctx, record, sizes):
         # Both object/journal and every selected target filesystem need reserves.
@@ -311,15 +310,15 @@ class NativeApply:
             file_metadata_required=file_metadata_required or creation
             for parent in row['parents']:
                 parent_targets[parent['path']]=parent['before']
-            options=('--no-ext-diff','--no-textconv','--no-renames','--no-color','--binary','--full-index','--no-relative','--src-prefix=a/','--dst-prefix=b/')
-            patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path)) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1)))
+            options=PATCH_DIFF_OPTIONS
+            patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_LIMIT))
             if path.encode() in tree:
                 size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
                 target_bytes+=size
                 if size>BLOB_LIMIT or target_bytes>TOTAL_CAPTURE_LIMIT:raise GitFailure('Apply target byte budget exceeded')
             patches.append(patch)
             if patch:patch_paths.append(path)
-            if sum(map(len,patches))>1024*1024:raise GitFailure('Bounded Apply patch required')
+            if sum(map(len,patches))>PATCH_LIMIT:raise GitFailure(f'Aggregate raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
             desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
             changes={key:dict(before=current[path][key],after=value) for key,value in desired.items() if current[path] is not None and current[path][key]!=value}
             attributes.append(dict(path=path,current=self._attrs_only(current[path]),target=target,changes=changes,creation=creation,deletion=path.encode() not in tree))
@@ -336,9 +335,9 @@ class NativeApply:
                 target=None;changes={}
             parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation))
         patch=b''.join(patches)
-        if len(patch)>1024*1024: raise GitFailure('Bounded Apply patch required')
+        if len(patch)>PATCH_LIMIT: raise GitFailure(f'Raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
         if patch:
-            numstat=self.w.git._raw(('-C',str(self.w.git.root),'apply','--numstat','-z','--binary','-'),input_bytes=patch)
+            numstat=self.w.git._raw(('-C',str(self.w.git.root),'apply','--numstat','-z','--binary','-'),input_bytes=patch,patch_io_limit=PATCH_LIMIT)
             if not numstat.endswith(b'\0'):raise GitFailure('Malformed Git patch path evidence')
             actual=[]
             for row in numstat[:-1].split(b'\0'):
@@ -353,10 +352,16 @@ class NativeApply:
         record=dict(storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
-        if epoch!=self.epoch or version!=ctx.addon_version(): raise GitFailure('Apply review expired')
-        self.reviewed=record
-        return dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
+        payload = dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
                     storage=storage,service_policy=service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
+        if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
+            raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+        # Encoding and the version callback may yield to invalidation. Retain
+        # authority only after their work and the final local epoch witness.
+        current_version=ctx.addon_version()
+        if epoch!=self.epoch or version!=current_version:raise GitFailure('Apply review expired')
+        self.reviewed=record
+        return payload
 
     def _mkdir_owned(self,ctx,record,path,recovery=False,expected_parents=None):
         parent,_,leaf=path_bytes(path).rpartition(b'/')
@@ -565,7 +570,7 @@ class NativeApply:
                 storage_file_policy(path, b'' if value is None else value['raw'][:16])
                 if value is None:continue
                 target=scratch/path;target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);target.write_bytes(value['raw'])
-            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent))
+            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent),patch_io_limit=PATCH_LIMIT)
             candidate={};total=0
             for path in record['paths']:
                 target=scratch/path
@@ -667,7 +672,7 @@ class NativeApply:
         self._create_apply_parents(ctx,record)
         self._storage_anchor(ctx,record)
         self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch']) if review['patch'] else None
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
         self.strict['current']=self._storage_projected_output(record,candidate)
         resulting_parents=self._parent_states(parents)
         for path,value in resulting_parents.items():
@@ -742,7 +747,7 @@ class NativeApply:
         restore=review.get('write_policy')=='restore'
         record={key:value for key,value in review.items() if key not in ('patch','nonce','targets','review_current','review_parents')}
         if restore:self.strict=dict(operation_id=command_id,current=dict(review['review_current']),parents=dict(review['review_parents']))
-        record.update(worker_token=ctx.lifecycle_worker_token,worker_boot_id=ctx.host_boot_id(),started_at=datetime.now(timezone.utc).isoformat(),operation_id=command_id,phase='admission',patch=base64.b64encode(review['patch']).decode(),metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
+        record.update(worker_token=ctx.lifecycle_worker_token,worker_boot_id=ctx.host_boot_id(),started_at=datetime.now(timezone.utc).isoformat(),operation_id=command_id,phase='admission',metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
         if restore:self.strict.update(record=record,ctx=ctx)
         self._guard(ctx,record)
         ctx.enforce_apply_limits(ctx.load_options(),{'deletions':sum(row['deletion'] for row in record['attributes'])})
@@ -790,7 +795,7 @@ class NativeApply:
                 if self._capture(record['paths'])!=current:raise GitFailure('Selected input changed after readiness observation')
                 self._expect_parents({path:value for path,value in parents.items() if value is not None})
             self._core_boundary(ctx,record,'running',check=prewrite_readback)
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch']) if review['patch'] else None
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
         applied_inputs=self._capture(record['paths'])
         self._guard(ctx,record)
         for row in record['attributes']:

@@ -140,3 +140,35 @@ const css = () => '', html = () => '', nothing = null;
     assert result.returncode == 0, result.stderr
     assert 'Confirm exact Restore' in component and 'Restore Preview' in component
     assert 'unsafeHTML' not in component
+
+
+def test_large_display_uses_http_before_send_without_transport_replay():
+    source=SOURCE.read_text()
+    method=source[source.index('  async dispatchCommand('):source.index('  async pollHttpCommand(')]
+    script="""
+const assert=require('node:assert/strict');
+const WS_COMMANDS=new Set(['native_preview','native_review_apply','native_apply']);
+const DIRECT_RECOVERY=new Set(),TERMINAL_STATE_SYNC_COMMANDS=new Set();
+const window={WebSocket:{OPEN:1,CLOSED:3}},uuid=()=> 'owned-id';
+class App {
+ constructor(){this.state={};this.pending=new Map();this.nextRequestId=1;this.sent=[];this.socket={readyState:1,send:value=>{this.sent.push(value);const {id}=JSON.parse(value);this.pending.get(id).resolve({ok:true});}};}
+ requestUpdate(){} reconcileAcceptedCommand(){} async pollHttpCommand(){}
+"""+method+"""
+}
+(async()=>{
+ for(const command of ['native_preview','native_review_apply'])for(const readyState of [0,1,2,3]){
+   const app=new App();app.socket.readyState=readyState;let posts=[];
+   global.fetch=async(url,options)=>{posts.push({url,options});return {ok:true,json:async()=>({ok:true})};};
+   await app.dispatchCommand(command,'/'+command.replaceAll('_','-'),{selected:['homeassistant/a']});
+   assert.equal(app.sent.length,0);assert.equal(posts.length,1);
+   assert.equal(JSON.parse(posts[0].options.body).command_id,'owned-id');
+ }
+ const effect=new App();global.fetch=async()=>{throw Error('must retain Apply WS');};
+ await effect.dispatchCommand('native_apply','/native-apply');assert.equal(effect.sent.length,1);
+ const failed=new App();let requests=0;global.fetch=async()=>{requests++;throw Error('lost response');};
+ await assert.rejects(failed.dispatchCommand('native_preview','/native-preview'),/lost response/);
+ assert.equal(requests,1);assert.equal(failed.sent.length,0);assert.equal(failed.uncertainCommandId,'owned-id');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr

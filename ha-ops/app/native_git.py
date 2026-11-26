@@ -11,7 +11,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from native_paths import InvalidPath, directory_at
+from native_paths import InvalidPath, directory_at, path_bytes, refusal
 from native_auth import NativeSSHCommand, validate_ssh_remote
 
 
@@ -20,6 +20,20 @@ class GitFailure(RuntimeError):
         super().__init__(reason)
         self.stderr = stderr
         self.stdout, self.returncode = stdout, returncode
+
+
+# Raw patches and their JSON representation are separate contracts.
+PATCH_LIMIT = 8 * 1024 * 1024
+PATCH_RESULT_LIMIT = 64 * 1024 * 1024
+PATCH_DIFF_OPTIONS = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
+                      '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
+
+
+class GitOutputLimit(GitFailure):
+    """A bounded output overrun; cleanup uncertainty must still be propagated."""
+    def __init__(self, reason, stream='stdout'):
+        super().__init__(reason)
+        self.stream = stream
 
 
 class SourceUnavailable(GitFailure):
@@ -70,14 +84,48 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None, discovery_ceiling=None):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None, discovery_ceiling=None, patch_io_limit=None):
         """Drain both bounded streams and reap only this command's process group."""
         blob_input = tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
         blob_output = len(command) == 3 and tuple(command[:2]) == ('cat-file', 'blob') and isinstance(command[2], str) and re.fullmatch('[0-9a-f]{40}', command[2])
         if blob_io_limit is not None and (type(blob_io_limit) is not int or not 0 < blob_io_limit <= 8*1024*1024 or not (blob_input or blob_output)):
             raise GitFailure('Trusted bounded raw snapshot blob command required')
-        input_limit = blob_io_limit if blob_io_limit is not None and blob_input else self.output_limit
-        stdout_limit = blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
+        patch_input = False
+        patch_output = False
+        if patch_io_limit is not None:
+            if type(patch_io_limit) is not int or not 0 < patch_io_limit <= PATCH_LIMIT or blob_io_limit is not None:
+                raise GitFailure('Trusted bounded patch command required')
+            parts = tuple(command)
+            if framed and parts[:2] == ('-C', str(self.root)):
+                parts = parts[2:]
+            elif not framed:
+                # Only the existing owned storage projection may be unframed.
+                if not (len(parts) == 5 and parts[0] == '-C' and Path(parts[1]).is_absolute()
+                        and parts[2:] == ('apply', '--binary', '-') and discovery_ceiling is not None
+                        and Path(parts[1]).parent == Path(discovery_ceiling) == self.git_dir.parent
+                        and Path(parts[1]).name.startswith('storage-candidate-')):
+                    raise GitFailure('Trusted bounded patch command required')
+                parts = parts[2:]
+            patch_input = parts in (('apply', '--binary', '-'), ('apply', '--check', '--binary', '-'),
+                                    ('apply', '--check', '--binary', '--reverse', '-'),
+                                    ('apply', '--numstat', '-z', '--binary', '-'))
+            for prefix in (('diff',), ('diff', '-R'), ('diff', '--no-index'), ('diff', '--no-index', '-R')):
+                if parts[:len(prefix)+len(PATCH_DIFF_OPTIONS)] != prefix + PATCH_DIFF_OPTIONS:
+                    continue
+                tail = parts[len(prefix)+len(PATCH_DIFF_OPTIONS):]
+                no_index = '--no-index' in prefix
+                if (len(tail) == 3 and tail[1 if not no_index else 0] == '--'
+                        and ((no_index and tail[1] == '/dev/null') or
+                             (not no_index and isinstance(tail[0], str) and re.fullmatch('[0-9a-f]{40}', tail[0])))
+                        and isinstance(tail[2], str) and tail[2] and not tail[2].startswith('-')):
+                    try:
+                        patch_output = refusal(path_bytes(tail[2])) is None
+                    except InvalidPath:
+                        patch_output = False
+            if not (patch_input or patch_output) or (not framed and not patch_input):
+                raise GitFailure('Trusted bounded patch command required')
+        input_limit = patch_io_limit if patch_input else blob_io_limit if blob_io_limit is not None and blob_input else self.output_limit
+        stdout_limit = patch_io_limit if patch_output else blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
         argv = self._argv(command, framed)
         environment = self._environment()
         if discovery_ceiling is not None:
@@ -90,7 +138,7 @@ class NativeGit:
         input_stream = None
         if input_bytes is not None:
             if not isinstance(input_bytes, bytes) or len(input_bytes) > input_limit:
-                raise GitFailure('Bounded Git input required')
+                raise GitFailure(f'Bounded Git input required (maximum {input_limit} bytes); select fewer files or a smaller change')
             input_stream = tempfile.TemporaryFile()
             input_stream.write(input_bytes)
             input_stream.seek(0)
@@ -119,7 +167,7 @@ class NativeGit:
                             continue
                         target = output if key.fileobj is process.stdout else error
                         if len(target) + len(chunk) > (stdout_limit if key.fileobj is process.stdout else self.output_limit):
-                            raise GitFailure('Git output limit exceeded')
+                            raise GitOutputLimit(f'Git output limit exceeded (maximum {stdout_limit if key.fileobj is process.stdout else self.output_limit} bytes); select fewer files or a smaller change', 'stdout' if key.fileobj is process.stdout else 'stderr')
                         target.extend(chunk)
                 try:
                     process.wait(timeout=max(.001, deadline - time.monotonic()))

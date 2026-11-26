@@ -17,6 +17,46 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Bounded large native patches
+
+The native Preview → Apply Review → Apply contour has an inclusive 8 MiB
+(8,388,608-byte) aggregate raw-patch allowance. Only exact hardened native diff
+forms and patch stdin use this allowance. Ordinary Git stdout/stdin/stderr,
+metadata, source controls and historical diff/Restore keep their existing
+1 MiB limits; command timeout stays 30 seconds. Snapshot/source/live capture
+remains 8 MiB per file and 16 MiB aggregate, and selection remains 2,000 files.
+Save Review and whole-storage tree limits are separate contracts.
+
+Preview and Apply Review each check the actual JSON-encoded display against
+64 MiB. This allows UTF-8 replacement/JSON escaping to expand raw bytes. Normal
+Supervisor ingress WebSocket messages have a separate 16 MiB ceiling, so the
+shipped client chooses the existing bounded HTTP command route before sending
+these two display requests, even while WS is connected. Apply and decisions
+keep their existing transport and authority. No sent request is retried on a
+second transport. Small legacy WS callers are unchanged; large display callers
+must choose HTTP. The inherited normal HTTP request-intake behavior is unchanged;
+this work does not enlarge the small approval envelopes or direct-recovery cap.
+
+Optional word display is attempted only at or below 256 KiB aggregate raw data,
+with 1 MiB cumulative porcelain and 50,000 cumulative parsed runs. A recognized
+stdout/display-budget overrun returns the complete raw patch with an explicit
+raw-only reason. Git timeout, stderr overrun, cleanup uncertainty and freshness
+failures still withhold results. Small Git word fragments retain their behavior.
+
+Select `test_large_public_patch_failed_validation_restart_exact_rollback` for
+actual real-Git public-dispatch checks at 1.65 MB and 8.00 MB across two realistic
+YAML files, plus an above-8-MiB refusal before snapshot publication/live writes.
+The accepted cases force validation failure, create a fresh AppContext and
+explicitly Inspect/Roll Back, checking exact bytes/UID/GID/full modes, unselected
+neighbors and the ordinary index. New durable evidence omits the redundant
+patch copy; recovery remains owned snapshot/manifest based. Existing records
+remain readable. Select the new patch runner boundary, presentation, JSON and
+HTTP-first JS cases with the nearest normal Apply/creation/storage guards.
+These are focused disposable proofs with fake Supervisor adapters; installed
+HAOS validation, rendered large raw display and stopped-Core protected rollback
+are separately measured acceptance obligations in the qualification ledger.
+No full suite is implied; it remains the publication hook gate.
+
 ## Protected direct HTTPS candidate
 
 Direct recovery defaults off with Supervisor host mapping8100/tcp null. Enabled

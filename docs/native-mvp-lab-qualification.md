@@ -7,6 +7,41 @@ remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
 The prior native-only/runtime audits are committed; historical pending-review
 wording below describes those intervals and does not reopen them.
 
+## Larger native patch budget — November 26
+
+The selected implementation supports 8,388,608 aggregate raw patch bytes through
+Preview, Apply Review and exact Git Apply. Purpose-specific runner allowances
+preserve ordinary 1 MiB command/control/stderr and 30-second timeout budgets.
+The independently encoded display budget is 67,108,864 bytes; invalid UTF-8
+replacement can expand one raw byte to six JSON bytes. Existing HTTP display
+routes avoid Supervisor's 16,777,216-byte WS message ceiling. The client chooses
+HTTP before dispatch for Preview and Apply Review; Apply/decisions retain their
+current transport. Small legacy WS display requests remain supported, while
+oversize legacy callers must explicitly choose HTTP. No uncertain request is
+replayed. Optional intraline presentation is independently bounded and may
+report raw-only availability.
+
+| Obligation | Local proof and installed measurement boundary |
+| --- | --- |
+| Original and near-bound patch work end to end | Disposable public dispatcher/real Git processed 1,651,211 and 8,001,299 raw patch bytes across two realistic YAML files; both produced exact target bytes, retained recovery after injected validation failure and restored exact bytes/UID/GID/full modes after fresh AppContext startup. Unselected bytes and ordinary index matched. Installed acceptance uses real Supervisor validation and the protected browser, with Core positively stopped for rollback. |
+| Above-bound refusal is safe and actionable | The >8 MiB aggregate case refuses Preview and Review before an Apply snapshot ref or live write; numeric allowance and a smaller-selection remedy remain visible. Runner guards exercise inclusive input/output and deny unrelated/unframed commands. |
+| Display and recovery copies stay bounded | Full local responses were about 8.09 MB for the 8.00 MB raw fixture. A separate 8 MiB invalid-UTF-8 case proves >48 MiB JSON expansion fits the 64 MiB display allowance. Failed-operation state was about 12.3 KB after removing the unused durable patch copy; recovery reads only owned snapshot/manifest evidence. Installed Cyrillic/escaping response and rendered raw expansion must be measured independently. |
+| Resource claims remain scoped | One macOS development process observed ~178 MB peak RSS for both fixture cases together; near-bound Preview ~0.35 s, Review ~0.41 s, Apply ~2.77 s and rollback ~3.57 s. This is neither a hard memory limit nor an ARM/HAOS or whole-system performance claim. The installed receipt records App/Git versions, CPU/RAM, per-phase elapsed/CPU/RSS scope, raw/encoded sizes and disk retention. |
+
+Independent safeguards remain: source/live/raw snapshot 8 MiB per file and
+16 MiB aggregate; 2,000 paths; index observation 8 MiB; ordinary controls 1 MiB;
+whole-storage 32 MiB per file/128 MiB aggregate and existing xattr/manifest
+limits; historical diff/Restore 1 MiB and Save Review 4 MiB. None is enlarged by
+the patch allowance. The existing capacity admission remains conservative:
+8 MiB reserve plus three times combined live/source bytes and parent allocation,
+checked on each affected filesystem with inode reserves. This covers the raw
+patch tempfile, target/object copies and small atomic journal rewrites after the
+duplicate durable patch is removed. Owned snapshots/ref history remain retained
+under the existing policy after rollback; terminal resolution is not a claim
+that all retained Git bytes disappear. Installed measurements distinguish
+scratch cleanup from retained recovery/history data. No production effects,
+release, version bump or tag are part of this qualification.
+
 ## Multi-file Git Apply inside .storage — November 25
 
 Audit `20261125-213934-39571dd7` extends the stopped-Core workflow to reviewed,

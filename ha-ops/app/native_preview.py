@@ -10,12 +10,16 @@ import re
 import stat
 from typing import Tuple
 
-from native_git import GitFailure
+from native_git import GitFailure, GitOutputLimit, PATCH_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import InvalidPath, path_bytes, refusal
 
 
 class PreviewFailure(GitFailure):
     pass
+
+
+class PresentationLimit(PreviewFailure):
+    """Optional display exhausted its own parsed-run budget."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,8 @@ def _records(output):
 
 WORD_REGEX = '[[:alnum:]_]+|[^[:alnum:]_[:space:]]+|[[:space:]]'
 MAX_PRESENTATION_RUNS = 50000
+MAX_PRESENTATION_RAW = 256 * 1024
+MAX_PRESENTATION_BYTES = 1024 * 1024
 _HUNK = re.compile(br'@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@(?: .*)?')
 
 
@@ -104,7 +110,7 @@ def parse_porcelain(output):
             else:
                 count += 1
                 if count > MAX_PRESENTATION_RUNS:
-                    raise PreviewFailure('Git intraline run limit exceeded')
+                    raise PresentationLimit('Git intraline run limit exceeded')
                 if line == b'~':
                     current['runs'].append(dict(kind='newline', text='\n'))
                 elif line[:1] in (b' ', b'+', b'-'):
@@ -169,9 +175,8 @@ class NativePreview:
             for path in paths:
                 entries[path] = self._source_entry(full_commit, path)
                 self._check_index(path, entries[path])
-            options = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
-                       '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
-            patches = []
+            options = PATCH_DIFF_OPTIONS
+            raw_rows = []
             total_bytes = 0
             for path in paths:
                 if entries[path] is not None:
@@ -184,21 +189,44 @@ class NativePreview:
                     codes = (0, 1)
                 else:
                     command = None
-                patch = self.git._raw(command + operands, allowed_returncodes=codes) if command else b''
+                patch = self.git._raw(command + operands, allowed_returncodes=codes, patch_io_limit=PATCH_LIMIT) if command else b''
                 total_bytes += len(patch)
-                if total_bytes > 4 * 1024 * 1024:
-                    raise PreviewFailure('Aggregate Preview output limit exceeded')
+                if total_bytes > PATCH_LIMIT:
+                    raise PreviewFailure(f'Aggregate raw Preview patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+                raw_rows.append((path, patch, command, operands, codes))
+            patches = []
+            presentation_bytes = presentation_runs = 0
+            for path, patch, command, operands, codes in raw_rows:
+                unavailable = dict(status='unavailable', reason='Optional word display budget reached; complete raw Git patch is available.', hunks=[])
                 if not patch:
                     presentation = dict(status='unchanged', reason='No content patch; metadata observations remain available.', hunks=[])
+                elif total_bytes > MAX_PRESENTATION_RAW or presentation_bytes >= MAX_PRESENTATION_BYTES or presentation_runs >= MAX_PRESENTATION_RUNS:
+                    presentation = unavailable
                 elif b'\nGIT binary patch\n' in patch or any(line.startswith(b'Binary files ') for line in patch.split(b'\n')):
                     presentation = dict(status='unavailable', reason='Binary patch; inspect raw Git patch.', hunks=[])
                 else:
-                    porcelain = self.git._raw(command + ('--word-diff=porcelain', '--word-diff-regex=' + WORD_REGEX) + operands,
-                                              allowed_returncodes=codes)
-                    total_bytes += len(porcelain)
-                    if total_bytes > 4 * 1024 * 1024:
-                        raise PreviewFailure('Aggregate Preview output limit exceeded')
-                    presentation = parse_porcelain(porcelain)
+                    try:
+                        porcelain = self.git._raw(command + ('--word-diff=porcelain', '--word-diff-regex=' + WORD_REGEX) + operands,
+                                                  allowed_returncodes=codes)
+                    except GitOutputLimit as error:
+                        if error.stream != 'stdout' or getattr(error, 'cleanup_unverified', False):
+                            raise
+                        presentation_bytes = MAX_PRESENTATION_BYTES
+                        presentation = unavailable
+                    else:
+                        presentation_bytes += len(porcelain)
+                        if presentation_bytes > MAX_PRESENTATION_BYTES:
+                            presentation = unavailable
+                        else:
+                            try:
+                                presentation = parse_porcelain(porcelain)
+                            except PresentationLimit:
+                                presentation = unavailable
+                                presentation_runs = MAX_PRESENTATION_RUNS
+                            runs = sum(len(hunk['runs']) for hunk in presentation['hunks'])
+                            presentation_runs += runs
+                            if presentation_runs > MAX_PRESENTATION_RUNS:
+                                presentation = unavailable
                 patches.append(PreviewPatch(path, patch, presentation))
             for path in paths:
                 self._check_index(path, entries[path])

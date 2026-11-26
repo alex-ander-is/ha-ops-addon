@@ -1985,3 +1985,135 @@ def test_general_storage_new_parent_stopped_job_boundary_refuses_mkdir(lovelace_
     result=_creation_apply(ctx,_creation_review(ctx,selected));assert not result['ok'] and jobs['pending'] and calls==['stop'],result
     assert not (root/'homeassistant/.storage/new').exists()
     assert ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']
+
+
+@pytest.mark.parametrize('raw_target', [1_650_000, 8_000_000, 8_500_000])
+def test_large_public_patch_failed_validation_restart_exact_rollback(apply_fixture, raw_target):
+    """Real Git plus public dispatcher; no live service or simulated patch engine."""
+    import hashlib
+    import json
+    import resource
+    import time
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    from native_git import PATCH_LIMIT
+    ctx,w,root,remote,calls=apply_fixture
+    source=remote.parent/'source'
+    paths=['homeassistant/configuration.yaml','homeassistant/nested/bulk.yaml']
+    rows=max(1, raw_target//(4*222))
+    expected={};before={}
+    for path in paths:
+        old=''.join('# git %06d '%n+'g'*207+'\n' for n in range(rows))
+        new=''.join('# live %06d '%n+'l'*206+'\n' for n in range(rows))
+        (source/path).write_text(old);(root/path).write_text(new)
+        (root/path).chmod(0o640)
+        expected[path]=old.encode();before[path]=(new.encode(),(root/path).stat())
+    git(source,'add','.');git(source,'commit','-m','Large realistic YAML source')
+    git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
+    index=w._index();neighbor=root/'homeassistant/new.yaml';neighbor_before=neighbor.read_bytes()
+    started=time.monotonic();preview=command(ctx,'native_preview')
+    if raw_target>PATCH_LIMIT:
+        assert not preview['ok'] and str(PATCH_LIMIT) in preview['message']
+        refused=command(ctx,'native_review_apply',{'selected':paths})
+        assert not refused['ok'] and str(PATCH_LIMIT) in refused['message']
+        assert w.apply.reviewed is None and ctx.read_state()['active_operation'] is None
+        assert w._index()==index and neighbor.read_bytes()==neighbor_before
+        for path in paths:assert (root/path).read_bytes()==before[path][0]
+        assert not w.git._raw(('for-each-ref','--format=%(refname)','refs/ha-ops/native-apply/'))
+        return
+    assert preview['ok'],preview.get('message')
+    preview_seconds=time.monotonic()-started
+    raw=sum(len(p['patch'].encode()) for p in preview['native_result']['patches'])
+    assert 1_560_000 < raw < PATCH_LIMIT
+    if raw_target>2_000_000:assert raw>PATCH_LIMIT*.95
+    assert all(p['intraline']['status']=='unavailable' for p in preview['native_result']['patches'] if p['path'] in paths)
+    started=time.monotonic();review=command(ctx,'native_review_apply',{'selected':paths})
+    assert review['ok'],review.get('message')
+    review_seconds=time.monotonic()-started
+    assert len(review['native_result']['patch'].encode())>1_560_000
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('selected real workflow validation failure'))
+    started=time.monotonic();applied=_apply(ctx,review['native_result'])
+    assert not applied['ok'] and 'validation failure' in applied['message'],applied
+    apply_seconds=time.monotonic()-started
+    for path in paths:assert (root/path).read_bytes()==expected[path]
+    op=ctx.read_state()['active_operation'];assert 'patch' not in op['evidence']
+    assert w._index()==index and neighbor.read_bytes()==neighbor_before
+    state_bytes=(w.data.parent/'state.json').stat().st_size
+    fresh=NativeWorkflow(w.data,root,remote)
+    ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
+    ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version
+    ctx2.get_installed_addons=lambda:[];ctx2.list_releases=lambda:[]
+    ctx2.core_disposition=lambda:'running';ctx2.do_core_check=lambda:None;ctx2.core_reload_yaml=lambda:None
+    ctx2.repair_startup_state()
+    assert command(ctx2,'native_inspect_apply',{'operation_id':op['command_id']})['native_result']['rollback_available']
+    started=time.monotonic();rollback=command(ctx2,'native_rollback_apply',{'operation_id':op['command_id']})
+    assert rollback['ok'],rollback
+    for path in paths:
+        data,info=before[path];actual=(root/path).stat()
+        assert (root/path).read_bytes()==data
+        assert (actual.st_uid,actual.st_gid,actual.st_mode)==(info.st_uid,info.st_gid,info.st_mode)
+    assert fresh._index()==index and neighbor.read_bytes()==neighbor_before
+    assert ctx2.read_state()['active_operation'] is None
+    print(json.dumps(dict(raw_patch_bytes=raw,preview_json_bytes=len(json.dumps(preview).encode()),review_json_bytes=len(json.dumps(review).encode()),preview_seconds=preview_seconds,review_seconds=review_seconds,apply_seconds=apply_seconds,rollback_seconds=time.monotonic()-started,state_bytes=state_bytes,observed_process_peak_rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)))
+
+
+def test_encoded_apply_review_refusal_retains_no_approval(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture
+    with mock.patch('native_apply.PATCH_RESULT_LIMIT',1):
+        result=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})
+    assert not result['ok'] and '1 bytes' in result['message']
+    assert w.apply.reviewed is None and ctx.read_state()['active_operation'] is None
+
+
+def test_raw_patch_worst_case_json_expansion_has_separate_budget():
+    import json
+    from native_git import PATCH_LIMIT,PATCH_RESULT_LIMIT
+    # Invalid UTF-8 replacement expands one raw byte to six JSON bytes.
+    text=(b'\xff'*PATCH_LIMIT).decode('utf8','replace')
+    encoded=json.dumps(dict(patch=text,metadata=['quotes"\\\nč']*2000)).encode()
+    assert len(encoded)>16*1024*1024
+    assert PATCH_LIMIT*6<len(encoded)<PATCH_RESULT_LIMIT
+
+
+@pytest.mark.parametrize('limit',['file','aggregate'])
+def test_larger_patch_does_not_raise_raw_capture_safeguards(apply_fixture,limit):
+    from native_apply import BLOB_LIMIT,TOTAL_CAPTURE_LIMIT
+    from native_git import GitFailure
+    ctx,w,root,remote,calls=apply_fixture
+    paths=[]
+    for number in range(1 if limit=='file' else 3):
+        path='homeassistant/capture-%s.yaml'%number;paths.append(path)
+        (root/path).write_bytes(b'#'+b'x'*(BLOB_LIMIT if limit=='file' else TOTAL_CAPTURE_LIMIT//3))
+    index=w._index()
+    with pytest.raises(GitFailure,match='bounded|aggregate'):
+        w.apply._capture(paths)
+    assert w._index()==index and ctx.read_state()['active_operation'] is None and not calls
+
+
+@pytest.mark.parametrize('boundary',['encoding','final_version'])
+def test_review_invalidated_during_encoding_never_restores_server_authority(apply_fixture,boundary):
+    import native_apply
+    ctx,w,root,remote,calls=apply_fixture
+    path=root/'homeassistant/configuration.yaml';before=path.read_bytes();index=w._index()
+    serialize=native_apply.json.dumps;version=ctx.addon_version
+    encoded=[];nonces=[];cleared=[]
+    def invalidate():
+        if not cleared:cleared.append(True);w.apply.clear_review()
+    def dumps(value,*args,**kwargs):
+        result=serialize(value,*args,**kwargs)
+        if isinstance(value,dict) and 'review_id' in value and 'patch' in value:
+            nonces.append(value['review_id']);encoded.append(True)
+            if boundary=='encoding':invalidate()
+        return result
+    def current_version():
+        value=version()
+        if encoded and boundary=='final_version':invalidate()
+        return value
+    ctx.addon_version=current_version
+    with mock.patch.object(native_apply.json,'dumps',dumps):
+        reviewed=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})
+    assert cleared and nonces and not reviewed['ok'] and 'expired' in reviewed['message']
+    assert w.apply.reviewed is None
+    assert not _apply(ctx,{'review_id':nonces[0]})['ok']
+    assert path.read_bytes()==before and w._index()==index and not calls
+    assert ctx.read_state()['active_operation'] is None

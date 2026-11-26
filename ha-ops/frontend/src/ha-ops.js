@@ -1361,7 +1361,10 @@ class HaOpsApp extends LitElement {
     let rejected = false;
     try {
       const socket = this.socket;
-      if (WS_COMMANDS.has(command) && socket && socket.readyState === window.WebSocket.OPEN && !this.replayPending) {
+      // Supervisor ingress limits WS messages to 16 MiB. Select HTTP before
+      // sending large display commands; never replay a sent command.
+      const largeDisplay = command === "native_preview" || command === "native_review_apply";
+      if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState === window.WebSocket.OPEN && !this.replayPending) {
         const id = String(this.nextRequestId++);
         const result = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject, sent: false, commandId: envelope.command_id }));
         const entry = this.pending.get(id);
@@ -1376,7 +1379,7 @@ class HaOpsApp extends LitElement {
         if (TERMINAL_STATE_SYNC_COMMANDS.has(command)) await this.pollCommandState(envelope.command_id);
         return response;
       }
-      if (WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED) {
+      if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED) {
         throw new Error("Connection state is unknown; the command was not retried.");
       }
       intent.sent = true;
