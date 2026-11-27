@@ -25,13 +25,33 @@ The original result was 38 passes and one fixture failure. The corrected
 scenario and four adjacent cases passed. The full suite remains the publication
 gate.
 
-The milestone count records local evidence. The release scope still needs a
-decision on [historical Restore](native-mvp-commands.md#reachable-history-and-exact-historical-restore).
-The current Restore path supports ordinary selected HA configuration files.
-The admission code and refusal tests exclude `.storage`, App configuration
-paths, and policies requiring a Core restart. The M27 Apply and Roll Back
-evidence does not extend that scope. A production target also needs its own
-pre-upgrade trust check and an available-container handoff when needed.
+The approved 3.0 scope for [historical Restore](native-mvp-commands.md#reachable-history-and-exact-historical-restore)
+is ordinary selected Home Assistant files with supported validation and YAML
+reload. Admission excludes `.storage`, App configuration paths, and policies
+requiring a Core restart. Historical `.storage` Restore is planned for 3.1
+in [Backlog task 8](../Backlog.md#2026-11-27). A production upgrade still needs
+its own pre-upgrade trust check and an available-container handoff when needed.
+
+## Installed historical Restore of ordinary YAML
+
+On November 27 a separate protected test App at 3.0.0 ran in HA Ops Lab.
+Its 36 runtime files matched the original Lab App. The configured SSH source
+was a temporary branch with two commits. The historical commit contained a
+temporary script in `homeassistant/scripts.yaml` and the file's numeric
+metadata. The confirmed current source and live file did not contain the script.
+
+| Check | Installed result |
+| --- | --- |
+| History and review | The historical commit was reachable and selectable. The public History and Restore Preview commands returned the expected diff, one selected file and the required metadata acknowledgement. The missing-backup warning was explicitly acknowledged through the standard review. Preview kept the file and index unchanged. |
+| Exact installation | One public Confirm completed with HTTP 200 and a durable `Exact Restore validated` outcome. The selected file matched the historical bytes and UID/GID `0:0` with mode `0640`. The ordinary index and three unselected YAML files matched their original bytes and identities. |
+| Real validation and reload | Supervisor logged the test App's `/core/check` request and confirmed valid configuration. Its temporary check container exited successfully. After YAML reload the authenticated Core API exposed the historical script with its expected alias and state `off`. The Core container and its start time remained unchanged. |
+
+The original `scripts.yaml` was restored with the same bytes, inode, owner,
+and mode. A cleanup YAML reload made the fixture entity unavailable. Its
+identified registry entry was then removed through the Core API and verified
+absent. The original App operation, failed Roll Back record, state file and
+recovery ref matched their pre-test baselines. The separate test App and
+temporary Git ref were removed. No release or production change was made.
 
 ## Installed M31 upgrade on copied App data
 

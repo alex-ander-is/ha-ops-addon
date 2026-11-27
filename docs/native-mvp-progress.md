@@ -7,11 +7,11 @@ records the current M02 command effects, M05 SSH fetch, M22 Apply safeguards
 and M31 installed upgrade on copied data. The documented local evidence now
 covers **35/35 M steps** within their qualified scopes.
 
-Task 6 remains IN_PROGRESS pending a release-scope decision. Historical
-Restore currently covers ordinary selected Home Assistant files. The release
-decision needs to account for `.storage`, App configuration and Core-restart
-Restore, which current admission refuses. Prior installed Apply and Roll Back
-results remain applicable to their corresponding operations.
+The user approved historical Restore in 3.0 for ordinary selected Home
+Assistant files. The [installed YAML Restore](native-mvp-lab-qualification.md#installed-historical-restore-of-ordinary-yaml)
+passed real Supervisor validation and YAML reload. Historical `.storage`
+Restore is scheduled in the 3.1 backlog. Task 6 remains IN_PROGRESS while
+release delivery is pending.
 
 ## M27 Lab acceptance — 2026-11-27
 

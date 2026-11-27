@@ -362,7 +362,8 @@ Restore admission covers ordinary selected paths under `homeassistant/`.
 It refuses `.storage`, App configuration paths, and policies requiring a Core
 restart on Restore or Roll Back. Host and Vaadin checks cover review and
 recovery. The isolated Linux runtime also verified exact raw bytes and full
-numeric modes. The installed Supervisor lifecycle evidence is for Apply.
+numeric modes. The [installed YAML Restore](native-mvp-lab-qualification.md#installed-historical-restore-of-ordinary-yaml)
+verified real Supervisor validation and reload for ordinary files.
 
 
 History and Restore review use the same HTTP/WebSocket command protocol as the
