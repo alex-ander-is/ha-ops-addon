@@ -2,6 +2,25 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.0
+
+Move HA Ops to a native Git workflow.
+
+- Review and save selected live changes to Git, or review and apply selected
+  Git changes to Home Assistant.
+- Browse Git History and restore selected ordinary Home Assistant files from
+  a reachable commit. Restore checks the configuration and reloads YAML through
+  Supervisor. Historical `.storage` Restore is planned for 3.1. Use Roll Back
+  to recover from an unsuccessful Apply or Restore.
+- The first 3.0 start rebuilds local Git metadata from the configured remote
+  branch. Choose managed targets again. Legacy local Git state, previews,
+  recovery records, and Release Snapshots are cleared from private App storage.
+  The transition leaves live Home Assistant files and remote Git history intact.
+- **Before upgrading from 2.6.4 over SSH**, [transfer SSH host trust while the
+  old App container is still available](../docs/upgrade-to-3.0.md). The
+  configured SSH identity and verified trust carry forward in persistent
+  App storage.
+
 ## 2.6.4
 
 Restore Acknowledge and Retry after backup refusal for Home Assistant heap previews.
