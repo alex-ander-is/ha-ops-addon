@@ -27,5 +27,5 @@ jobs:
       - run: python3 -m pip install -r requirements-dev.txt
       - name: Inspect the local runner entry points
         run: |
-          python3 dev/test_runner.py --help
+          python3 dev/test_runner.py --deadline 60 --artifacts "$RUNNER_TEMP/ha-ops-runner" -- -q ha-ops/tests/test_release_readiness.py
           python3 dev/virtualization/ha_ops_dev.py --help
