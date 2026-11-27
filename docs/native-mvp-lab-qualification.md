@@ -1,11 +1,75 @@
-# Isolated runtime qualification — November 23–26, 2026
+# Isolated runtime qualification — November 23–27, 2026
 
 This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
 Colima/current-image and copied-version 3.x proofs. The accepted local boundary
-remains 30/35 M steps (85.7%, unweighted); task 6 stays IN_PROGRESS. Neither the
-remaining lifecycle classes nor the full MVP/3.0 product is declared complete.
-The prior native-only/runtime audits are committed; historical pending-review
-wording below describes those intervals and does not reopen them.
+is 31/35 M steps (unweighted), and task 6 stays IN_PROGRESS.
+The current M27 disposition is recorded below. Earlier pending-review and
+qualification statements describe their respective checkpoints.
+
+## Successful installed multi-file .storage Apply — November 27
+
+One normal Apply (`6bb5bf03-dc4c-4a6f-b53d-1e12f28496d6`) ran on the
+existing HA Ops Lab with the corrected App image. The exact reviewed paths
+were `homeassistant/.storage/frontend.system_data` and
+`homeassistant/.storage/lovelace.haops_generic_9c270027`, a registered named
+dashboard with a stable storage path. The two fixtures had settled on disk
+before Review. HA Ops reached the authenticated recovery channel with
+Protection enabled. The installed App matched 35 runtime file hashes.
+
+| Observable outcome | Verification | Repeat when |
+| --- | --- | --- |
+| Reviewed storage patch applies and passes validation before Start | The durable journal records Stop, a ready private checkpoint, the write, and validation. The actual Supervisor log reported `Home Assistant config is valid` before the Start intent. Both selected files matched the source Git digests and retained UID/GID and full modes. The ordinary Git index matched its original hash and identity. | Storage paths, patch validation, checkpoint ordering, or Supervisor validation changes. |
+| Core starts exactly once and becomes ready | The same main Core container emitted one Stop and one Start, and no Restart event in the operation window. The journal recorded one Start intent and an HTTP 200 result. The Core API returned `RUNNING`, the Lab HTTP endpoint returned 200, and the authenticated Frontend and Lovelace APIs returned the applied values. | Core lifecycle dispatch, stopped/running detection, or readiness criteria change. |
+| The journal retains a successful result when the caller stops waiting | The guest RPC returned a pending job before the Apply finished. A read of the exact command UUID returned `terminal` with `ok: true`, `configuration_verified: true`, no active operation, and the private checkpoint marked removed. The App returned to idle. The Apply command was sent once. | Result publication, recovery checkpoints, or transport observation changes. |
+
+The terminal journal, Supervisor lines and Docker events are archived under
+`20261125-213934-39571dd7/evidence/installed-storage-success-20261127`.
+Cleanup removed the owned dashboard and Frontend marker, temporary Git ref,
+TLS files and guest UDP rules used to stabilize the Lab network. The original
+App-service operation and its recovery evidence were reattached and verified.
+Protection remained enabled, and the temporary HTTPS listener was closed.
+
+## App-service Apply and Roll Back — acceptance recorded November 27
+
+Audit `20261126-194213-dff3fda2` qualifies the agreed one-file App-service
+workflow in HA Ops Lab (`298B63B5-0B7E-46FD-BB16-C90A215D85A2`). The target
+was the separate installed App `local_haops_m27_probe`. Docker inspection and
+readback inside the fixture matched the selected
+`addon_configs/local_haops_m27_probe` directory to the fixture's
+`/fixture-config` bind. HA Ops used Docker inspection while Protection was
+explicitly disabled for the test.
+
+| Observable outcome | Verification | Repeat when |
+| --- | --- | --- |
+| A stale App directory is refused before Stop or a write | The installed probe replaced the owned fixture directory after Review. Apply returned HTTP 409. The target kept its running container and start timestamp. Selected and neighboring files and the ordinary Git index matched the baseline. | App identity, bind observation, or Review freshness changes. |
+| A reviewed file is applied and read by the restarted App | The initial installed build recorded one Stop and one Start. The replacement container reported the exact selected Git file digest. Ownership, full mode, neighboring file and ordinary index stayed as expected. Round 2 reviewed the later bind and output guards against this evidence and ran focused checks. | Git write, Supervisor lifecycle, startup identity, or target readback changes. |
+| Recovery survives Apply interruption without replay | The installed Vaadin reload earlier retained the same interrupted operation and sent zero mutations. On the corrected build, a fresh Apply was interrupted after the Git write and before Start. Inspect identified the same operation in a new worker generation. One explicit Roll Back restored bytes, UID/GID and full mode `0640`, leaving the fixture stopped and the neighboring file and ordinary index exact. | Startup recovery, Vaadin result projection, restore publication, or stopped-App admission changes. |
+| Interruption immediately after replacement is recoverable without a second write | A second fresh operation interrupted Roll Back immediately after the atomic rename. Inspect matched the restored inode and metadata to the durable pre-rename receipt. An explicit Roll Back finalized the journal with the same inode. Both corrected runs observed one Stop and zero Starts during Apply and recovery. | Pending installer identity, atomic replacement, or recovery completion changes. |
+| Protection and the prior operation are restored after testing | The original App data and old recovery record, failed child and Git snapshot ref matched their baselines after reattachment. The corrected HA Ops image returned HTTP 200 with Protection enabled and no Docker socket. Core responded, the fixture App was stopped, and the disposable data copy and fault hook were removed. | Lab staging, authorization, or cleanup changes. |
+
+The first installed Roll Back restored bytes but left mode `0600` after a
+stale operation-generation check. Its record is preserved. The corrected image
+matched 37 installed runtime file hashes. Both new operations reached durable
+success and all three round-2 independent reviews recorded zero findings.
+The audit evidence directories `installed-app-service` and
+`installed-app-service-r2` retain the original and corrected receipts. The
+App-service implementation is committed locally in `3ca03b9`.
+
+### M27 closure and count
+
+| M27 obligation | Current evidence |
+| --- | --- |
+| Existing access during Core stop and authenticated recovery when required | The earlier ingress-only probe lost status, reload and reconnect. The opt-in protected channel subsequently served stopped-Core status and recovery. The later ordinary YAML and storage probes used protected recovery with Core stopped. |
+| Ordinary YAML validation and lifecycle | The installed YAML probe reached successful Supervisor validation, exactly one selected Core restart, and readiness. A separate failed-validation probe restored exact files while Core stayed stopped. The lost-response probe retained the journal and did not replay the command. |
+| Eligible `.storage` Apply and Core lifecycle | The successful installed multi-file probe above passed validation, started Core once, reached readiness, and recorded terminal success. The separate interrupted probe proved exact whole-tree recovery while Core stayed stopped. |
+| Installed App-service lifecycle and exact stopped rollback | The one-file App-service acceptance above passed within its verified-bind and explicitly granted Docker-access boundary. |
+
+M27 passes local Lab acceptance. This moves the unweighted count from
+**30/35 to 31/35**. The App-service implementation is committed locally.
+No other M label is counted by this review. M02 already has the command/effect
+table, M05 has the installed configured SSH fetch witness, and M31 has the
+2.x cold-start persistence comparison. The installed 3.x transition remains
+a separate qualification gap.
 
 ## Journal-backed Roll Back receipt — November 26
 

@@ -1,5 +1,15 @@
 # Native MVP implementation progress
 
+## M27 Lab acceptance — 2026-11-27
+
+The installed normal multi-file `.storage` Apply passed validation, started
+Core once, reached readiness, and recorded terminal success. The
+[Lab ledger](native-mvp-lab-qualification.md#m27-closure-and-count) connects
+this run to the earlier protected access, YAML lifecycle, storage recovery
+and App-service witnesses. M27 moves the unweighted acceptance count to
+**31/35**. Task 6 stays IN_PROGRESS. App-service code is committed locally
+in `3ca03b9`.
+
 ## Actual HAOS installed qualification — 2026-11-23
 
 The prior runtime/helper audit is committed in ed5ddbb. Root installed exact
