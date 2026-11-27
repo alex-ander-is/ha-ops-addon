@@ -1,10 +1,67 @@
 # Isolated runtime qualification — November 23–27, 2026
 
-This ledger separates actual installed HAOS 2.6.5 qualification from the earlier
-Colima/current-image and copied-version 3.x proofs. The accepted local boundary
-is 31/35 M steps (unweighted), and task 6 stays IN_PROGRESS.
-The current M27 disposition is recorded below. Earlier pending-review and
-qualification statements describe their respective checkpoints.
+This ledger records installed HAOS acceptance and the earlier isolated runtime
+checks. Task 6 stays IN_PROGRESS. Earlier status and qualification statements
+describe their respective checkpoints.
+
+## Task 6 acceptance review
+
+The November 27 review records M02, M05 and M22 alongside the installed M31
+upgrade below. Together with the previously accepted 31 steps, this brings
+the local evidence count to **35/35 M steps**, counted equally and within the
+documented scope of each step.
+
+| Step | Evidence and boundary |
+| --- | --- |
+| M02 command effects | The [current command table](native-mvp-commands.md) matches the native adapters. The selected Git fixtures cover Save with exact controls, remote advance before staging, a concurrent lease refusal, and a lost publication response followed by explicit Inspect without a second push. They also cover compatible Apply with failed validation and exact rollback, and historical Restore success and reviewed deletion. The [isolated Linux evidence](#acceptance-and-evidence-map) verifies exact Restore bytes and full numeric modes. |
+| M05 configured source | The [installed HAOS check](#actual-installed-haos-app--earlier-qualification) exercised Generate Key and explicit SSH Refresh with the owned receiver. The first installed 3.x start fetched again on the copied data and pinned the expected branch commit. The exact-branch Git fixture separately compares live files, the ordinary index and unrelated refs around fetch. Manual-key selection and failure without fallback are covered by the isolated SSH and host checks. |
+| M22 Apply safeguards | Current claim and review ownership gate Apply. Storage Apply also requires a current authenticated recovery-channel witness. Backup tests cover missing or stale acknowledgement, unavailable status and a changed policy. Capacity checks cover blocks and parent inodes, with a separate authority check after sampling. The [installed M27 evidence](#m27-closure-and-count) includes real Supervisor validation, rollback and the supported Core and App lifecycle. Refusal for insufficient capacity uses simulated low-capacity inputs. |
+| M31 upgrade | The [installed upgrade](#installed-m31-upgrade-on-copied-app-data) proves the version gate, exact cleanup, protected files, offline restart and replay. The original operation and its recovery evidence remained in the original App. |
+
+The selected retest exposed a stale Save test mock for the removed legacy
+inspector. The test now uses the same temporary guard as the Apply startup
+test and also checks that replay returns the original Save fence and commit.
+The original result was 38 passes and one fixture failure. The corrected
+scenario and four adjacent cases passed. The full suite remains the publication
+gate.
+
+The milestone count records local evidence. The release scope still needs a
+decision on [historical Restore](native-mvp-commands.md#reachable-history-and-exact-historical-restore).
+The current Restore path supports ordinary selected HA configuration files.
+The admission code and refusal tests exclude `.storage`, App configuration
+paths, and policies requiring a Core restart. The M27 Apply and Roll Back
+evidence does not extend that scope. A production target also needs its own
+pre-upgrade trust check and an available-container handoff when needed.
+
+## Installed M31 upgrade on copied App data
+
+On November 27, Supervisor installed a separate protected local App at 2.6.5
+and updated it to test version 3.0.0 against the same copy of the installed
+App's `/data`. Both builds used the filesystem from the installed 2.6.5 image.
+The 36 runtime files matched the original App, with test packaging metadata
+excluded. The fixture had private writable data and read-only Core and App
+configuration mounts. Ingress, Supervisor API access and the Docker socket
+were disabled for the test App.
+
+| Check | Installed result |
+| --- | --- |
+| Version gate and exact cleanup | The 2.6.5 start kept its copied recovery state and created no transition journal. On 3.0.0, the journal recorded exactly seven old roots. These were `.state.json.tmp`, `diff-artifacts`, `ha-config`, `native`, `releases`, `state.json`, and `work`. Recorded root identities matched the inputs. The detached worktree, scratch ref and unpublished commit were absent. Fresh native and state roots had new inodes. |
+| Preserved state | The generated key pair and existing `known_hosts` retained exact bytes, ownership, mode and inode. Effective options, direct-access data and unknown siblings matched their baselines. Four Core YAML files and two App fixture files retained exact bytes, inodes, numeric ownership and full modes. The manual-key option was empty. |
+| Fetch and old command refusal | The first 3.0.0 start reached `complete` with the configured SSH source prepared, a fresh ordinary index, and no confirmed folder selection. The journal barrier was 61, above old maximum 60. The initial worker generation was 62. Stale selection and the exact old Roll Back request returned HTTP 409 without claims. WebSocket replay left the state file identical. |
+| Completed restart | A new selection reached a terminal result. The exact duplicate request returned the stored record without rewriting selection. Restart with the test container disconnected from its SSH receiver advanced the worker generation to 63. The transition journal, native tree, ordinary index, selection, new native ref and recreated `work` matched their baselines. WebSocket ready and replay returned the same terminal result without writes. |
+
+The first packaging attempt tried to pull a local base image and failed. The
+Lab then lost HTTP and guest RPC, and a forced VM cold start restored access.
+The original recovery record, failed Roll Back and snapshot matched their
+pre-outage evidence. After the test, the running original 2.6.5 data tree also
+matched its post-boot baseline exactly. The test App, its data and images, and
+the temporary Lab network rules were removed. The original App was healthy
+and Core returned HTTP 200.
+
+This closes the installed M31 upgrade check with existing persistent generated
+identity and trust. For an installation whose SSH trust is confined to its old
+container, the [handoff procedure](#handoff-supported-procedure) applies before
+that container is removed.
 
 ## Successful installed multi-file .storage Apply — November 27
 

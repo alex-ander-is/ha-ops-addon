@@ -116,9 +116,12 @@ def test_lost_publication_response_fences_restart_and_explicit_inspect_never_pus
     assert not command(ctx,'native_review_save',dict(selected=[],subject='blocked'))['ok']
     view=web.dispatch_command(ctx,'state_get')['view']['native']
     assert view['save_operation']['commit']==commit and 'Inspect' in view['error']
-    with mock.patch.object(ctx,'inspect_interrupted_save',side_effect=AssertionError('legacy inspector')):
-        with mock.patch.object(w,'publication_transport',side_effect=AssertionError('startup network')):
+    with mock.patch.object(ctx,'inspect_interrupted_save',side_effect=AssertionError('legacy inspector'),create=True):
+        with mock.patch.object(w,'publication_transport',side_effect=AssertionError('startup or replay network')):
             ctx.repair_startup_state()
+            replay=web.dispatch_command(ctx,'replay')
+    assert replay['state']['active_operation']['command_id']==operation['command_id']
+    assert replay['view']['native']['save_operation']['commit']==commit
     with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspect push')):
         inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
     assert inspected['ok'],inspected

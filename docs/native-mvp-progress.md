@@ -1,5 +1,18 @@
 # Native MVP implementation progress
 
+## Task 6 acceptance review — 2026-11-27
+
+The [acceptance review](native-mvp-lab-qualification.md#task-6-acceptance-review)
+records the current M02 command effects, M05 SSH fetch, M22 Apply safeguards
+and M31 installed upgrade on copied data. The documented local evidence now
+covers **35/35 M steps** within their qualified scopes.
+
+Task 6 remains IN_PROGRESS pending a release-scope decision. Historical
+Restore currently covers ordinary selected Home Assistant files. The release
+decision needs to account for `.storage`, App configuration and Core-restart
+Restore, which current admission refuses. Prior installed Apply and Roll Back
+results remain applicable to their corresponding operations.
+
 ## M27 Lab acceptance — 2026-11-27
 
 The installed normal multi-file `.storage` Apply passed validation, started

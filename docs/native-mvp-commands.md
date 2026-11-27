@@ -2,38 +2,36 @@
 
 Current implementation: the [native-only public contract](native-mvp-native-only.md)
 retires the old main Git and Actions IDs routes before claim and keeps native
-commands canonical. The converter is archived inertly; device replacement
-conversion is separately deferred. Independent final review gates acceptance. Historical design/qualification records
-below do not re-enable retired entry points.
+commands canonical. The native-only cutover audit closed at `8249697`.
+Device replacement conversion remains a separate backlog item.
 
-Current runtime qualification is recorded in the
-[November23 evidence/effect ledger](native-mvp-lab-qualification.md). It adds
-actual current Alpine image, default s6 startup, own encrypted fetch/publication,
-Linux index/mount/full-mode and explicit recovery evidence; historical
-unqualified/dormant notes below retain their original increment context.
-The native-only cutover audit is closed in baseline8249697. Actual installed
-HAOS/Core-stop/App-service behavior remains unqualified and blocked.
+The [acceptance ledger](native-mvp-lab-qualification.md) records isolated
+Linux and installed HAOS evidence, including the supported lifecycle paths
+and the 3.x startup transition.
 
-M00 is approved. This is the compact M01/M02 design record, not acceptance of
-future workflows. `G` means controlled Git with
+In this M01/M02 command table, `G` means controlled Git with
 `--git-dir=/data/native/repository.git --work-tree=/ --literal-pathspecs`,
 scrubbed environment, no inherited hooks/helpers or optional index writes.
-`P` means exact validated approved paths, `R` a pinned full commit. An empty
-selection must return before any path-scoped Git command. All future public
-mutations use the existing durable command claim and operation lock.
+`P` means exact validated paths, `R` the pinned source commit, `C` a candidate
+or historical commit, and `B` the configured branch. An empty selection stops
+path-scoped work. Public mutations use the durable claim and operation lock.
 
-| Operation | Native command sequence | Effects and remaining proof |
+| Operation | Native command sequence | Effects and evidence |
 | --- | --- | --- |
-| Bind/init M03-M04 | `git init --bare --template=<owned empty directory> /data/native/repository.git`; then explicit `G` framing with `core.bare=false` | Owned metadata only; unborn HEAD, no index/live changes. Dormant host fixtures cover init/repeat, no clone/checkout/reset or legacy adoption. |
-| Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> refs/heads/<branch>:refs/remotes/origin/<branch>`; full tracking-ref `rev-parse --verify ...^{commit}` | Objects and one tracking ref only; no force, tags, configured wildcard, FETCH_HEAD or index/live changes. Configured manual/generated SSH adapter is locally qualified below; deployed encrypted authentication remains unqualified. |
-| Display Preview M13-M14, dormant | `G cat-file -t R`; exact NUL-framed `G ls-tree -z --full-tree R -- P` and `G ls-files -v --stage -z -- P`; selected tracked `G diff --no-ext-diff --no-textconv --no-renames --no-color --binary --full-index --no-relative --src-prefix=a/ --dst-prefix=b/ R -- P`; selected new `G -C <root> diff --no-index <same diff options> -- /dev/null <relative path>` | Immutable raw bytes for exact selected regular files only. Source must be a full lowercase SHA-1 commit. Selected source/index mode and OID must already match; selected assume-unchanged, skip-worktree, unmerged, missing/divergent entries require preparation elsewhere. New paths must be absent from source and index. No-index alone accepts exit 0/1; all other errors withhold the entire result. No preparation or writes. |
-| Policy/control preparation M10-M18, future | `G read-tree R` without `-u`; exact policy paths `update-index --skip-worktree -- P`; control bytes `hash-object -w --stdin --no-filters`, `update-index --add --cacheinfo <mode>,<oid>,<reserved key>` | Ordinary index/objects only. No live generated ignore files, second index or checkout. Root/nested policy evaluation and App runtime remain gates; reserved keys are `.ha-ops/selection.json` and `.ha-ops/permissions.json`, sourced from `/data`. |
-| Reviewed Save M15/M18-M19 | Read-only selected review; explicit confirmation; exact `G add -- P` / index-only deletion/control blobs; full expected-tree and raw-patch audit; `write-tree`; `commit-tree <tree> -p R` | One ordinary index, selected content/file attributes, separately acknowledged parent attributes and atomic folder/exclusion group. Live files and omitted history are preserved. No force-add or merge. |
-| Publication M20-M21 | Prove recorded C has sole parent R and R is ancestor; exact `push --porcelain --no-tags --recurse-submodules=no --force-with-lease=refs/heads/B:R -- remote C:refs/heads/B`; explicit `ls-remote` inspection | Lease enforces expected R atomically; immutable sole-parent proof enforces fast-forward ancestry. Push launches once. Uncertain response retains fence; Inspect never retries publication. |
-| Ordinary Apply M23-M26, isolated qualification | `G apply --check --binary <approved patch>`; capture pre-write bytes/current attributes; `G apply --binary <same patch>`; approved metadata deltas | Selected approved patch only, including add/delete/binary. No `--index`, `--cached`, reject, 3way or conflict markers. Preserve compatible edits and unapproved current attributes across inode replacement. Current compatible-edit/file-parent/absence fixtures qualify ordinary paths; stop-dependent gates remain. No blanket whole-file hash refusal. |
-| Apply recovery M24/M28, isolated qualification | `hash-object -w --stdin --no-filters`, `mktree`, `commit-tree`; absent-only owned recovery ref | Stash-create prototype omitted untracked/full attributes. Small raw file/absence and parent manifest preserve current prewrite bytes/07777/UID/GID without ordinary-index changes. No stash push or whole-tree reset. |
-| Reachable history M29, local qualification | Bounded `G log R`; exact commit type and `merge-base --is-ancestor C R`; first-parent `G diff` or root `diff-tree`, scoped before patch reads | Read-only reachable commits and safe raw diffs. Continuations bind source, scope and index; no reflog, recovery-ref enumeration or separate history database. |
-| Exact Restore M30, local qualification | Pin reachable `C`; exact `cat-file blob <OID>`; raw Git no-index review of captured current/target bytes; shared owned raw installer and matching same-C metadata | Separate Restore Preview/confirmation replaces selected raw bytes/existence and required UID/GID/07777. Strict selected/parent freshness, unchanged index/omitted files, common Apply safeguards and explicit raw recovery. Deployed runtime qualification remains pending. |
+| Bind/init M03–M04 | `git init --bare --template=<owned empty directory> /data/native/repository.git`, then bind `G` with `core.bare=false` | Creates private Git metadata. Startup and init fixtures verify that the initial index and live tree remain untouched. |
+| Fetch M05 | `G fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance -- <remote> refs/heads/B:refs/remotes/origin/B`, then `G rev-parse --verify refs/remotes/origin/B^{commit}` | Fetch changes objects and one tracking ref, leaving the live tree, index and unrelated refs intact. Installed SSH and exact-branch Git fixtures witness these effects. |
+| Prepare index M10–M18 | Validate source control blobs, `G read-tree R` without `-u`, and `G update-index --skip-worktree -- P` for qualified repository-only ignore files | Refresh prepares the ordinary index and leaves live files intact. Selection and permission control entries use `.ha-ops/selection.json` and `.ha-ops/permissions.json`. Local confirmation writes the private selection and leaves staging to Save. |
+| Display Preview M13–M14 | Validate commit type, exact NUL-framed `G ls-tree -z --full-tree R -- P` and `G ls-files -v --stage -z -- P`. Use `G diff <raw options> R -- P` for tracked paths and `G -C <root> diff --no-index <raw options> -- /dev/null <path>` for eligible additions | Raw options disable external diff, text conversion, rename detection and color, and preserve binary/full index output. Preview and the installed changed-parent refusal preserve ordinary index and live state. |
+| Reviewed Save M15/M18–M19 | Confirm Review and compare `G ls-remote --refs --exit-code -- <remote> refs/heads/B` to `R` before staging. Use `G add -- P`, `G update-index --force-remove -- P` for reviewed index-only removals, and `G hash-object -w --stdin --no-filters` plus `G update-index --add --cacheinfo` for controls. Audit `G write-tree` and exact cached patches, create `G commit-tree <tree> -p R`, and retain `C` with an absent-only `G update-ref` | Remote-ahead, divergence or missing branch refuses before staging. The selected Save fixtures verify exact committed content, metadata and omission. The live tree stays untouched. |
+| Publication and Inspect M20–M21 | Recheck the exact remote tip before push. Verify `G rev-list --parents -n 1 C` and `G merge-base --is-ancestor R C`, then `G push --porcelain --no-tags --recurse-submodules=no --force-with-lease=refs/heads/B:R -- <remote> C:refs/heads/B`. Use exact `ls-remote` for readback and explicit Inspect | The lease and sole-parent proof guard one fast-forward publication. Exact stale lease refusal permits owned rollback. Uncertain outcomes keep the recovery fence and Inspect observes without pushing. Real Git race and encrypted SSH fixtures qualify these paths. |
+| Ordinary Apply M23–M26 | `G apply --check --binary -`, capture pre-write bytes and current numeric attributes, then `G apply --binary -` with the same approved patch and apply reviewed metadata deltas | Selected additions, deletions and compatible edits follow the reviewed patch with unchanged ordinary index. Installed HA validation and lifecycle evidence cover the supported Apply paths. |
+| Apply recovery M24/M28 | `G hash-object -w --stdin --no-filters`, `G mktree`, `G commit-tree` and an absent-only owned recovery `G update-ref` | Captures exact pre-write raw bytes, absence and numeric metadata in private objects. Installed interruption and explicit Roll Back evidence covers ownership, restart and recovery. |
+| Reachable history M29 | Bounded `G log R` and `G merge-base --is-ancestor C R`, then first-parent `G diff` or root `G diff-tree --root --no-commit-id -p` on exact permitted paths | Read-only reachable history, with continuations bound to source, scope and index. |
+| Exact Restore M30 | Pin reachable `C`, read exact `G cat-file blob <OID>` and same-commit metadata, then use raw `G diff --no-index` for review and the shared raw installer for the approved write | Replaces selected ordinary HA files exactly, with strict freshness and explicit pre-write recovery. Local and Linux runtime checks cover this path. Policies requiring Core restart, `.storage`, and App configuration paths are refused by Restore admission. |
+
+## Historical foundation checks
+
+The following staged development notes retain their original scope.
 
 The foundation is unimported by production. Disposable host proofs do not
 qualify deployed Linux Git, SSH/HTTPS authentication, metadata writes, mounts,
@@ -358,12 +356,13 @@ that silently strips special mode bits refuses exact success and retains known
 output for explicit recovery. An unprovable effect-to-evidence crash gap or
 unknown file/parent/child remains fenced for manual resolution.
 
-Restart/reconnect restores diagnostics and explicit **Inspect Restore**, **Roll
-Back** or **Leave as Is** actions, never an approval or replay. No automatic
-system backup, checkout/reset, live install or additional access channel is added.
-Core-stop/restart, `.storage` and App-service targets remain unqualified/disabled.
-Host fixtures and the disposable actual Vaadin flow establish local behavior;
-deployed Linux ownership/full-mode and HA lifecycle qualification remains pending.
+Restart and reconnect restore diagnostics and explicit **Inspect Restore**,
+**Roll Back** or **Leave as Is** actions. They do not repeat approvals or writes.
+Restore admission covers ordinary selected paths under `homeassistant/`.
+It refuses `.storage`, App configuration paths, and policies requiring a Core
+restart on Restore or Roll Back. Host and Vaadin checks cover review and
+recovery. The isolated Linux runtime also verified exact raw bytes and full
+numeric modes. The installed Supervisor lifecycle evidence is for Apply.
 
 
 History and Restore review use the same HTTP/WebSocket command protocol as the
