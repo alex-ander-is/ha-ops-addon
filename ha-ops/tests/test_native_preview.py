@@ -239,11 +239,12 @@ def test_later_command_failure_never_returns_partial_result(fixture):
 
 
 def test_output_limit_withholds_result(fixture):
-    root, repo, source, reader = fixture
-    (root / 'homeassistant' / 'configuration.yaml').write_bytes(b'x' * 5000)
-    repo.output_limit = 1024
-    with pytest.raises(GitFailure, match='limit'):
-        reader.read(source, ['homeassistant/configuration.yaml'])
+    root, _, source, reader = fixture
+    path = 'homeassistant/configuration.yaml'
+    line = b'x' * 79 + b'\n'
+    (root / path).write_bytes(line * (native_preview.PATCH_LIMIT // len(line) + 1))
+    with pytest.raises(native_preview.GitOutputLimit, match=str(native_preview.PATCH_LIMIT)):
+        reader.read(source, [path])
 
 
 def test_source_directory_refused_even_when_live_missing(fixture):

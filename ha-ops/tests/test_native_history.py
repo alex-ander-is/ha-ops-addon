@@ -75,7 +75,13 @@ def test_restore_requires_exact_reviewed_inputs(history_fixture,change):
     review=restore_review(ctx,commit)
     if change=='bytes':path.write_bytes(b'newer selected bytes\n')
     elif change=='mode':path.chmod(0o600)
-    elif change=='inode':path.unlink();path.write_bytes(before)
+    elif change=='inode':
+        original = path.stat()
+        replacement = path.with_suffix('.replacement')
+        replacement.write_bytes(before)
+        replacement.chmod(stat.S_IMODE(original.st_mode))
+        replacement.replace(path)
+        assert path.stat().st_ino != original.st_ino
     else:(root/'homeassistant').chmod(0o700)
     mutated=path.read_bytes()
     assert not confirm(ctx,review)['ok']
