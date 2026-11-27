@@ -1,0 +1,919 @@
+    def internal_ids_selection(self, server, indexes):
+        state = server.read_state()
+        rows = state.get("last_internal_ids_rows") or []
+        return {
+            "preview_id": state.get("last_internal_ids_preview_id"),
+            "selected": [
+                {"path": rows[int(index)]["path"], "diff_sha256": rows[int(index)]["diff_sha256"]}
+                for index in indexes
+            ],
+        }
+
+
+    def seed_internal_ids_repo(self, server, root):
+        repo = root / "data" / "ha-config"
+        config = repo / "homeassistant"
+        storage = config / ".storage"
+        z2m = config / "zigbee2mqtt"
+        storage.mkdir(parents=True)
+        z2m.mkdir(parents=True)
+        server.OPTIONS_PATH.write_text(json.dumps({"repo_path": "ha-config", "apply_path": "homeassistant"}))
+        (storage / "core.entity_registry").write_text(
+            json.dumps(
+                {
+                    "data": {
+                        "entities": [
+                            {
+                                "id": "11111111111111111111111111111111",
+                                "entity_id": "switch.synthetic_switch",
+                                "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            },
+                            {
+                                "id": "22222222222222222222222222222222",
+                                "entity_id": "binary_sensor.synthetic_contact",
+                                "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            },
+                        ]
+                    }
+                }
+            )
+        )
+        (storage / "core.device_registry").write_text(
+            json.dumps(
+                {
+                    "data": {
+                        "devices": [
+                            {
+                                "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f8"]],
+                                "name": "old_registry_name",
+                            },
+                            {
+                                "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                                "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f9"]],
+                                "name": "synthetic_contact",
+                            },
+                        ]
+                    }
+                }
+            )
+        )
+        (z2m / "state.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "ieee_address": "0x00124b00226b31f8",
+                        "friendly_name": "synthetic_remote",
+                    }
+                ]
+            )
+        )
+        return config
+
+
+    def test_startup_clears_internal_ids_preview_after_addon_version_change(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            server.ADDON_CONFIG_PATH = root / "config.yaml"
+            server.ADDON_CONFIG_PATH.write_text('version: "0.7.3"\n')
+            server.write_state(
+                {
+                    "last_seen_addon_version": "0.7.2",
+                    "last_status": "success",
+                    "last_action": "internal_ids_preview",
+                    "last_message": "Internal id migration preview found 1 file.",
+                    "last_internal_ids_generated_at": "2026-05-22T12:00:00+00:00",
+                    "last_internal_ids_preview": "old diff",
+                    "last_internal_ids_count": 1,
+                    "last_internal_ids_fingerprint": "old",
+                    "last_internal_ids_rows": [
+                        {
+                            "index": 0,
+                            "path": "automations.yaml",
+                            "selected": True,
+                            "diff": "old diff",
+                        }
+                    ],
+                    "last_internal_ids_unresolved": [{"path": "old"}],
+                }
+            )
+
+            server._CTX.repair_startup_state()
+            state = server.read_state()
+            page = server.render_page()
+
+            self.assertEqual(state["last_internal_ids_preview"], "")
+            self.assertEqual(state["last_internal_ids_rows"], [])
+            self.assertEqual(state["last_internal_ids_count"], 0)
+            self.assertIsNone(state["last_internal_ids_fingerprint"])
+            self.assertIsNone(state["last_internal_ids_generated_at"])
+            self.assertEqual(state["last_internal_ids_unresolved"], [])
+            self.assertNotIn("Internal IDs Migration Preview", page)
+
+
+    def test_refresh_clears_internal_ids_preview(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            server.write_state(
+                {
+                    "last_internal_ids_generated_at": "2026-05-22T12:00:00+00:00",
+                    "last_internal_ids_preview": "old diff",
+                    "last_internal_ids_count": 1,
+                    "last_internal_ids_rows": [{"index": 0, "path": "automations.yaml"}],
+                }
+            )
+
+            self.assertEqual(len(server.web._snapshot_payload(server.context())["state"]["last_internal_ids_rows"]), 1)
+            server.clear_display_state()
+            state = server.read_state()
+            snapshot = server.web._snapshot_payload(server.context())["state"]
+
+            self.assertEqual(state["last_internal_ids_preview"], "")
+            self.assertEqual(state["last_internal_ids_rows"], [])
+            self.assertEqual(state["last_internal_ids_count"], 0)
+            self.assertEqual(snapshot["last_internal_ids_rows"], [])
+
+
+    def test_stale_save_push_retry_does_not_commit_internal_ids_or_push_unrelated_commit(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            remote = self.seed_remote(root)
+            server.OPTIONS_PATH.write_text(
+                json.dumps(
+                    {
+                        "repo_url": str(remote),
+                        "repo_branch": "main",
+                        "repo_path": "ha-config",
+                        "apply_path": "homeassistant",
+                        "restart_after_apply": False,
+                    }
+                )
+            )
+            server.get_installed_addons = lambda: []
+            repo = server.ensure_repo(server.load_options())
+            area_file = repo / "homeassistant" / "automations.yaml"
+            area_file.parent.mkdir(parents=True, exist_ok=True)
+            area_file.write_text("- id: kitchen_original\n")
+            self.git_commit_all(repo, "add internal ids heap")
+            self.git(["push", "origin", "main"], repo)
+            remote_before = self.remote_rev(remote, "main")
+
+            (repo / "homeassistant" / "manual.yaml").write_text("manual\n")
+            self.git_commit_all(repo, "manual unrelated local commit")
+            unrelated_commit = server.git_head_or_unborn(repo)
+            area_file.write_text("- id: kitchen_migrated\n  alias: Kitchen migrated\n")
+            self.assertIn("homeassistant/automations.yaml", self.repo_status(repo))
+            server.write_state(
+                {
+                    "save_push_retry_pending": True,
+                    "save_push_retry_commit": "stale-save-commit",
+                    "last_save_preview": "stale save preview",
+                    "last_save_diff": "stale save diff",
+                    "last_save_diff_generated_at": "2026-06-24T12:00:00+00:00",
+                    "last_save_preview_commit": "stale-save-commit",
+                    "last_save_preview_fingerprint": "stale-save-fingerprint",
+                    "last_save_preview_paths": ["homeassistant/configuration.yaml"],
+                    "last_save_preview_conflicts": False,
+                    "save_preview_resolutions": {},
+                    "save_preview_selected_paths": ["homeassistant/configuration.yaml"],
+                }
+            )
+
+            self.assertFalse(server.run_save_job())
+
+            state = server.read_state()
+            self.assertEqual(
+                state["last_message"],
+                "Stale Save push retry was cleared. Review a fresh Save preview before confirming.",
+            )
+            self.assertFalse(state.get("save_push_retry_pending", False))
+            self.assertIsNone(state.get("save_push_retry_commit"))
+            self.assertEqual(server.git_head_or_unborn(repo), unrelated_commit)
+            self.assertIn("homeassistant/automations.yaml", self.repo_status(repo))
+            self.assertEqual(self.remote_rev(remote, "main"), remote_before)
+            self.assertEqual(self.remote_main_subject(remote), "add internal ids heap")
+            self.assertNotIn("Confirm Save to Git", server.render_page())
+
+
+    def test_valid_save_push_retry_blocks_dirty_internal_ids_without_pushing_migration(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            remote = self.seed_remote(root)
+            (server.CONFIG_DIR / "configuration.yaml").write_text("base\n")
+            (server.CONFIG_DIR / "packages").mkdir()
+            (server.CONFIG_DIR / "packages" / "new.yaml").write_text("homeassistant:\n")
+            server.OPTIONS_PATH.write_text(
+                json.dumps(
+                    {
+                        "repo_url": str(remote),
+                        "repo_branch": "main",
+                        "repo_path": "ha-config",
+                        "apply_path": "homeassistant",
+                        "restart_after_apply": False,
+                    }
+                )
+            )
+            server.get_installed_addons = lambda: []
+            repo = server.ensure_repo(server.load_options())
+            area_file = repo / "homeassistant" / "automations.yaml"
+            area_file.parent.mkdir(parents=True, exist_ok=True)
+            area_file.write_text("- id: kitchen_original\n")
+            self.git_commit_all(repo, "add internal ids heap")
+            self.git(["push", "origin", "main"], repo)
+
+            self.assertTrue(server.run_save_preview_job(), server.read_state()["last_message"])
+            self.select_all_save_preview_files(server)
+            original_push_branch = server.push_branch
+            calls = {"count": 0}
+
+            def fail_main_pushes(repo_dir, env, branch):
+                if branch == "main" and calls["count"] < 2:
+                    calls["count"] += 1
+                    raise RuntimeError("temporary push failure")
+                return original_push_branch(repo_dir, env, branch)
+
+            server.push_branch = fail_main_pushes
+            try:
+                self.assertFalse(server.run_save_job(commit_subject="Original Save Subject"))
+            finally:
+                server.push_branch = original_push_branch
+            failed_state = server.read_state()
+            pending_commit = failed_state["save_push_retry_commit"]
+            self.assertTrue(failed_state["save_push_retry_pending"])
+
+            area_file.write_text("- id: kitchen_migrated\n  alias: Kitchen migrated\n")
+            self.assertFalse(server.run_save_job())
+
+            state = server.read_state()
+            self.assertTrue(state["save_push_retry_pending"])
+            self.assertEqual(state["save_push_retry_commit"], pending_commit)
+            self.assertIn("Internal IDs migration changes", state["last_message"])
+            self.assertEqual(self.remote_main_subject(remote), "add internal ids heap")
+            self.assertNotEqual(self.remote_rev(remote, "main"), pending_commit)
+            self.assertIn("homeassistant/automations.yaml", self.repo_status(repo))
+
+
+    def test_internal_ids_preview_and_migrate_use_z2m_friendly_name(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            repo = server.DATA_DIR / "ha-config"
+            config = repo / "homeassistant"
+            storage = config / ".storage"
+            area = config
+            z2m = config / "zigbee2mqtt"
+            storage.mkdir(parents=True)
+            z2m.mkdir(parents=True)
+            server.OPTIONS_PATH.write_text(json.dumps({"repo_path": "ha-config", "apply_path": "homeassistant"}))
+            (storage / "core.entity_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "entities": [
+                                {
+                                    "id": "11111111111111111111111111111111",
+                                    "entity_id": "switch.office_button",
+                                    "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            (storage / "core.device_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "devices": [
+                                {
+                                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                    "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f8"]],
+                                    "name": "old_registry_name",
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            (z2m / "state.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "ieee_address": "0x00124b00226b31f8",
+                            "friendly_name": "office_remote_new",
+                        }
+                    ]
+                )
+            )
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Synthetic button
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  conditions: []
+  actions:
+  - type: turn_on
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    entity_id: '11111111111111111111111111111111'
+    domain: switch
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_internal_ids_count"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["mqtt_triggers"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["actions"], 1)
+            self.assertIn(
+                "--- automations.yaml before internal id migration",
+                state["last_internal_ids_rows"][0]["diff"],
+            )
+            self.assertIn("topic: z2m/office_remote_new", state["last_internal_ids_rows"][0]["diff"])
+
+            projection = self.client_state(server)
+            self.assertTrue(projection["last_internal_ids_preview_id"])
+            self.assertEqual(projection["last_internal_ids_rows"][0]["path"], "automations.yaml")
+            self.assertEqual(projection["last_internal_ids_rows"][0]["changes"], 2)
+            self.assertTrue(projection["last_internal_ids_rows"][0]["diff_sha256"])
+            self.assertNotIn("diff", projection["last_internal_ids_rows"][0])
+            reactive_script = (ROOT / "frontend" / "src" / "ha-ops.js").read_text()
+            self.assertIn("<vaadin-details", reactive_script)
+            self.assertIn('this.actionButton("internal_ids_migrate"', reactive_script)
+            self.assertIn("internal-ids-diff-get?preview_id=", reactive_script)
+
+            server.write_state({"save_push_retry_pending": True, "save_push_retry_commit": "pending-save"})
+            self.assertFalse(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, ["0"])))
+            self.assertIn("Save push retry is still pending", server.read_state()["last_message"])
+            self.assertIn("device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", automation.read_text())
+            server.write_state({"save_push_retry_pending": False, "save_push_retry_commit": None})
+
+            self.assertTrue(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, ["0"])))
+            migrated = automation.read_text()
+            self.assertIn("topic: z2m/office_remote_new", migrated)
+            self.assertIn("value_template: '{{ trigger.payload_json.action == ''1_single'' }}'", migrated)
+            self.assertIn("action: switch.turn_on", migrated)
+            self.assertNotIn("device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", migrated)
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            self.assertEqual(server.read_state()["last_internal_ids_count"], 0)
+
+
+    def test_internal_ids_preview_uses_split_zigbee2mqtt_addon_state(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            repo = server.DATA_DIR / "ha-config"
+            config = repo / "homeassistant"
+            storage = config / ".storage"
+            area = config
+            addon = repo / "addons" / "local_zigbee2mqtt"
+            storage.mkdir(parents=True)
+            addon.mkdir(parents=True)
+            server.OPTIONS_PATH.write_text(json.dumps({"repo_path": "ha-config", "apply_path": "homeassistant"}))
+            server.write_state({"managed_addons": ["local_zigbee2mqtt"]})
+            server.get_installed_addons = lambda: [{"slug": "local_zigbee2mqtt", "name": "Zigbee2MQTT"}]
+            (storage / "core.entity_registry").write_text(json.dumps({"data": {"entities": []}}))
+            (storage / "core.device_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "devices": [
+                                {
+                                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                    "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f8"]],
+                                    "name": "old_registry_name",
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            (addon / "configuration.yaml").write_text(
+                """
+devices:
+  '0x00124b00226b31f8':
+    friendly_name: split_remote
+""".lstrip()
+            )
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Split Z2M button
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  conditions: []
+  actions:
+  - action: script.synthetic
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_internal_ids_count"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["mqtt_triggers"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["unresolved"], 0)
+            self.assertIn("topic: z2m/split_remote", state["last_internal_ids_rows"][0]["diff"])
+
+
+    def test_internal_ids_preview_uses_live_zigbee2mqtt_context(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            repo = server.DATA_DIR / "ha-config"
+            config = repo / "homeassistant"
+            storage = config / ".storage"
+            area = config
+            live_z2m = server.CONFIG_DIR / "zigbee2mqtt"
+            storage.mkdir(parents=True)
+            live_z2m.mkdir(parents=True)
+            server.OPTIONS_PATH.write_text(json.dumps({"repo_path": "ha-config", "apply_path": "homeassistant"}))
+            (storage / "core.entity_registry").write_text(json.dumps({"data": {"entities": []}}))
+            (storage / "core.device_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "devices": [
+                                {
+                                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                    "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f8"]],
+                                    "name": "old_registry_name",
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            (live_z2m / "state.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "ieee_address": "0x00124b00226b31f8",
+                            "friendly_name": "live_remote",
+                        }
+                    ]
+                )
+            )
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Live Z2M button
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  conditions: []
+  actions:
+  - action: script.synthetic
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_internal_ids_count"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["mqtt_triggers"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["unresolved"], 0)
+            self.assertIn("topic: z2m/live_remote", state["last_internal_ids_rows"][0]["diff"])
+
+
+    def test_internal_ids_preview_skips_stale_z2m_registry_device(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            repo = server.DATA_DIR / "ha-config"
+            config = repo / "homeassistant"
+            storage = config / ".storage"
+            area = config
+            z2m = config / "zigbee2mqtt"
+            storage.mkdir(parents=True)
+            z2m.mkdir(parents=True)
+            server.OPTIONS_PATH.write_text(json.dumps({"repo_path": "ha-config", "apply_path": "homeassistant"}))
+            (storage / "core.entity_registry").write_text(json.dumps({"data": {"entities": []}}))
+            (storage / "core.device_registry").write_text(
+                json.dumps(
+                    {
+                        "data": {
+                            "devices": [
+                                {
+                                    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                    "identifiers": [["mqtt", "zigbee2mqtt_0x60a423fffed229de"]],
+                                    "name": "living_room_switcher_terrace",
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            (z2m / "state.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "ieee_address": "0x00124b00226b31f8",
+                            "friendly_name": "current_remote",
+                        }
+                    ]
+                )
+            )
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: terrace_light
+  trigger:
+  - platform: device
+    domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: single
+  condition: []
+  action:
+  - service: switch.toggle
+    target:
+      entity_id: switch.terrace_light
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_internal_ids_count"], 0)
+            self.assertEqual(len(state["last_internal_ids_rows"]), 1)
+            row = state["last_internal_ids_rows"][0]
+            self.assertFalse(row["selected"])
+            self.assertEqual(row["changes"], 0)
+            self.assertEqual(row["unresolved"], 1)
+            self.assertEqual(row["diff"], "")
+            self.assertIn("check retained devices first", row["unresolved_items"][0]["reason"])
+            self.assertNotIn("z2m/living_room_switcher_terrace", state["last_internal_ids_preview"])
+            self.assertNotIn("z2m/living_room_switcher_terrace", server.render_page())
+            self.assertEqual(automation.read_text().count("device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 1)
+
+
+    def test_internal_ids_preview_running_state_does_not_duplicate_detail_message(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            seen = {}
+
+            def fake_preview():
+                seen["state"] = server.read_state()
+                seen["page"] = server.render_page()
+                return {
+                    "count": 0,
+                    "rows": [],
+                    "unresolved": [],
+                    "fingerprint": "synthetic",
+                    "summary": "No safe internal id migrations found.",
+                }
+
+            server.context().build_internal_ids_preview = fake_preview
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            self.assertEqual(seen["state"]["last_message"], "Checking internal ids.")
+            self.assertEqual(seen["state"]["last_details"], ["Checking internal ids."])
+            self.assertEqual(
+                seen["page"].count("Checking HA Ops automations, scripts, and scenes for safe internal id migrations."),
+                0,
+            )
+
+
+    def test_internal_ids_preview_log_keeps_check_before_result(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_message"], "")
+            self.assertEqual(
+                state["last_details"],
+                [
+                    "Checking internal ids.",
+                    "Found 0 internal id migration files.",
+                ],
+            )
+            self.assertNotIn("Checking HA Ops automations, scripts, and scenes for safe internal id migrations.", state["last_details"])
+            projected = self.client_state(server)
+            self.assertLess(
+                projected["last_details"].index("Checking internal ids."),
+                projected["last_details"].index("Found 0 internal id migration files."),
+            )
+
+
+    def test_pending_internal_ids_migration_changes_are_committed_before_repo_actions(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote = self.seed_remote(root)
+            ctx = server.app_context.AppContext(
+                data_dir=root / "data",
+                config_dir=root / "homeassistant",
+                addon_configs_dir=root / "addon_configs",
+                addon_config_path=root / "config.yaml",
+            )
+            ctx.work_dir.mkdir(parents=True)
+            ctx.options_path.write_text(
+                json.dumps(
+                    {
+                        "repo_url": str(remote),
+                        "repo_branch": "main",
+                        "repo_path": "ha-config",
+                        "apply_path": "homeassistant",
+                    }
+                )
+            )
+            options = ctx.load_options()
+            repo = ctx.ensure_repo(options)
+            migrated = repo / "homeassistant" / "automations.yaml"
+            migrated.parent.mkdir(parents=True, exist_ok=True)
+            migrated.write_text("- alias: Migrated\n")
+            details = []
+
+            commit = server.app_context.job_logic.commit_pending_internal_ids_migration(ctx.job_deps(), options, details)
+
+            self.assertIsNotNone(commit)
+            self.assertEqual(self.repo_status(repo), "")
+            self.assertIn("Committed pending Internal IDs migration changes to Git", details[0])
+            self.assertEqual(self.remote_file(remote, "homeassistant/automations.yaml"), "- alias: Migrated\n")
+
+
+    def test_pending_root_internal_ids_migration_changes_are_committed_before_repo_actions(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote = self.seed_remote(root)
+            ctx = server.app_context.AppContext(
+                data_dir=root / "data",
+                config_dir=root / "homeassistant",
+                addon_configs_dir=root / "addon_configs",
+                addon_config_path=root / "config.yaml",
+            )
+            ctx.work_dir.mkdir(parents=True)
+            ctx.options_path.write_text(
+                json.dumps(
+                    {
+                        "repo_url": str(remote),
+                        "repo_branch": "main",
+                        "repo_path": "ha-config",
+                        "apply_path": ".",
+                    }
+                )
+            )
+            options = ctx.load_options()
+            repo = ctx.ensure_repo(options)
+            migrated = repo / "automations.yaml"
+            migrated.parent.mkdir(parents=True, exist_ok=True)
+            migrated.write_text("- alias: Migrated\n")
+
+            commit = server.app_context.job_logic.commit_pending_internal_ids_migration(ctx.job_deps(), options, [])
+
+            self.assertIsNotNone(commit)
+            self.assertEqual(self.repo_status(repo), "")
+            self.assertEqual(self.remote_file(remote, "automations.yaml"), "- alias: Migrated\n")
+
+
+    def test_internal_ids_mixed_trigger_gets_mqtt_guard_condition(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            area = config
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Mixed trigger
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  - entity_id:
+    - input_boolean.synthetic
+    to:
+    - 'off'
+    trigger: state
+  conditions: []
+  actions:
+  - action: light.turn_off
+    target:
+      entity_id: light.synthetic
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            self.assertTrue(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, ["0"])))
+
+            migrated = automation.read_text()
+            self.assertIn("topic: z2m/synthetic_remote", migrated)
+            self.assertIn(
+                "trigger.platform != ''mqtt'' or trigger.payload_json.action == ''1_single''",
+                migrated,
+            )
+
+
+    def test_internal_ids_unresolved_blocker_is_not_selectable(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            area = config
+            (area / "automations.yaml").write_text(
+                """
+- id: '1'
+  alias: Unsupported integration event
+  triggers:
+  - device_id: cccccccccccccccccccccccccccccccc
+    domain: synthetic_integration
+    type: synthetic_event
+    trigger: device
+  conditions: []
+  actions: []
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            state = server.read_state()
+            self.assertEqual(state["last_internal_ids_count"], 0)
+            self.assertEqual(state["last_internal_ids_rows"][0]["changes"], 0)
+            self.assertEqual(state["last_internal_ids_rows"][0]["unresolved"], 1)
+            self.assertEqual(state["last_internal_ids_rows"][0]["unresolved_items"][0]["alias"], "Unsupported integration event")
+            self.assertIn("device_id: cccccccccccccccccccccccccccccccc", state["last_internal_ids_rows"][0]["unresolved_items"][0]["yaml"])
+            self.assertEqual(state["last_internal_ids_unresolved"][0]["alias"], "Unsupported integration event")
+
+            projection = self.client_state(server)
+            self.assertEqual(projection["last_internal_ids_rows"][0]["changes"], 0)
+            self.assertIn("unsupported device trigger", projection["last_internal_ids_unresolved"][0]["reason"])
+            self.assertNotIn("yaml", projection["last_internal_ids_unresolved"][0])
+            self.assertNotIn("item", projection["last_internal_ids_unresolved"][0])
+            source = (ROOT / "frontend" / "src" / "ha-ops.js").read_text()
+            self.assertIn('disabled: blocked || !rows.some((row) => row.selected)', source)
+            self.assertIn('item.reason || ""', source)
+            self.assertIn("background: #e5e7eb", (ROOT / "app" / "static" / "ha-ops.css").read_text())
+
+
+    def test_internal_ids_migrate_reports_remaining_unresolved_items(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            automation = config / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Migratable
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  conditions: []
+  actions: []
+""".lstrip()
+            )
+            automation.write_text(automation.read_text() +
+                """
+- id: '2'
+  alias: Unsupported integration event
+  triggers:
+  - device_id: cccccccccccccccccccccccccccccccc
+    domain: synthetic_integration
+    type: synthetic_event
+    trigger: device
+  conditions: []
+  actions: []
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            rows = server.read_state()["last_internal_ids_rows"]
+            automation_index = next(index for index, row in enumerate(rows) if row["path"] == "automations.yaml")
+
+            self.assertTrue(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, [str(automation_index)])))
+            state = server.read_state()
+
+            self.assertEqual(state["last_message"], "Migrated 1 file. 1 unresolved item remains.")
+            self.assertIn("1 unresolved item remains. Review unresolved device blocks.", state["last_details"])
+
+
+    def test_internal_ids_migrate_rejects_stale_preview(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            area = config
+            automation = area / "automations.yaml"
+            automation.write_text(
+                """
+- id: '1'
+  alias: Stale preview
+  triggers:
+  - domain: mqtt
+    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    type: action
+    subtype: 1_single
+    trigger: device
+  conditions: []
+  actions: []
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            automation.write_text(automation.read_text() + "\n")
+
+            self.assertFalse(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, ["0"])))
+            self.assertIn("changed since preview", server.read_state()["last_message"])
+
+
+    def test_internal_ids_migration_applies_only_selected_root_heap_file(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            automation = config / "automations.yaml"
+            script = config / "scripts.yaml"
+            automation.write_text(
+                "- id: synthetic\n  alias: Synthetic\n  triggers:\n"
+                "  - domain: mqtt\n    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+                "    type: action\n    subtype: 1_single\n    trigger: device\n"
+                "  conditions: []\n  actions: []\n"
+            )
+            script.write_text(
+                "synthetic:\n  alias: Synthetic\n  sequence:\n"
+                "  - type: turn_on\n    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+                "    entity_id: '11111111111111111111111111111111'\n    domain: switch\n"
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            rows = server.read_state()["last_internal_ids_rows"]
+            self.assertEqual({row["path"] for row in rows}, {"automations.yaml", "scripts.yaml"})
+            self.assertTrue(all(row["changes"] for row in rows))
+            script_index = next(index for index, row in enumerate(rows) if row["path"] == "scripts.yaml")
+            self.assertTrue(server.run_internal_ids_migrate_job(self.internal_ids_selection(server, [str(script_index)])))
+            self.assertIn("action: switch.turn_on", script.read_text())
+            self.assertIn("device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", automation.read_text())
+
+
+    def test_internal_ids_no_changes_disables_migration(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.configure_paths(server, root)
+            config = self.seed_internal_ids_repo(server, root)
+            area = config
+            (area / "automations.yaml").write_text(
+                """
+- id: '1'
+  alias: Already migrated
+  triggers:
+  - topic: z2m/synthetic_remote
+    trigger: mqtt
+  conditions:
+  - condition: template
+    value_template: '{{ trigger.payload_json.action == ''1_single'' }}'
+  actions: []
+""".lstrip()
+            )
+
+            self.assertTrue(server.run_internal_ids_preview_job())
+            self.assertEqual(server.read_state()["last_internal_ids_count"], 0)
+
+            projection = self.client_state(server)
+            self.assertFalse(any(row["selected"] for row in projection["last_internal_ids_rows"]))
+            self.assertIn(
+                'disabled: blocked || !rows.some((row) => row.selected)',
+                (ROOT / "frontend" / "src" / "ha-ops.js").read_text(),
+            )

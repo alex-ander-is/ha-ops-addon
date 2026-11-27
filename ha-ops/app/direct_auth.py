@@ -20,12 +20,12 @@ class Refused(ValueError):
     pass
 
 
-def origin(value):
+def origin(value, *, https_only=True):
     if not isinstance(value, str) or not value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
         raise Refused('Invalid direct address')
     try:
         p = urlsplit(value)
-        if p.scheme not in ('http', 'https') or p.username or p.password or p.path not in ('', '/') or p.query or p.fragment or not p.hostname:
+        if (p.scheme != 'https' if https_only else p.scheme not in ('http', 'https')) or p.username or p.password or p.path not in ('', '/') or p.query or p.fragment or not p.hostname:
             raise ValueError()
         host = p.hostname.lower()
         try:
@@ -58,6 +58,12 @@ class Authority:
         self.new_store = False
         try:
             self.directory.mkdir(mode=0o700)
+            created_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchmod(created_fd, 0o700)
+                os.fsync(created_fd)
+            finally:
+                os.close(created_fd)
             self.new_store = True
             parent_fd = os.open(self.directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -71,6 +77,33 @@ class Authority:
         with self._disk() as fd:
             self.installation = self._load(fd)['installation']
         self.cookie_name = 'ha_ops_' + self.installation
+
+    @staticmethod
+    def observe_existing_at(data_fd):
+        """Read-only sanitized installation proof; never bootstraps a store.
+
+        The caller owns the verified data directory descriptor. Token records
+        stay inside Authority and remain subject to its normal strict parser.
+        """
+        try:fd=os.open('direct-auth',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=data_fd)
+        except FileNotFoundError:return None
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            before=os.fstat(fd)
+            if before.st_uid!=os.geteuid() or stat.S_IMODE(before.st_mode)!=0o700:
+                raise Refused('Unsafe private browser authorization store')
+            token_before=os.stat('tokens.json',dir_fd=fd,follow_symlinks=False)
+            observer=object.__new__(Authority);observer.new_store=False
+            value=observer._load(fd)
+            token_after=os.stat('tokens.json',dir_fd=fd,follow_symlinks=False)
+            current=os.stat('direct-auth',dir_fd=data_fd,follow_symlinks=False)
+            if ((before.st_dev,before.st_ino)!=(current.st_dev,current.st_ino) or
+                (token_before.st_dev,token_before.st_ino,token_before.st_size,token_before.st_mtime_ns,token_before.st_ctime_ns)!=
+                (token_after.st_dev,token_after.st_ino,token_after.st_size,token_after.st_mtime_ns,token_after.st_ctime_ns)):
+                raise Refused('Changed private browser authorization store')
+            return dict(directory=[before.st_dev,before.st_ino,before.st_uid,stat.S_IMODE(before.st_mode)],
+                installation=hashlib.sha256(value['installation'].encode()).hexdigest())
+        finally:os.close(fd)
 
     @contextmanager
     def _disk(self):
@@ -126,6 +159,7 @@ class Authority:
         name = '.pending-' + secrets.token_hex(12)
         file_fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
         try:
+            os.fchmod(file_fd, 0o600)
             with os.fdopen(file_fd, 'w', closefd=False) as stream:
                 json.dump(value, stream, separators=(',', ':'))
                 stream.flush()
@@ -218,7 +252,7 @@ class Authority:
             return None
         return None
 
-    def cookie(self, bearer, secure=False):
+    def cookie(self, bearer, secure=True):
         value = SimpleCookie()
         value[self.cookie_name] = bearer
         token = value[self.cookie_name]

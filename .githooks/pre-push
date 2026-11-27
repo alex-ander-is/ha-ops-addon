@@ -1,10 +1,6 @@
 #!/bin/sh
 set -eu
 
-records_file=$(mktemp "${TMPDIR:-/tmp}/ha-ops-pre-push.XXXXXX")
-trap 'rm -f "$records_file"' EXIT HUP INT TERM
-cat > "$records_file"
-
 ZERO_SHA=0000000000000000000000000000000000000000
 REMOTE_NAME=${1:-origin}
 requires_release_check=0
@@ -27,7 +23,7 @@ do
       fi
       ;;
   esac
-done < "$records_file"
+done
 
 if [ "$requires_release_check" = "1" ]; then
   remote_main=$(git ls-remote --heads "$REMOTE_NAME" refs/heads/main | awk '{print $1}')
@@ -100,5 +96,6 @@ if [ "$requires_release_check" = "1" ]; then
   fi
 fi
 
-echo "Running explained selective HA Ops tests before push..."
-python3 dev/selective_pre_push.py --records "$records_file"
+echo "Running HA Ops tests before push..."
+echo "Running parallel test group..."
+python3 -m pytest -n auto ha-ops/tests

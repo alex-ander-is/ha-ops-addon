@@ -27,6 +27,4 @@ ENV ETCKEEPER_CONF_DIR=/opt/metadata-tools/etc/etckeeper
 COPY requirements-dev.txt /opt/ha-ops-dev/requirements-dev.txt
 COPY toolchain.json /opt/ha-ops-dev/toolchain.json
 RUN python3 -m pip install --no-cache-dir -r /opt/ha-ops-dev/requirements-dev.txt
-COPY native_topology_helpers.py container_probe.py /opt/topology-fixture/
-ENV NATIVE_TOPOLOGY_FIXTURE=owned-disposable-test
 CMD ["python3", "-c", "import time; time.sleep(1800)"]

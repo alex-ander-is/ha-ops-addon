@@ -70,6 +70,72 @@ def addon_action(slug, action, call_supervisor):
         raise RuntimeError(f"App {slug} {action} failed: {payload}")
 
 
+class CoreRestartReturnedError(RuntimeError):
+    def __init__(self,status):
+        self.status=status
+        super().__init__('Supervisor returned a Core restart error; inspect recovery before resolving')
+
+
+class HostRebootReturnedError(RuntimeError):
+    def __init__(self,status):
+        self.status=status
+        super().__init__('Supervisor refused host reboot; this attempt remains consumed')
+
+
+def restart_core_observed(run_command):
+    status,value=observe_supervisor('POST','/core/restart',run_command=run_command,max_time=180)
+    if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
+    if (400<=status<=599 and isinstance(value,dict) and value.get('result')=='error'
+            and isinstance(value.get('error_key'),str) and value['error_key']):raise CoreRestartReturnedError(status)
+    raise RuntimeError('Core restart response is not authoritative; outcome remains unknown')
+
+
+class CoreLifecycleReturnedError(RuntimeError):
+    def __init__(self,action,status):
+        self.status=status
+        super().__init__('Supervisor returned a Core '+action+' error; retain explicit recovery')
+
+
+def storage_core_action(action,run_command):
+    if action not in {'stop','start'}:raise ValueError('Exact storage Core action required')
+    status,value=observe_supervisor('POST','/core/'+action,{'force':False} if action=='stop' else None,run_command,max_time=180)
+    if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
+    if 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str):raise CoreLifecycleReturnedError(action,status)
+    raise RuntimeError('Core '+action+' outcome is unknown; no automatic retry')
+
+
+def observe_supervisor(method,path,payload=None,run_command=default_run_command,max_time=8):
+    """Bounded typed observation; never changes generic mutation classification."""
+    token=os.environ.get('SUPERVISOR_TOKEN')
+    if not token:raise RuntimeError('Supervisor observation unavailable')
+    command=['curl','-sS','--max-time',str(max_time),'--max-filesize','262144','-X',method,
+             '-H',f'Authorization: Bearer {token}','-H','Content-Type: application/json',
+             '--write-out','\n%{http_code}']
+    if payload is not None:command+=['-d',json.dumps(payload)]
+    result=run_command(command+['http://supervisor'+path])
+    if result.returncode!=0:raise RuntimeError('Supervisor observation unavailable')
+    body,sep,status=result.stdout.rpartition('\n')
+    if not sep or not status.isdigit() or len(body.encode())>262144:raise RuntimeError('Invalid Supervisor observation')
+    try:value=json.loads(body)
+    except ValueError:value=body
+    return int(status),value
+
+
+def core_disposition(call_supervisor,observe):
+    try:
+        payload=call_supervisor('GET','/core/api/core/state')
+        if isinstance(payload,dict) and payload.get('state')=='RUNNING' and 'result' not in payload:
+            return 'running'
+    except Exception:pass
+    try:
+        status,payload=observe('GET','/core/stats')
+        if (status==400 and isinstance(payload,dict) and payload.get('result')=='error'
+                and payload.get('error_key')=='homeassistant_not_running_error'):
+            return 'stopped'
+    except Exception:pass
+    return 'unknown'
+
+
 def core_stop(call_supervisor):
     payload = call_supervisor("POST", "/core/stop")
     if not supervisor_ok(payload):
@@ -153,24 +219,8 @@ def backup_manager_info(call_supervisor):
 
 
 def mqtt_service(call_supervisor):
-    message = "MQTT service is not available to HA Ops: No access to mqtt service."
-    try:
-        payload = call_supervisor("GET", "/services/mqtt")
-    except Exception:
-        raise RuntimeError(message) from None
-    if not isinstance(payload, dict) or ("result" in payload and payload["result"] != "ok"):
-        raise RuntimeError(message)
-    data = payload.get("data", payload)
-    if not isinstance(data, dict):
-        raise RuntimeError(message)
-    host, port = data.get("host") or data.get("hostname"), data.get("port")
-    valid_port = (type(port) is int and 1 <= port <= 65535) or (
-        isinstance(port, str) and port.isascii() and port.isdecimal() and
-        1 <= len(port) <= 5 and 1 <= int(port) <= 65535)
-    if (not isinstance(host, str) or not host.strip() or host.startswith("-") or
-            any(char.isspace() or ord(char) < 32 for char in host) or
-            not valid_port or any(key in data and data[key] is not None and
-                                  (not isinstance(data[key], str) or "\x00" in data[key])
-                                  for key in ("username", "user", "password"))):
-        raise RuntimeError(message)
-    return data
+    payload = call_supervisor("GET", "/services/mqtt")
+    if payload.get("result") == "error":
+        message = payload.get("message") or payload
+        raise RuntimeError(f"MQTT service is not available to HA Ops: {message}")
+    return payload.get("data", payload)

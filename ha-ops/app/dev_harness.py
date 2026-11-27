@@ -10,6 +10,7 @@ import app_context
 import jobs as job_logic
 import state as state_store
 import web
+from native_workflow import NativeWorkflow
 
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -141,12 +142,19 @@ def seed_fixture_root(root):
 class FakeSupervisor:
     def __init__(self):
         self.calls = []
+        self.core_check_failures = 0
+        self.allow_native_validation = False
 
     def call(self, method, path, payload=None, timeout=None):
         method = str(method or "GET").upper()
         path = str(path or "")
         record = {"method": method, "path": path, "payload": payload, "timeout": timeout}
         self.calls.append(record)
+        if path == "/core/check" and self.core_check_failures:
+            self.core_check_failures -= 1
+            return {"result":"error", "message":"Fixture forced validation failure"}
+        if self.allow_native_validation and path in {"/core/check", "/core/api/services/homeassistant/reload_all", "/core/api/services/frontend/reload_themes"}:
+            return {"result":"ok"}
         if (method, path) in ALLOWED_FAKE_READS or (method == "GET" and path.startswith("/addons/") and path.endswith("/info")):
             return self._fake_response(path)
         if method != "GET" or any(path.startswith(prefix) for prefix in FORBIDDEN_LIVE_RISK_PREFIXES):
@@ -183,7 +191,6 @@ class HarnessScenarioController:
             "log_markers_emitted": 0,
         }
         self.events = []
-        self.last_save_commit_subject = None
         self.backup_policy = None
         self.backup_max_age_hours = 24
         self.counters["backup_gate_calls"] = 0
@@ -225,7 +232,19 @@ class HarnessScenarioController:
             self.counters["ws_replays_seen"] += 1
             self.events.append({"phase": "ws-replay"})
 
-    def run_job(self, ctx, action, lock_acquired=False, commit_subject=None, backup_mode="normal", preview_backup_mode="normal"):
+    def wait_native(self, action, gate="running"):
+        """Pause a real native adapter call using the existing fixture gate."""
+        with self._lock:
+            item = self._gates.get((action, gate))
+            self.counters["started_jobs"][action] = self.counters["started_jobs"].get(action, 0) + 1
+            if item is not None:
+                item["phase"] = "running-held"
+                item["held"].set()
+                self.counters["held_jobs"][action] = self.counters["held_jobs"].get(action, 0) + 1
+        if item is not None and not item["release"].wait(timeout=30):
+            raise RuntimeError("Native fixture gate timed out")
+
+    def run_job(self, ctx, action, lock_acquired=False):
         action = self._normalize_action(action)
         if not job_logic.enter_run_lock(ctx, action, lock_acquired):
             return False
@@ -235,8 +254,6 @@ class HarnessScenarioController:
         try:
             with self._lock:
                 self.counters["started_jobs"][action] = self.counters["started_jobs"].get(action, 0) + 1
-                if action == "save":
-                    self.last_save_commit_subject = commit_subject
                 item = self._gates.get((action, gate))
                 if item is not None:
                     item["phase"] = "running-held"
@@ -255,31 +272,7 @@ class HarnessScenarioController:
             )
             if item is not None and not item["release"].wait(timeout=30):
                 raise RuntimeError(f"dev harness gate timed out: {action}/{gate}")
-            if action == "preview":
-                refusal = job_logic.preview_backup_gate(ctx, ctx.load_options(), preview_backup_mode)
-                if not isinstance(refusal, job_logic.PreviewBackupAdmission):
-                    return refusal
-                outcome = self._write_apply_preview(ctx, details, refusal)
-            elif action == "save_preview":
-                self._write_save_preview(ctx, details)
-            elif action == "apply":
-                if self.backup_policy is not None:
-                    if backup_mode == "acknowledge":
-                        status, slug, _policy = job_logic.backups.read_only_admission(ctx, ctx.load_options())
-                        if status == "unavailable":
-                            raise RuntimeError("Backup status unavailable; acknowledged Apply cannot proceed.")
-                        self.counters["backup_acknowledgements"] += 1
-                    else:
-                        self.counters["backup_gate_calls"] += 1
-                        if self.backup_policy in {"missing", "stale"}:
-                            state = ctx.read_state()
-                            ctx.write_state({"last_status": "warning", "last_message": f"No fresh system backup found within {self.backup_max_age_hours} hour(s)"})
-                            return job_logic.ApplyBackupRefusal(
-                                state["active_operation"]["command_id"], state["operation_generation"], self.backup_max_age_hours,
-                                job_logic.backups.policy_identity(ctx.load_options(), ctx.option_bool),
-                            )
-                self._write_apply_complete(ctx, details)
-            elif action == "deleted_devices_preview":
+            if action == "deleted_devices_preview":
                 self._write_deleted_devices_preview(ctx, details)
             elif action == "deleted_devices_delete":
                 self._write_deleted_devices_pending(ctx, details)
@@ -292,14 +285,12 @@ class HarnessScenarioController:
             elif action == "retained_devices_delete":
                 self._write_retained_devices_delete(ctx, details)
             else:
-                self._write_save_complete(ctx, details)
+                raise RuntimeError("Unsupported retained fixture job")
             with self._lock:
                 self.counters["completed_jobs"][action] = self.counters["completed_jobs"].get(action, 0) + 1
                 self.events.append({"action": action, "phase": "terminal"})
             return outcome
         except Exception as exc:
-            if action == "preview":
-                return job_logic.PreviewBackupInvalidated()
             ctx.write_state(
                 {
                     "last_run_at": ctx.utc_now(),
@@ -328,7 +319,6 @@ class HarnessScenarioController:
                 "gates": gates,
                 "counters": json.loads(json.dumps(self.counters)),
                 "events": list(self.events[-50:]),
-                "last_save_commit_subject": self.last_save_commit_subject,
             }
         if ctx is not None:
             state = ctx.read_state()
@@ -342,129 +332,6 @@ class HarnessScenarioController:
             }
         return payload
 
-    def _write_apply_preview(self, ctx, details, admission):
-        path = "homeassistant/configuration.yaml"
-        second_path = "homeassistant/packages/harness.yaml"
-        diff = (
-            "diff --git a/homeassistant/configuration.yaml b/homeassistant/configuration.yaml\n"
-            "--- a/homeassistant/configuration.yaml\n"
-            "+++ b/homeassistant/configuration.yaml\n"
-            "@@ -1,2 +1,3 @@\n"
-            " default_config:\n"
-            "+input_boolean:\n"
-            "+  harness_git_only:\n"
-            "diff --git a/homeassistant/packages/harness.yaml b/homeassistant/packages/harness.yaml\n"
-            "new file mode 100644\n"
-            "--- /dev/null\n"
-            "+++ b/homeassistant/packages/harness.yaml\n"
-            "@@ -0,0 +1,2 @@\n"
-            "+input_boolean:\n"
-            "+  harness_git_package:\n"
-        )
-        check = {**admission.check, "generation": admission.generation + 1}
-        final = ctx.publish_preview_state(
-            {
-                "last_run_at": ctx.utc_now(),
-                "last_status": "success",
-                "last_action": "preview",
-                "last_message": "Harness Git to HA preview finished.",
-                "last_details": [*details, "Harness Git to HA preview finished."],
-                "preview_backup_check": check,
-                "last_diff": diff,
-                "last_diff_generated_at": ctx.utc_now(),
-                "last_preview_commit": "harness-preview",
-                "last_preview_fingerprint": "harness-preview-fingerprint",
-                "last_preview_deletions": 0,
-                "last_preview_storage_changes": False,
-                "last_preview_storage_paths": [],
-                "last_preview_live_fingerprints": {"homeassistant": {
-                    "version": 1, "hash": "sha256:harness-live-fingerprint",
-                    "counts": {"automations": 1, "scripts": 0, "scenes": 0},
-                    "ids": {"automations": ["harness-live"], "scripts": [], "scenes": []},
-                }},
-                "last_preview_warnings": [],
-                "last_preview_paths": [path, second_path],
-                "last_preview_conflicts": False,
-                "last_preview_conflict_paths": [],
-                "apply_preview_resolutions": {},
-                "apply_preview_selected_paths": [],
-            }, admission.operation, admission.generation, admission.check,
-        )
-        return job_logic.PreviewJobOutcome(True, "success", final["last_message"], check, admission.operation, int(final["operation_generation"]))
-
-    def _write_save_preview(self, ctx, details):
-        path = "homeassistant/configuration.yaml"
-        second_path = "homeassistant/packages/live_harness.yaml"
-        long_value = "x" * 2200
-        diff = (
-            "diff --git a/homeassistant/configuration.yaml b/homeassistant/configuration.yaml\n"
-            "--- a/homeassistant/configuration.yaml\n"
-            "+++ b/homeassistant/configuration.yaml\n"
-            "@@ -1,2 +1,3 @@\n"
-            " default_config:\n"
-            "+input_boolean:\n"
-            "+  harness_live_only:\n"
-            f"+  harness_long_line: \"{long_value}\"\n"
-            "diff --git a/homeassistant/packages/live_harness.yaml b/homeassistant/packages/live_harness.yaml\n"
-            "new file mode 100644\n"
-            "--- /dev/null\n"
-            "+++ b/homeassistant/packages/live_harness.yaml\n"
-            "@@ -0,0 +1,2 @@\n"
-            "+input_boolean:\n"
-            "+  harness_live_package:\n"
-        )
-        summary = (
-            "Save preview changes (2):\n"
-            "- Modified: homeassistant/configuration.yaml\n"
-            "- Added: homeassistant/packages/live_harness.yaml"
-        )
-        ctx.write_state(
-            {
-                "last_run_at": ctx.utc_now(),
-                "last_status": "success",
-                "last_action": "save_preview",
-                "last_message": "Harness HA to Git preview finished.",
-                "last_details": [*details, "Harness HA to Git preview finished."],
-                "last_save_preview": summary,
-                "last_save_diff": diff,
-                "last_save_diff_generated_at": ctx.utc_now(),
-                "last_save_preview_commit": "harness-save-preview",
-                "last_save_preview_fingerprint": "harness-save-preview-fingerprint",
-                "last_save_preview_warnings": [],
-                "last_save_preview_paths": [path, second_path],
-                "last_save_preview_conflicts": False,
-                "last_save_preview_conflict_paths": [],
-                "last_save_commit_subject": "Harness save preview",
-                "save_preview_resolutions": {},
-                "save_preview_selected_paths": [],
-            }
-        )
-
-    def _write_apply_complete(self, ctx, details):
-        ctx.write_state(
-            {
-                **state_store.APPLY_PREVIEW_CLEAR_UPDATES,
-                "last_run_at": ctx.utc_now(),
-                "last_status": "success",
-                "last_action": "apply",
-                "last_message": "Harness Git automation applied to HA.",
-                "last_details": [*details, "Harness Git automation applied to HA."],
-                "post_apply_save_recommended": True,
-            }
-        )
-
-    def _write_save_complete(self, ctx, details):
-        ctx.write_state(
-            {
-                **state_store.SAVE_PREVIEW_CLEAR_UPDATES,
-                "last_run_at": ctx.utc_now(),
-                "last_status": "success",
-                "last_action": "save",
-                "last_message": "Harness live HA changes committed to Git.",
-                "last_details": [*details, "Harness live HA changes committed to Git."],
-                "post_apply_save_recommended": False,
-            }
-        )
 
     def _write_deleted_devices_preview(self, ctx, details):
         tree = self._deleted_devices_tree("preview")
@@ -753,10 +620,7 @@ class HarnessScenarioController:
     def _normalize_action(self, action):
         action = str(action or "").replace("-", "_")
         if action not in {
-            "preview",
-            "save_preview",
-            "apply",
-            "save",
+            "native_prepare", "native_confirm_selection", "native_preview", "native_save", "native_apply",
             "deleted_devices_preview",
             "deleted_devices_delete",
             "deleted_devices_confirm",
@@ -812,13 +676,13 @@ class DevHarnessContext(app_context.AppContext):
         return self.fake_supervisor.call("POST", "/core/restart")
 
     def core_reload_yaml(self):
-        return self.fake_supervisor.call("POST", "/core/reload")
+        return super().core_reload_yaml()
 
     def core_reload_lovelace(self):
         return self.fake_supervisor.call("POST", "/core/reload_lovelace")
 
     def core_reload_themes(self):
-        return self.fake_supervisor.call("POST", "/core/reload_themes")
+        return super().core_reload_themes()
 
     def create_ha_backup(self, name_prefix, backup_location=None):
         return self.fake_supervisor.call("POST", "/backups/new/full")
@@ -836,17 +700,6 @@ class DevHarnessContext(app_context.AppContext):
                 "stale": policy != "fresh", "backup": {"slug": "harness-fresh"} if policy == "fresh" else None,
                 "max_age_hours": self.harness_controller.backup_max_age_hours}
 
-    def run_preview_job(self, preview_backup_mode="normal", lock_acquired=False):
-        return self.harness_controller.run_job(self, "preview", lock_acquired=lock_acquired, preview_backup_mode=preview_backup_mode)
-
-    def run_save_preview_job(self, lock_acquired=False):
-        return self.harness_controller.run_job(self, "save_preview", lock_acquired=lock_acquired)
-
-    def run_apply_job(self, backup_mode="normal", lock_acquired=False):
-        return self.harness_controller.run_job(self, "apply", lock_acquired=lock_acquired, backup_mode=backup_mode)
-
-    def run_save_job(self, commit_subject=None, lock_acquired=False):
-        return self.harness_controller.run_job(self, "save", lock_acquired=lock_acquired, commit_subject=commit_subject)
 
     def run_deleted_devices_preview_job(self, lock_acquired=False):
         return self.harness_controller.run_job(self, "deleted_devices_preview", lock_acquired=lock_acquired)
@@ -907,30 +760,6 @@ class DevHarnessContext(app_context.AppContext):
             self.harness_controller.backup_max_age_hours = int(hours)
             self.harness_controller.backup_policy = policy
             return {"ok": True}
-        if route == "/__dev_harness__/seed-internal-ids":
-            config = self.internal_ids_config_dir()
-            storage = config / ".storage"
-            z2m = config / "zigbee2mqtt"
-            storage.mkdir(parents=True, exist_ok=True)
-            z2m.mkdir(parents=True, exist_ok=True)
-            (storage / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
-                {"id": "11111111111111111111111111111111", "entity_id": "switch.fixture", "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-            ]}}))
-            (storage / "core.device_registry").write_text(json.dumps({"data": {"devices": [
-                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "identifiers": [["mqtt", "zigbee2mqtt_0x00124b00226b31f8"]], "name": "fixture_remote"}
-            ]}}))
-            (z2m / "state.json").write_text(json.dumps([{"ieee_address": "0x00124b00226b31f8", "friendly_name": "fixture_remote"}]))
-            (config / "automations.yaml").write_text("""- id: 'fixture'
-  alias: Fixture action
-  triggers: []
-  conditions: []
-  actions:
-  - type: turn_on
-    device_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    entity_id: '11111111111111111111111111111111'
-    domain: switch
-""")
-            return {"ok": True}
         if route == "/__dev_harness__/arm":
             return self.harness_controller.arm(_first(body, "action"), _first(body, "gate") or "running")
         if route == "/__dev_harness__/release":
@@ -976,6 +805,46 @@ def _first(body, name):
     return value[0] if isinstance(value, list) else value
 
 
+class NativeHarnessWorkflow(NativeWorkflow):
+    """Real Git and filesystem adapter, with only a test scheduling gate."""
+    def __init__(self, ctx):
+        super().__init__(ctx.data_dir / "native", ctx.dev_harness_root,
+                         ctx.dev_harness_root / "remote.git")
+        self.controller = ctx.harness_controller
+        ctx.fake_supervisor.allow_native_validation = True
+        self.save.checkpoint = self.save_checkpoint
+        def apply_checkpoint(phase):
+            self.controller.wait_native("native_apply", phase)
+            if phase == "validating":
+                with self.controller._lock:
+                    fault = self.controller._gates.get(("native_apply", "fail-validation"))
+                    if fault and fault.get("armed"):
+                        fault["armed"] = False
+                        ctx.fake_supervisor.core_check_failures = 1
+        self.apply.checkpoint = apply_checkpoint
+
+    def save_checkpoint(self, phase):
+        self.controller.wait_native("native_save", phase)
+        if phase == "published":
+            with self.controller._lock:
+                fault = self.controller._gates.get(("native_save", "lost-response"))
+                if fault and fault.get("armed"):
+                    fault["armed"] = False
+                    raise RuntimeError("Fixture lost response after remote accepted Save; Inspect publication")
+
+    def prepare(self, options):
+        self.controller.wait_native("native_prepare")
+        return super().prepare(options)
+
+    def confirm(self, payload):
+        self.controller.wait_native("native_confirm_selection")
+        return super().confirm(payload)
+
+    def preview(self, options=None, exact_paths=None):
+        self.controller.wait_native("native_preview")
+        return super().preview(options, exact_paths=exact_paths)
+
+
 def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
     if root is None:
         root = tempfile.mkdtemp(prefix="ha-ops-dev-harness-")
@@ -985,6 +854,7 @@ def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
         explicit = True
         Path(root).mkdir(parents=True, exist_ok=True)
     ctx = DevHarnessContext(root, host=host, port=port)
+    ctx.native_workflow = NativeHarnessWorkflow(ctx)
     ctx.dev_harness_keep_root = bool(keep_root or explicit)
     return ctx
 

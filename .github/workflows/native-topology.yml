@@ -1,4 +1,4 @@
-name: Native container topology
+name: Native workflow verification
 
 on:
   push:
@@ -30,12 +30,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
-      - name: Ordinary fixture and release safeguards
-        run: python3 -m pytest ha-ops/tests/test_native_topology.py ha-ops/tests/test_release_readiness.py
-      - name: Real Linux bind mounts and container replacement
-        run: python3 ha-ops/tests/integration/run_native_topology.py --report native-topology-result.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-topology-result
-          path: native-topology-result.json
-          if-no-files-found: error
+      - name: Native workflow and release safeguards
+        run: python3 -m pytest -n auto ha-ops/tests

@@ -1,490 +1,251 @@
 # Testing HA Ops
 
-## Continuing selective test work
-
-The canonical push gate is `dev/selective_pre_push.py`; the older diagnostic
-`dev/test_plan.py` `run_plan` API is not that gate. Its historical cache comments
-must not be applied to the canonical receipt workflow described below.
-
-Collection generates concrete test membership. Reviewed file rules determine
-semantic coverage; AST reverse dependency categories only add coverage after a
-path has authority. A fingerprint, collected importer, or empty AST `unknown`
-list does not qualify a new semantic input or a receipt. Exact shared server,
-built UI, dependency and runtime inputs intentionally select every current
-category while retaining **selective** mode and actual changed-path reasons.
-A large unpublished history can therefore legitimately select all categories.
-A later Reset-only source change retains its narrow Reset/backend boundary and
-excludes Logs. Historical unknown-path and duplicate helper diagnostics were
-policy gaps; regenerate the current plan rather than carrying their counts
-forward. New unsupported modules, data, browser scripts or workflows require
-review; there is no automatic full fallback. Full selection is an explicit choice.
-
-For continuation from a clean context:
-
-1. Work in the intended checkout; isolate concurrent work in separate worktrees.
-   Freeze the exact implementation before collection or execution. Do not mix
-   evidence or changes from another worktree or a later source snapshot.
-2. Obtain actual hook records (local ref/SHA and advertised remote ref/SHA), then
-   run `python3 dev/selective_pre_push.py --plan-only --records FILE`. This freshly
-   collects membership and unions **every unpublished commit**, including reverted
-   intermediate paths, plus index, worktree and untracked layers. A final tree
-   diff or an assumed remote-tracking base is insufficient.
-3. Inspect `plan.json` errors, concrete decisions and category reasons. Use
-   `python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_selective_pre_push.py`
-   for policy regressions. A zero-error plan proves selection only; it does not
-   prove test execution, platform qualification, or successful publication.
-4. Execute through the canonical gate and satisfy the unchanged release gate and
-   relevant platform sections below. Only the reviewed complete Reset category
-   currently has production receipt qualification. Reviewed exclusive resource selections run sequentially in the cached Linux
-   wrapper with one worker; ext4 selections use ordered allocation/bytes/inodes
-   support recipes, with allocation recreation. These execution-only routes have
-   no receipt authority; host jobs/skips cannot qualify Linux,
-   original App image, browser, or PID1 obligations. Keep immutable source,
-   runtime and fixture identities with evidence; changed recipes require new proof.
-
-Known traps and their durable guards:
-
-| Trap | Required handling and repository evidence |
-| --- | --- |
-| Timed faulthandler SIGSEGV trigger | Disable timed dumps while retaining fatal handling; see [protected runner regressions](ha-ops/tests/test_test_runner_guard.py) and supervisor rules below. |
-| Passed test body with interrupted/red controller | Require final machine/controller accounting, exit, cleanup and all phases; `test_strict_receipt_controller_rejects_invalid_finalization` and `test_strict_receipt_machine_rejects_partial_false_success` in [selective tests](ha-ops/tests/test_selective_pre_push.py). |
-| Background Reset work races state 304/305 injection or temporary cleanup | Join all recorded workers first; see `BackgroundJobOwner` and Reset lifecycle regressions in [server tests](ha-ops/tests/test_server.py). |
-| Nested pytest inherits configuration/environment or competes with ordinary tests | Preserve protected child isolation, at most ten ordinary workers and the later at-most-two-worker isolated phase; [planner tests](ha-ops/tests/test_test_plan.py) and `test_ordinary_finishes_before_all_nested_timing_families`. |
-| Empty AST unknown list, external/editable/shadow imports | Positive bounded input/runtime qualification remains mandatory; `test_closed_literal_source_requires_positive_qualification` and `test_receipt_admission_requires_closed_runtime_influence`. |
-| Reset receipt generalized to other tests/platforms | The filtered immutable Reset input/profile requires both inner canonical and outer isolation proof; see `dev/test_receipt_linux.py`, `dev/test_receipt_reset_policy.json` and the receipt section below. |
-| FIFO or oversized cache/policy/source input hangs | Keep bounded regular-file reads; `test_nonregular_receipt_evidence_rejected_in_bounded_owned_child` and `test_qualified_policy_and_sources_use_strict_bounded_owned_child_reads`. |
-| Source staging outside the known ignored repository contour | Keep owned staging inside the wrapper checkout, never a macOS `/var` alias or foreign worktree; `test_qualified_source_stage_is_owned_inside_wrapper_repository`. |
-| Empty controlled Git template removes normal exclude support | Retain `.git/info/exclude`; `test_clean_git_template_preserves_normal_owned_info_exclude`. |
-| Host terminal variables churn a Linux receipt | Bind actual Linux execution environment/tool identity; `test_fixed_linux_runtime_ignores_unused_host_terminal_env_and_git_config`. |
-
-## Protected normal test execution
-
-Use `python3 dev/test_runner.py -- <pytest arguments>` for normal host tests.
-Pre-push uses `dev/selective_pre_push.py` to collect current concrete membership,
-explain affected categories and execute only those categories. Actual hook ref
-records cover every unpublished commit plus index, worktree and untracked layers.
-Unknown semantic inputs and unverified bases block with an explanation. Inspect evidence with `--plan-only --records FILE`; explicit
-`HA_OPS_PRE_PUSH_MODE=full` (or `--full`) selects the complete inventory.
-No automatic full-suite fallback is used. Selected complete categories automatically
-reuse applicable canonical success receipts from the private Git-common directory
-`ha-ops-test-receipts-v1/latest.json`. A miss executes that category through the
-same protected runner. `result.json` explains reused/executed categories, misses,
-and skipped/not-proven evidence; plan-only never creates successful proof.
-
-Receipts bind exact current node metadata/membership, category source and fixture/
-import closure, all common tracked/untracked source/config/data inputs (including
-uncollected helpers and global hooks), file presence/type/mode, scheduler/runner
-code, effective child environment digest, runtime/packages/executable identity,
-Git configuration digest and the actual host phase/worker profile. Independently
-collected unrelated test modules outside the closure do not invalidate a category.
-Raw environment values are never stored. Any unresolved node/runtime dependency
-influence refuses receipt admission; an unknown-influence label alone cannot bind
-external/ignored filesystem data, dynamic imports or process/network behavior.
-An empty lexical `unknown` list also grants no authority: imports may resolve to
-external startup, editable or shadow modules whose mutable inputs are unbounded.
-A separate positive reviewed execution/input qualification is required. The reviewed Reset profile uses the existing cached immutable Linux image through
-the owned wrapper. It copies only the bound input namespace, uses a read-only root
-and source mount, separate owned tmp/output, no network/devices/privilege, fixed
-Python/Git environment and fixture identity, and requires absent default `/data`.
-The reviewed source policy pins the full App, both mixed modules, Reset fixture
-and instrumentation. Any covered source, membership, global fixture/config or
-image change refuses qualification until reviewed again. Both original inner
-canonical machine/controller and outer isolation, exit/OOM/cleanup must pass.
-Other production categories remain ineligible. The explicitly qualified disposable mechanism test injects
-unit-only authority and does not establish production eligibility.
-Such categories still execute on each invocation. The AST inventory has no lexically closed real category. Positive qualification
-is therefore separate and restricted to the reviewed complete Reset category;
-other unknown categories continue to execute without reusable proof. Explicit local `python3 dev/selective_pre_push.py --verify-category CATEGORY`
-collects and verifies every current ID in a known collected category. Only Reset
-can populate its already qualified receipt; resource categories use execution-only
-Linux/ext4 routes with exact machine/controller/cleanup evidence. This option is exclusive with hook records/full mode and grants no push
-approval; actual hook change-basis/unknown/resource blockers remain mandatory.
-The profile requires the reviewed image already cached and the existing VM ready;
-it never installs, starts a VM, builds or pulls. Platform/ext4/browser/PID1 proof
-is not implied. Unrelated collected test modules outside the dependency closure
-are physically excluded from this profile's copied input. Runner, release and virtualization
-categories remain ineligible because their checkout/controller dependencies need
-separate qualification; they still execute. Other required platform routes and
-all unknown/unmapped unsafe selection errors remain blocking before receipt lookup.
-The execution-only adapter in `dev/test_execution_linux.py` predeclares selected
-ownership separately from mandatory repeated ext4 support. Unexpected isolated
-skips fail; the original-App receiver and intentionally unsupported SSH readback
-combination remain explicitly not proven when skipped. Generic Linux proof does
-not satisfy original-App, browser, PID1, or separately opt-in migration-review ext4
-obligations. No execution-only route looks up or creates a receipt.
-
-Only original final passed/completed controller evidence with strict integer
-zero statuses and exact all-passed setup/call/teardown and worker collections
-can create a receipt. Skips/xfails and legacy summaries never qualify. Publication
-occurs atomically only after the entire selective invocation succeeds and inputs
-remain fresh; later failure preserves earlier independent receipts. The bounded
-index retains latest per-category bindings and shared referenced original JSON
-evidence, pruning obsolete owned blobs on replacement. Corrupt, unsupported,
-missing or symlinked evidence is a miss/block. Delete only this exact owned cache
-to clear receipts; source/runtime/profile updates invalidate them automatically.
-This local integrity check is not an attestation against its owner. Original runner
-artifact directories retain their existing explicit-cleanup policy.
-Ordinary jobs use the bounded cap (at most ten workers), followed by a separate
-at-most-two-worker phase for `test_test_runner_guard.py`, `test_test_plan.py` and
-`test_selective_pre_push.py`. Exact machine accounting rejects missing, duplicate,
-unexpected, failed and xfail outcomes. Host skips are recorded as not proven;
-existing Linux/ext4/runtime/browser/PID1 obligations remain separate.
-Semantic categories are a reviewed coverage boundary, not arbitrary dynamic
-runtime dependency inference. New unsupported boundaries require a reviewed rule
-or explicit full selection. Release checks remain unchanged. The runner forces
-`faulthandler_timeout=0` after configuration, environment and CLI overrides,
-keeps fatal faulthandler enabled, and disables xdist worker restarts and known
-retry plugins. Selectors, worker count, capture and pytest exit semantics remain
-pytest's. The pinned development dependencies are required. CLI `@file` arguments
-(one argument per line) and the positional `--` terminator are supported.
-Config/PYTEST_ADDOPTS terminators or argument files, `-o addopts=...`, disabled
-required plugins, disabled autoload and retry options are refused with exit 2.
-
-The external POSIX supervisor has a 1800-second whole-run deadline; an explicit
-positive finite `--deadline SECONDS` before the runner's `--` changes it.
-Timeout/interrupt stops only the owned process group with bounded TERM/KILL and
-pipe draining; it never requests a timed frame dump. A direct child's negative
-raw returncode identifies its signal. Docker client status, container ExitCode
-and OOMKilled are separate observations; exit 137 alone proves no signal.
-SIGKILL cannot provide a final child traceback. Owned leader PID/PGID identify
-only that invocation and never authorize later signaling of recycled IDs. Signal,
-reap or capture refusal remains red with bounded errors and independent cleanup
-and finalization attempts; cleanup is recorded incomplete/unknown when unproven. Progress is the last observed
-terminal milestone, not proof of the exact crashing test. Detached host sessions
-are outside process-group containment; the Linux container adds an ownership
-boundary. This prevents the reproduced timed-dump trigger on these paths, not
-arbitrary native memory defects or test code directly calling faulthandler.
-
-After reaping the leader, the supervisor nonblockingly reaps already exited
-adopted children only in that invocation's exact process group. Descendant exit
-statuses never replace the leader's raw status. A shared 4096-syscall/one-second
-reaping budget bounds both post-leader and final cleanup; exhaustion or refusal
-remains red with incomplete/unknown cleanup. A group still present after the
-initial drain remains red even if later owned cleanup succeeds.
-
-The Linux subreaper regression runs in a fresh disposable child. Mandatory real
-PID1 qualification separately invokes
-`python3 ha-ops/tests/test_test_runner_guard.py --owned-zombie-pid1 /workspace/output/owned-zombie-proof`
-as the disposable container's init process through the development wrapper's
-diagnostic command path. It asserts actual PID1 adoption, zombie state and exact
-PGID before reaping, ordinary/zombie success, live-descendant failure and a
-foreign child's untouched status. Nested pytest alone does not qualify PID1.
-
-Each run prints a unique private evidence directory under
-`dev/virtualization/.local/diagnostics` (override with `--artifacts PATH` on the
-host). Its atomic manifest records running/final status, deadline, raw status,
-versions and capture limits. Separate stdout/stderr prefix files retain at most 1 MiB
-each, with separate 64 KiB redacted `.tail.log` files retaining final progress;
-capture keeps draining after the prefix cap. Console writes are nonblocking and
-continue independently of file limits; stalled sinks drop output without queues
-or writer threads, and the manifest records written/dropped byte counts. Initial
-path notices and final error notices follow the same bounded console policy. Redaction keeps finite per-stream key/separator/quoted-value state across reads
-and lines, including pretty JSON, blank gaps and unfinished quotes. Lines over
-8 KiB quarantine the unresolved remainder of that stream instead of releasing
-possible credentials; unresolved structured/block credential values use the same
-conservative omission. The manifest records this quarantine. Other streams remain
-independent. Complete quoted/keyed password/token/secret/API-key values, Authorization
-Bearer/Basic credentials are redacted before console and files. URLs containing
-userinfo or any recognized credential label anywhere in their raw region are
-omitted whole; ordinary credential-free URLs and surrounding progress remain.
-Arbitrary unlabelled secrets
-cannot be recognized, so use fixture-only inputs. No environment dump is stored.
-Both successful and failed evidence is retained until explicit exact-run cleanup;
-a later run never overwrites it. To remove one reviewed run, remove only its
-printed directory. No automatic retention daemon or broad cleanup is used.
-
-`ha_ops_dev.py run` recognizes `python[3[.VERSION]] -m pytest`, `pytest`, and the
-canonical runner, optionally preceded by `env NAME=VALUE ...`, and applies the
-same policy on ordinary and ext4 routes. It preserves fixture Git identities
-and stores nested evidence on the writable output bind, copying it before owned
-fixture deletion. Unsupported env flags are refused. Outer container logs are
-captured with bounded storage before exact owner-checked removal, including wait
-failure. Arbitrary shell/Python commands are explicit diagnostic opt-outs with
-only the outer container watchdog/evidence. Raw `python3 -m pytest` outside this
-wrapper is also an explicit diagnostic opt-out. The specialized original-App
-runtime qualification harness retains its separately pinned exact-profile
-contract; it is not covered by this canonical-runner guarantee.
-
-Unexpected ordinary crash or hang blocks delivery. Autonomously read the
-preserved output, last progress, raw status, versions and effective configuration;
-isolate test/config/runtime/product versus diagnostic causes with a minimal
-independent reproducer and controls. Check authoritative Python/pytest upstream
-bugs and the project's Backlog, then propose and implement an evidence-backed
-remedy within the agreed scope, including a test rewrite, config/runtime change
-or product fix when supported. Wider outcome changes need user agreement.
-Logging and stopping alone does not finish triage. Never retry until green,
-skip/xfail, raise timeouts or globally label crashes expected to bypass analysis.
-Only an explicitly named isolated crash/stress fixture may pass after its parent
-asserts the intended child's status and retained evidence. There is no global
-expected-crash switch.
-
-## Reset Git State recovery
-
-The portable regressions in `test_server.py` reproduce the published A / forced
-sibling B divergence and the exact legacy Reset ledger (accepted generation 304,
-current generation 305). They exercise actual HTTP/shared WebSocket dispatch,
-clean and service-branch checkouts, durable local recovery refs, explicit service
-leases, restart checkpoints, lost push acknowledgment, races, and dirty-file
-refusals. `test_client_contract.py` covers exact admission and stale ownership;
-`test_preview_decisions.py` covers restart/update decision expiry.
-
-For rendered proof, start `ha-ops/tests/browser/reset_git_state_fixture.py` with
-all four fixture Git identity variables below. It prints a disposable localhost
-URL and uses the rebuilt shipped bundle and actual production Reset worker.
-Run the async function in `ha-ops/tests/browser/reset-git-state.mjs` through the
-configured shared-profile Playwright MCP `browser_run_code`, replacing only its
-fixture URL and external artifact directory placeholders. It records/closes its
-own tab, checks native confirmation and disabled styles, executes recovery,
-verifies actual Git/live bytes, and reloads with empty decisions. The fixture's
-case/gate/proof routes are registered only in that test process. Stop its owned
-process after verification; SIGTERM removes only its own temporary root.
-
-```sh
-GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-PYTHONDONTWRITEBYTECODE=1 python3 ha-ops/tests/browser/reset_git_state_fixture.py
-```
-
-The foreman owns the final isolated Linux matrix. No live HA or configured
-production remote is a test target.
-
-## Dormant folder discovery (6.19)
-
-Use `test_native_scope.py` for state-only discovery admission, canonical prefix
-rules, empty drafts, cancel/reopen, token independence and selected publication.
-The retained legacy families synthesize old records in test-only constructors
-to preserve explicit recovery/streaming/forgery coverage; public automatic scope
-construction is retired. `test_native_apply_integration.py -k discovery_pending`
-proves intentional selected Git restore from divergent or absent live folders
-without prior HA Save, full owner/mode/parent metadata, and unchanged siblings
-and remote. Reviewer regressions also cover mixed Git/HA keeps, selected Git
-delete with surviving unselected siblings, absent excluded scaffolds for deeper
-re-inclusion, explicit policy re-review after lifecycle and offline/empty first
-setup with zero remote observations. Linux allocation/ownership proof is mandatory; host skips are not
-qualification.
-
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  env GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-      GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-  python3 dev/test_runner.py -- -p no:cacheprovider -q \
-    ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_apply_integration.py
-/Users/purportex/Applications/Playwright/bin/playwright-node \
-  ha-ops/tests/browser/folder-scope.mjs
-```
-
-The browser flow serves the rebuilt shipped bundle and an actual qualified
-Linux discovery store through an owned localhost relay. It uses the dedicated
-persistent profile, records/cleans owned tabs, checks mixed parents and Space,
-reload/restart/cancel, empty file consent, independent auth entry, visible
-disabled controls and desktop/mobile rendering. See
-[native-scope.md](ha-ops/docs/native-scope.md) for the contract and fixture
-instructions. No live HA writes or production native dispatch are used.
-
-## Dormant native Apply candidate (6.18)
-
-Use the existing isolated Linux runner; no live HA services or configured remotes:
-
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  python3 dev/test_runner.py -- -p no:cacheprovider -q \
-  ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_apply_integration.py
-```
-
-These tests compose actual native Git, Preview, disk, operation, recovery and
-service stores, authenticated HTTP and owned process fixtures. The opt-in
-`ha-ops/tests/browser/native_apply_fixture.py` exposes the same qualified Linux
-participants to an externally owned localhost browser relay while the fixture's
-Core/App processes are stopped. It never enables the production listener.
-The opt-in `test_native_apply_ext4.py` runs only in the runner's isolated
-allocation profile, attempt zero. It measures composed Apply allocation peaks,
-large compatible merge and compensation, kernel ENOSPC/EIO at generation, stage,
-pre-intent, durable-intent and effect/ACK boundaries, and actual process exits. Default host skips do not constitute ext4 qualification. Integration tests
-separately exercise repeated successor retirement, per-resource cleanup retries,
-reviewed close process death, authenticated fresh-process cleanup, namespace
-replacement refusal and no-effect abandonment across initial/reused lifecycle,
-null/owned pins and own zero-command participants. Real process exits also cover
-unclaimed draft capsules before/after namespace binding and accepted command
-restart/update takeover before explicit settlement. Deterministic concurrent
-claim/cleanup orderings, exclusive fresh namespace creation and required-parent
-metadata drift are covered by the Apply integration group.
-See [native-apply.md](ha-ops/docs/native-apply.md) for the lifecycle and evidence
-boundary; record actual final snapshot results before delivery.
-
-## Dormant service lifecycle (6.16)
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_services.py
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_server.py -k 'retained_mqtt or declares_mqtt'
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_services.py
-```
-
-The focused portable suite checks full frozen inventory, ordering, original
-stopped preservation, partial failures, independent recovery, distinct bounded
-readiness/recovery mode, lost acknowledgment/evidence and real process crash,
-reopen and competing flock behavior. MQTT checks prove per-invocation availability
-and zero client commands for invalid service responses. Fixture adapters supply
-normalized observations/evidence; they do not qualify real Supervisor receipts,
-live readiness or production timeout enforcement. Reopen never auto-resumes.
-See [the dormant contract](ha-ops/docs/native-services.md). The foreman owns
-the isolated Linux and final repository gates; no live HA verification is needed.
-
-## Original installable App runtime (6.14)
-
-Use the commands and exact profile in
-[native-runtime.md](ha-ops/docs/native-runtime.md) for Alpine runtime proof.
-The Debian development image does not qualify the App's tools or libraries.
-The runtime runner retains original `/app` and client tools, supplies only
-hash-pinned pure Python pytest dependencies, and puts remote server tooling in
-an isolated receiver sidecar. Its reports fail on unexecuted required tests and
-cleanup failures. Named groups bind collection and completed JUnit identities to
-`dev/virtualization/runtime-required-cases.json`; changing the reviewed matrix
-requires an explicit manifest diff and pinned hash update. Every run extracts
-fresh, closed, hash-reviewed test dependencies and preserves unknown old caches.
-Native remains dormant; architecture support and step-24
-activation require the corresponding executed runtime matrix.
-
 Run commands from the repository root with the dependencies pinned in
-`requirements-dev.txt` (pytest 8.4.2, pytest-xdist 3.8.0, and PyYAML 6.0.3).
+`requirements-dev.txt` (pytest 8.4.2 and pytest-xdist 3.8.0).
 
-## Full verification
-
-```sh
-python3 dev/test_runner.py -- -n auto \
-  --ignore=ha-ops/tests/test_test_runner_guard.py \
-  --ignore=ha-ops/tests/test_test_plan.py ha-ops/tests && \
-python3 dev/test_runner.py -- -n 2 \
-  ha-ops/tests/test_test_runner_guard.py ha-ops/tests/test_test_plan.py
-```
-
-For the isolated Linux runner, pass fixture-only Git identities explicitly and
-release successful pytest temporary directories during the run. This avoids
-relying on the host Git configuration or accumulating old fixtures on tmpfs:
+## Publication hook and verification selection
 
 ```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  env GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-      GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-  python3 dev/test_runner.py -- -n 2 -p no:cacheprovider \
-    -o tmp_path_retention_policy=failed \
-    --ignore=ha-ops/tests/test_test_runner_guard.py \
-    --ignore=ha-ops/tests/test_test_plan.py ha-ops/tests \
-    -k 'not test_clean_git_checkout_imports_server and not test_generated_frontend_bundle_has_narrow_whitespace_check_exception' && \
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  env GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-      GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-  python3 dev/test_runner.py -- -n 2 -p no:cacheprovider \
-    -o tmp_path_retention_policy=failed \
-    ha-ops/tests/test_test_runner_guard.py ha-ops/tests/test_test_plan.py
+python3 -m pytest -n auto ha-ops/tests
 ```
 
-The read-only runner input intentionally excludes `.git`. Run the two tests
-that inspect the actual repository from the host checkout instead:
-
-```sh
-python3 dev/test_runner.py -- -p no:cacheprovider -q \
-  ha-ops/tests/test_server.py::ServerTests::test_clean_git_checkout_imports_server \
-  ha-ops/tests/test_server.py::ServerTests::test_generated_frontend_bundle_has_narrow_whitespace_check_exception
-```
-
-The pre-push hook selects explained affected categories from this suite. Focused
-groups below shorten the development feedback loop; they do not replace that gate. `-n auto` already
+The pre-push hook runs this entire suite when a push is authorized. For local
+development, review and commit, select proofs from acceptance criteria, failure
+class and changed dependencies under the global verification policy; reuse
+applicable recorded evidence. A full run needs an explicit impact reason. `-n auto` already
 uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
-## Diagnostic inventory and conservative plans
+## Durable Roll Back outcome in Vaadin
 
-`dev/test_plan.py` generates the authoritative concrete node/area/dependency map
-from actual pinned pytest collection. No maintained table of per-file counts is
-a coverage inventory. The map includes every original parametrized ID, active
-fixture provider chains, local AST import closure, source/config/data hashes (including documentation and images) and
-explicit unresolved influences. This older diagnostic planner is not the pre-push
-selector; its full fallback is diagnostic only. Active local pytest hooks contribute to every
-node's provenance, and actual discovered items are checked against final
-collection so silent plugin removal cannot shrink the inventory. It is deterministic for unchanged inputs.
+The Roll Back panel observes the existing authenticated command journal as soon
+as its one request is sent, independently of the POST/WS acknowledgement. The
+receipt joins the exact Roll Back command ID and `recovery_owner` to the original
+Apply record. A successful child request uses that original record's exact
+stored outcome, including the Core disposition; generic child success text is
+insufficient. Reload reconstructs the same join from current recovery or the
+identity-bearing terminal Apply status. Missing/pruned/mismatched records and
+`failed_unknown` remain unconfirmed. An interrupted request with a durable
+original resolution displays the two outcomes separately.
 
-```sh
-artifacts=$(mktemp -d)
-python3 dev/test_plan.py collect --output "$artifacts/map.json" --artifacts "$artifacts/collection"
-python3 dev/test_plan.py plan --map "$artifacts/map.json" --base origin/main --output "$artifacts/plan.json"
-python3 dev/test_plan.py run --map "$artifacts/map.json" --plan "$artifacts/plan.json" --artifacts "$artifacts/execution"
-```
+Select the `test_rollback_*` cases in `test_native_ui.py` for actual production
+component/App methods with a permanently unresolved POST, temporary/hung state
+reads, terminal/error receipts, reload, stale revisions/responses, changed
+owners, session/auth failures and detach. They assert one mutation, journal-led
+pending settlement and no automatic retry/Inspect/Core check. Same-owner
+unconfirmed receipts keep the Vaadin Roll Back control visibly disabled after a
+lost response; a proven App refusal retains its actual reason. A bounded correlated marker on the
+existing pre-claim 409 response uses the App snapshot and exact request/owner/
+generation. Gateway errors, untrusted shapes and observer detach remain unknown;
+any contradictory child record keeps the sent request fenced. The existing
+small/large display transport, storage control and command-claim proofs remain
+applicable. `test_native_apply_status_projects_exact_durable_owner_identity`
+checks the additive read-only status identity and deterministic timestamp tie.
 
-`--base` is an existing local commit/ref; without it, the planner verifies the
-configured upstream and uses its merge base, including **all** unpublished
-commits plus staged, unstaged and untracked paths. It never defaults to `HEAD^`.
-Rename endpoints, deletions and unpublished changes later reverted also
-participate. Committed, staged and unstaged layers are unioned independently;
-dirty restoration cannot cancel an unpublished/index change. Every ID has an inclusion/exclusion
-reason. Missing bases, stale maps, unknown paths, dynamic imports (including aliases), wildcard imports, runtime calls
-(filesystem/process/HTTP/Git/environment) and other unresolved influences expand selection to full.
-Stale maps must be recollected before execution. Saved decisions and their
-current Git basis are recomputed, and a fresh full-scope collection before
-dispatch detects environment-driven changes to the complete test universe. Inventory/plan success means
-selection evidence only; it is never a passed test run.
+The parent owns one nonoverlapping baseline read at a time. It aborts a read
+wait after five seconds, retries temporary failures at the existing two-second
+interval and stops automatic reads on authorization refusal or detach. Protected
+session establishment precedes state reads/control enabling. A healthy ingress
+WS remains healthy when its independent observation GET fails. Lifecycle status
+refresh delegates to this same reader. These are observer bounds: no elapsed
+time declares the server operation failed or authorizes another mutation.
 
-The first scheduler supports qualified independent **host** jobs only. It uses
-one protected runner invocation at a time with explicit xdist `worksteal` argv,
-workers = min(available CPU, selected work, qualified host cap 10). Affinity is
-used when available; the CPU-count fallback and chosen count are recorded.
-The cap reuses the host independent-disposable-fixture qualification below;
-it does not qualify arbitrary filesystem or platform work. A repository resource
-lock prevents overlapping scheduler invocations. Parent `PYTEST_ADDOPTS` is
-cleared only in owned children; bytecode writes are disabled there and
-generated `__pycache__`/`.pyc` files are consistently excluded from change inputs; configured filters and any deselection are
-refused. Exact original selectors are split into sequential disjoint batches
-of at most eight files, each at most 64 KiB of UTF-8 bytes.
+The earlier Lab Roll Back reached the durable terminal result after 18.530 s.
+The browser probe waited 18 s. In the installed repeat, one real protected
+Roll Back settled after an injected 8-second browser acknowledgement timeout
+and a transient state read failure. Vaadin read the exact journal result and
+showed it again after reload, with one mutation total and zero POSTs on reload.
+The final normal HTTP adapter delta has a focused actual-handler-to-client test.
+See the [qualification ledger](docs/native-mvp-lab-qualification.md) for exact
+file/Core readbacks and when to repeat each proof. The full suite remains the
+publication gate.
 
-Small semantic rules in `dev/test_plan_rules.json` assign resource profiles;
-concrete test membership is generated. Unmatched work is unknown/blocked, and
-conflicting applicable profiles are unqualified/blocked. API-derived calls such
-as `os.statvfs` additionally require an exclusive resource profile regardless
-of the test's name. Resource symbols are traced across the entire local
-test/fixture/plugin dependency closure, including callable assignments and
-helper indirection; a broad host family cannot override that requirement.
-Unresolved wildcard imports, dynamic loaders, reflective dispatch and
-ambiguous/missing source provenance also force an unqualified blocked profile
-through every test/fixture/plugin dependency. Literal dynamic loads are
-conservatively blocked in this stage; an ordinary host family cannot certify
-their resource use. The owned infrastructure uses static imports and explicit
-attribute access so it requires no resource-uncertainty exemption.
-Unknown runtime-call influence is stored once per source category, with a
-shared `source_analysis` table for provenance rather than duplicating every
-call name through every test. Only the portable planner infrastructure family currently
-has an explicit default host qualification. A separately qualified disposable
-fixture project may pass `collect --rules relative/rules.json`; its semantic
-rules are fingerprinted inside that repository and cannot remove platform
-proofs or exceed the host cap. Capacity/statvfs/ENOSPC/inode and
-exclusive-volume work is blocked pending a qualified exclusive-volume route;
-separate tmp directories never qualify that route. Linux, ext4, original-App
-runtime, browser and PID1 requirements remain explicitly incomplete. Required
-profiles are never satisfied by host skips. Consequently this first-stage `run`
-returns nonzero/incomplete even when all dispatched host jobs pass; inspect
-`host_status`, `blocked`, `required_proofs`, and each retained job's manifest and
-full machine-readable setup/call/teardown records. Failed, skipped, duplicated,
-missing, interrupted or timed-out outcomes cannot qualify. There is no receipt
-reuse. Source/test/config changes invalidate saved maps and plans; recollect
-after refresh, restart or version changes rather than resuming stale work.
+## Bounded large native patches
 
-The selective pre-push gate and every mandatory platform proof below remain
-separate. The following selectors are convenient development examples only.
+The native Preview → Apply Review → Apply contour has an inclusive 8 MiB
+(8,388,608-byte) aggregate raw-patch allowance. Only exact hardened native diff
+forms and patch stdin use this allowance. Ordinary Git stdout/stdin/stderr,
+metadata, source controls and historical diff/Restore keep their existing
+1 MiB limits; command timeout stays 30 seconds. Snapshot/source/live capture
+remains 8 MiB per file and 16 MiB aggregate, and selection remains 2,000 files.
+Save Review and whole-storage tree limits are separate contracts.
+
+Preview and Apply Review each check the actual JSON-encoded display against
+64 MiB. This allows UTF-8 replacement/JSON escaping to expand raw bytes. Normal
+Supervisor ingress WebSocket messages have a separate 16 MiB ceiling, so the
+shipped client chooses the existing bounded HTTP command route before sending
+these two display requests, even while WS is connected. Apply and decisions
+keep their existing transport and authority. No sent request is retried on a
+second transport. Small legacy WS callers are unchanged; large display callers
+must choose HTTP. The inherited normal HTTP request-intake behavior is unchanged;
+this work does not enlarge the small approval envelopes or direct-recovery cap.
+
+Optional word display is attempted only at or below 256 KiB aggregate raw data,
+with 1 MiB cumulative porcelain and 50,000 cumulative parsed runs. A recognized
+stdout/display-budget overrun returns the complete raw patch with an explicit
+raw-only reason. Git timeout, stderr overrun, cleanup uncertainty and freshness
+failures still withhold results. Small Git word fragments retain their behavior.
+
+Select `test_large_public_patch_failed_validation_restart_exact_rollback` for
+actual real-Git public-dispatch checks at 1.65 MB and 8.00 MB across two realistic
+YAML files, plus an above-8-MiB refusal before snapshot publication/live writes.
+The accepted cases force validation failure, create a fresh AppContext and
+explicitly Inspect/Roll Back, checking exact bytes/UID/GID/full modes, unselected
+neighbors and the ordinary index. New durable evidence omits the redundant
+patch copy; recovery remains owned snapshot/manifest based. Existing records
+remain readable. Select the new patch runner boundary, presentation, JSON and
+HTTP-first JS cases with the nearest normal Apply/creation/storage guards.
+These focused disposable proofs use a Supervisor adapter. In HA Ops Lab,
+the installed browser rendered and reviewed a 7,320,620-byte patch across
+two YAML files. Apply wrote the exact target bytes before real Supervisor
+validation failed on the intentional fixture error. After the App process
+restarted, explicit protected Roll Back restored both files while Core stayed
+stopped. See the [qualification ledger](docs/native-mvp-lab-qualification.md)
+for resource samples, the timeout and durable readback, and when to repeat.
+The full suite remains the publication hook gate.
+
+## Protected direct HTTPS candidate
+
+Direct recovery defaults off with Supervisor host mapping8100/tcp null. Enabled
+setup requires explicit HTTPS origin/host mapping and safe existing certificate
+files under read-only /ssl; there is no HTTP fallback or certificate generation.
+The archive browser Authority is adapted for HTTPS only, while enrollment accepts
+only verified current ingress peer/context and exact source Origin. Direct mode
+uses the same Vaadin state/recovery, HTTP polling and four existing native recovery
+commands; all normal work/tools/WS are refused before claim. Tokens/grants/CSRF
+and native operation ownership remain separate authorities.
+
+Focused default-off, unsafe TLS/config, nonce/grant replay/origin/persistent-cookie/
+process-CSRF, forged ingress, exact-route/CSRF/shared-dispatch and bounded stalled
+TLS/intake tests qualify the changed local boundaries. One initial loopback bind
+was sandbox-denied; only that TLS case was repeated in an authorized host-local
+fixture. Installed TLS/enrollment/Core-stop rendered acceptance is root-owned;
+unit/local TLS success does not establish it.
+
+The exact `2.6.4` tag's existing Authority and synchronous independent-window
+flow are the reuse baseline. Correction 1 restores the tagged popup behavior in
+the same current Vaadin component; HTTPS-only/defaultoff framing and current
+snapshot/dispatcher adapters retain the accepted recovery-only boundary. The
+November 24 documentation update changes no runtime, bundle or test input from
+that correction. Its focused auth/TLS/intake and disabled-control/popup guards
+are reused without a new test/build run.
+
+Actual unchanged-candidate probes distinguish App loopback/guest-published
+concurrent completion from intermittent host-forwarded concurrent resets across
+shell, CSS and JavaScript; serial host requests complete. No product cause or
+transport workaround is inferred. Actual normal enrollment, existing-tab/full-
+reload access with Core stopped and narrow fresh-tab heading/state200 evidence
+are recorded in the [qualification ledger](docs/native-mvp-lab-qualification.md).
+The root finally receipt verifies Core/App running before a later access loss;
+access recovered without force. A separate actual public Apply with invalid own
+source failed real Supervisor validation and retained recovery. Direct-browser
+Inspect and Roll Back succeeded; exact bytes/UID/GID/fullmode, ordinary index and
+three neighboring files matched baseline and the active operation cleared.
+Core was running for rollback. These combined proofs qualify the approved
+protected-channel slice, not a Core-stopped rollback or full M27 lifecycle.
+No old SSH/helper/module/full-suite or unrelated browser repetition is implied.
+Audit records exact cleanup, final acceptance and remaining qualification;
+restart/.storage/App-service gates remain disabled.
+
+## Current isolated runtime qualification
+
+Use the [acceptance/evidence ledger](docs/native-mvp-lab-qualification.md) for
+current Alpine image/source pins, actual default s6/run.sh startup, own encrypted
+SSH, Linux 3.x transition and explicit filesystem recovery effects. New code
+is the standalone pre-upgrade helper outside the App build context
+and the evidenced exact SSH porcelain username-redaction classification fix. Its
+selected actual historical-source-runtime checks cover exact/idempotent copying
+and collision/partial-pair/link/hardlink/mode refusal; existing engine proofs are
+reused while their source/runtime dependencies remain applicable. Initial
+reporter/probe-shape failures are retained separately from passing product effects.
+Strict positive/negative framing and process-cleanup uncertainty guards plus
+nearest Save remote-ahead/lease selectors qualify the bounded runtime delta. A
+rebuilt exact App image reruns only the actual encrypted publication refusals;
+unchanged methods/modules reuse the first image evidence. No full module, full
+repository suite or browser repetition is warranted by this delta. Actual HAOS
+ingress/Core-stop/Supervisor validation remains an explicit environment/implementation gate, never a fake-service pass.
+The prior native-only audit in baseline8249697 is closed; pending-review language
+in its historical evidence below does not reopen that accepted delivery.
+
+The initial independent failure review returned the helper exact-mode family.
+Persistent `test_native_transition.py` helper guards now cover restrictive umask,
+owner-only/sticky directory modes, exact source0400 preservation, unsafe destination
+and source-alias refusal, and unsupported mode readback. The three independent
+reproductions and nearest idempotent/collision/foreign controls passed; a bounded
+network-disabled cached-Linux mode-only proof establishes retained file4600 to0600.
+App/NativeGit/image/runtime proof is unchanged and reused; no framing40, encrypted
+SSH/startup/Apply/Restore/module/suite/browser repetition for this correction.
+
+Correction2 covers the adjacent stable single-link source-file bind alias:
+retain every original file/directory device+inode witness from initial stable
+reads, reject all same/cross-name target aliases before mode effects, and retain
+normal exact target modes. Select persistent real-descriptor alias/nearest mode
+and foreign/directory-alias guards plus the independent reproduction; one actual
+Linux bind refusal qualifies source bytes/identity/UID/GID/fullmode preservation.
+Earlier cold ownership observations are retained separately from the explicitly
+stable pre-helper baseline. Installed runtime and expensive proofs remain reused.
+
+## Current native-only switch
+
+Follow the [public/caller contract](docs/native-mvp-native-only.md).
+Select acceptance and changed-dependency proofs; do not run entire modules or
+the repository merely because common files changed. Current proof ownership:
+
+| Guarantee | Focused proof / reuse |
+| --- | --- |
+| Retired requests cannot claim or schedule | `test_native_only.py` retired direct/JSON/form/ingress guards with poisoned context; claim/duplicate/stale-generation and mixed-cancel guards |
+| Native workflow/recovery remains usable | One affected actual Shared MCP flow; exact active native/parent/style/transport contour equivalence after inactive deletion; one real AppContext Apply validation-failure→Inspect→rollback selector |
+| Tool callbacks and owned recovery survive dependency removal | Selected public disk/registry/MQTT callbacks, retained cancel, registry delete preflight/pending recovery and native/registry/Docker/unknown startup fences |
+| Standalone Docker uncertainty blocks native admission | Integrated five independent reproductions; all-native/direct-claim accepted/dispatching/resolution/corrupt/falsy-corrupt matrix, idle/owner controls, exact Docker resolution and unchanged registry controls |
+| Optional history has native provenance and no effects | Fixed NativeGit registry blob, prepared-source freshness/unavailability and no-write fingerprints |
+| No obsolete positive workflow tests or unsafe fixture fallback | Explicit retired-scenario map, test-only owned AppContext/SSH/native-worktree injection, syntax/import/collection and pinned bundle checks |
+
+Actions IDs runtime/last checkout helpers are removed by user choice. Its inert
+archive receives only exact-byte/provenance/nonpackaging checks; the separate
+future conversion feature has no active implementation or behavioral test here.
+Selected retired-request/startup guards and one affected removal/tool-presence
+MCP check qualify this delta; final independent acceptance remains pending. The earlier
+1,359-case full-suite execution, later targeted checks and actual rendered evidence apply only
+to unchanged engine/auth/transition boundaries. Retired service-branch and old
+preview/continuation assertions are removed with their production behavior;
+shared backup policy, registry semantics and current durable claims are retained.
+The table below records current collection inventory, not an executed full run
+or a quality claim.
+
+## Selectable groups
+
+Every Python test file belongs to one of these groups. Counts are collected
+pytest items at the accepted native-only cutover baseline, including preview
+decision guards (989 historical items; current collection is not claimed). New
+lease/helper regressions remain in the Native workflow group; remaining
+`subTest` loops exercise additional cases within some items.
+
+| Group | Files under `ha-ops/tests/` | Items | Coverage |
+| --- | --- | ---: | --- |
+| Server and workflows | `test_server.py` | 164 | Current tool/state/transport/startup/auth contracts, diagnostics and local harness safety; obsolete main Git positives are mapped and retired |
+| Backups | `test_backup_continuation.py` | 22 | Shared backup classification, inventory and creation policy retained by native Apply and registry tools |
+| Client commands | `test_client_contract.py` | 8 | Current durable command claims, concurrency, startup/recovery and retained tool selections |
+| Preview decisions | `test_preview_decisions.py` | 37 | Historical runner resource-acquisition/cleanup guards with inert browser/process/filesystem adapters; no actual browser is opened |
+| Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 5 | Semantic registry diffs, root heap discovery and retained layout/settings guards |
+| Native workflow | `test_native_only.py`, `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 731 | Native-only admission, preserved tools/startup and repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
+| Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
 
 ```sh
 # Server and workflows
-python3 dev/test_runner.py -- -n auto ha-ops/tests/test_server.py
+python3 -m pytest -n auto ha-ops/tests/test_server.py
 # Backups
-python3 dev/test_runner.py -- -n auto ha-ops/tests/test_backup_continuation.py
+python3 -m pytest -n auto ha-ops/tests/test_backup_continuation.py
 # Client commands
-python3 dev/test_runner.py -- ha-ops/tests/test_client_contract.py
+python3 -m pytest ha-ops/tests/test_client_contract.py
 # Preview decisions (requires Node)
-python3 dev/test_runner.py -- ha-ops/tests/test_preview_decisions.py
+python3 -m pytest ha-ops/tests/test_preview_decisions.py
 # Registry and layout
-python3 dev/test_runner.py -- ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
+python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
+# Native workflow inventory (select relevant guarantees for local work)
+python3 -m pytest -n auto ha-ops/tests/test_native_only.py ha-ops/tests/test_native_transition.py ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
 # Release safeguards
-python3 dev/test_runner.py -- ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
-# Local virtualization wrapper
-python3 dev/test_runner.py -- ha-ops/tests/test_local_virtualization.py
+python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
 ```
 
 The smaller groups omit worker startup overhead. Each command can run alone
@@ -492,18 +253,22 @@ in a fresh Python process. For narrower iteration, select a class or name:
 
 ```sh
 # Fast policy matrix without real Git Apply fixtures
-python3 dev/test_runner.py -- ha-ops/tests/test_backup_continuation.py::BackupPolicyTests
+python3 -m pytest ha-ops/tests/test_backup_continuation.py::BackupPolicyTests
 # Save and Apply behavior inside the larger server group
-python3 dev/test_runner.py -- -n auto ha-ops/tests/test_server.py -k 'save or apply'
+python3 -m pytest -n auto ha-ops/tests/test_server.py -k 'save or apply'
 # One independently collected backup counterexample (quote spaces/brackets)
-python3 dev/test_runner.py -- 'ha-ops/tests/test_backup_continuation.py::test_real_retry_rejects_ambiguous_post_creation_inventory_in_either_order[duplicate slug before]'
+python3 -m pytest 'ha-ops/tests/test_backup_continuation.py::test_real_retry_rejects_ambiguous_post_creation_inventory_in_either_order[duplicate slug before]'
 ```
 
-The nine preview decision scenarios run the complete production frontend module
-through Node. When Node is unavailable, they explicitly skip; those skips do
-not verify frontend behavior. `HA_OPS_FRONTEND_SOURCE` selects a disposable
-historical source for regression proof. Inert Lit/Vaadin imports test logic,
-so these items do not establish DOM continuity, native focus, or appearance.
+Current native lifecycle methods are checked in `test_native_ui.py`; actual
+rendering uses the one affected Shared MCP flow. The retained 37 runner cleanup
+cases use inert browser/process/filesystem adapters and open no browser. They do
+not establish product DOM behavior. Retired legacy preview-decision positives
+were removed with their production components.
+
+The native `ha-ops/tests/browser/native-preview.mjs` preflight covers real Git,
+API and WebSocket behavior only. Its actual rendered verification uses Shared
+Playwright MCP, following the browser README; the preflight itself opens no browser.
 
 Browser smoke tests are a separate visual layer and are not collected by
 pytest. `ha-ops/tests/browser/run.mjs` covers the local client/harness,
@@ -512,196 +277,6 @@ and `ha-ops/tests/browser/preview-decisions.mjs` covers preview decisions.
 See [browser instructions](ha-ops/tests/browser/README.md) for commands and
 session behavior. Run the affected browser flow for visual changes; source
 contract assertions alone cannot establish rendered behavior.
-
-## Candidate native container topology
-
-```sh
-# Portable ordinary-directory fixture: Git mechanics and staging guards only
-python3 dev/test_runner.py -- ha-ops/tests/test_native_topology.py
-# Real Linux bind mounts, full container replacement, persistence and index audit
-python3 ha-ops/tests/integration/run_native_topology.py
-```
-
-Native-tree step 3 has a separate dormant inventory contract:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_inventory.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_inventory.py
-```
-
-The Linux command is mandatory for step 3's actual `/proc/self/mountinfo`
-same-device bind-boundary proof. A host-only skip does not establish that proof.
-APFS's byte/case/Unicode filename limitations are exercised fully under Linux.
-See [inventory API and acceptance/risk proof map](ha-ops/docs/native-inventory.md).
-No production inventory import, workflow activation or live HA access is used.
-
-Native-tree step 4 has a separate dormant Git adapter contract:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_git.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_git.py
-```
-
-Both commands use disposable Git/resource fixtures. The Linux command is
-mandatory for invalid UTF-8, distinct case/normalization names and the full
-byte-path index/tree/materialization proof. macOS executes parser/operation
-checks and proves collision refusal before content writes; its narrower
-filesystem set cannot replace Linux evidence. Mount-boundary cleanup uses real
-kernel mountinfo plus a narrow same-device topology seam, without privileged
-mounts. A real child with 120 selected files and soft `RLIMIT_NOFILE=64` checks all
-reservations are empty before the first blob copy, exact bytes/modes and complete
-cleanup. Descriptor failure and namespace/leaf mutation proofs retain original
-errors and explicit addressed debt without adopting foreign entries. Grow/truncate
-fixtures explicitly establish changed timestamp evidence; metadata-equivalent
-roundtrips may be indistinguishable. Close double-fault guards preserve the first
-exception/interruption, append secondary diagnostics and forbid unsafe FD retries.
-Actual readback syscall guards cover selected content and owner/backlink evidence,
-including single predecessor-close failure, leaf read/fstat/close and parent
-open/fstat/final-close faults with balanced descriptors and addressed recovery.
-Process-kill tests prove lease release, addressed recovery and explicit
-retention when a file or marker was not durably acknowledged. Wrapper cleanup
-failure makes the proof incomplete. See [native Git API and proof map](ha-ops/docs/native-git.md).
-No production import, workflow activation, network or live HA write is used.
-
-Native-tree step 6.5 has a dormant physical disk/accounting contract:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_disk.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_disk.py
-```
-
-The Linux command uses its default Linux `/tmp`; the output bind is virtiofs
-and does not establish the supported ext4/tmpfs allocator profile. The low-space advisory case caps initial availability as an arithmetic seam.
-Linux fixtures separately prove actual allocated blocks/free space, incompressible spool/blob
-and no-reuse repack overlap, many tiny files, invalid byte names, shared-capacity
-bind identities, same-operation native index phases, independent process
-flock/death recovery and usable local admission. The read-only persistent root
-prevents a real ext4 write fixture; that limitation is documented explicitly.
-Host arithmetic seams do not substitute for Linux physical proofs. The group
-also proves all exact file routes and creation receipts, canonical corruption
-of both owner stores, zero unchanged-phase historical artifact content reads,
-changed observation invalidation, one-shot issued contexts, no phase snapshot/forecast/capacity/Git enumeration, declared resource/output cardinality and length ceilings, same-owner lifecycle fencing, and bounded initial verification without
-an artifact size cap. Timestamp mutation tests set an explicit changed mtime
-so they do not depend on the local VM clock tick. Raw malformed-control tests
-compare both actual owner parsers; exact canonical idle/active operation state
-and idle/live journals retain their byte format with separate immutable
-operation identity metadata. The NativeGit AST guard permits only the named
-dormant NativeDisk dependency and detects flat, package-qualified and relative production imports of both, including aliases and nested imports.
-Raw owner-marker variants compare actual NativeGit refusal with disk refusal for
-real index/spool/worktree resources, including journal acknowledgement of new
-noncanonical bytes. Recovery copies remain qualified; system-backup recipes,
-receipts and attribution API have been removed from this dormant layer.
-External writers can still cause actual ENOSPC/short writes. Reused isolated
-NativeGit short-sink/publication/materialization/cleanup-debt and
-NativeOperationStore fsync/replace/artifact-failure tests cover the existing
-owner guarantees; dormant disk admission does not introduce a live executor.
-No live
-Home Assistant, production imports, executors, cleanup or activation is used.
-See [disk API, executor profile and risk map](ha-ops/docs/native-disk.md).
-
-Native-tree step 6.6 adds opt-in writable ext4 qualification without rerunning
-the older native API groups:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_local_virtualization.py ha-ops/tests/test_native_ext4.py ha-ops/tests/test_release_readiness.py
-python3 dev/virtualization/ha_ops_dev.py run --input . --ext4 --ext4-profile allocation --recreate --report dev/virtualization/.local/ext4-allocation-report.json -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_ext4.py
-python3 dev/virtualization/ha_ops_dev.py run --input . --ext4 --ext4-profile bytes --report dev/virtualization/.local/ext4-bytes-report.json -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_ext4.py
-python3 dev/virtualization/ha_ops_dev.py run --input . --ext4 --ext4-profile inodes --report dev/virtualization/.local/ext4-inodes-report.json -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_ext4.py
-```
-
-All three real profiles and allocation recreation are required; host skips
-are not qualification. The development helper formats/mounts one bounded,
-fully preallocated guest-native image outside the nonroot, capability-free
-application container. Mandatory rows compare held physical byte/inode peaks
-with one immutable NativeDisk forecast, including complete index/control/log
-copies, materialization, independent recovery copies and no-reuse repack.
-Independent observer telemetry stays separate from forbidden product rescans.
-Actual byte/inode ENOSPC and scoped short/EIO owner failures preserve existing
-content/state; addressed unacknowledged-resource debt is reported rather than
-claimed removed. Exact cleanup, repeat cleanup and VM/image survival precede
-passed reports. See [runner contract and measured evidence](dev/virtualization/README.md#guest-native-ext4-qualification)
-for commands, profile boundaries and remaining future-executor obligations.
-
-For the whole suite inside the local runner, follow the fixture identities,
-temporary-directory retention and two host-only repository checks documented
-above. The generic runner provides executable Linux tmpfs at `/tmp`; ext4
-qualification retains its separate restricted mount profile. Keep native
-inventory filename checks on Linux tmpfs: the output bind is backed by APFS,
-whose filename rules cannot prove arbitrary Unix bytes and distinct case/Unicode
-names. Do not change the host checkout or production Git configuration.
-
-The Docker runner is separate from pytest and the normal full-suite gate.
-A successful real bind-mount run with full container replacement is mandatory
-to complete native-tree step 1. The local Colima proof has passed; its report
-is kept outside Git under `dev/virtualization/.local/topology-report.json`.
-Use [the reusable local runner](dev/virtualization/README.md) for later tests.
-It requires Docker on a local Unix endpoint backed by a Linux engine, and
-network access during disposable image build to fetch Python/Git. Test runtime
-uses no network and binds only freshly created temporary sources. Missing
-Docker, daemon access or Linux engine returns nonzero; it does not count as a
-successful skip. Every daemon command pins the validated endpoint and a frozen
-environment, so changing the CLI's default context cannot redirect the test.
-The runner attempts removal and absence verification independently for each
-exact owned container and image, including after earlier cleanup errors;
-aggregated cleanup failures fail the run. The fixture is removed after successful
-resource cleanup. If resource absence cannot be confirmed, retain the fixture
-and report its exact path and run ID for recovery.
-
-`.github/workflows/native-topology.yml` runs the portable fixture,
-release-readiness checks and the required Docker proof on Ubuntu. Both `push`
-and `pull_request` use identical filters covering all `ha-ops/**` code,
-configuration and build inputs, plus `repository.yaml`, `requirements-dev.txt`,
-`TESTING.md` and the workflow itself. Topology dependency changes therefore run
-the proof even when the fixture is unchanged. Its success artifact records
-recreation, index audit and tool versions. Creating that
-workflow locally does not run CI or authorize publication. See
-[candidate topology and live inventory](ha-ops/docs/native-tree-topology.md)
-for evidence boundaries and remaining migration blockers.
-
-## Inactive native operation state
-
-```sh
-python3 dev/test_runner.py -- ha-ops/tests/test_native_operations.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_operations.py
-# Full container replacement with the same disposable persistent data bind
-python3 dev/virtualization/ha_ops_dev.py run --input . --recreate -- python3 ha-ops/tests/test_native_operations.py --container-recreation
-```
-
-This file belongs to the native state group and is collected by the full suite.
-It checks inert state/transition behavior, strict corruption handling, artifacts,
-real separate-process crash/reopen and competing ownership. The two-container
-probe separately proves exact manifest/artifact persistence, a 17 MiB streamed
-diff, advancing compacted frontier/generations, archived migration and an
-independent recovery pin plus owner fencing across container replacement. Observations and outcome evidence are deterministic
-fixtures; these tests do not verify future Git/live adapters or activate native
-Save, Apply or migration. See [the state contract](ha-ops/docs/native-operation-state.md).
-
-## Metadata candidate evaluation
-
-```sh
-python3 dev/test_runner.py -- -q ha-ops/tests/test_metadata_evaluation.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_metadata_evaluation.py
-```
-
-The first command runs three portable invalid-outcome guards and explicitly
-skips the 19 real-tool cases on macOS. Linux
-collection requires the approved pinned development image, root/CAP_CHOWN and
-CAP_FOWNER, `/tmp` tmpfs, real etckeeper/Metastore and ACL/xattr support; missing
-requirements fail rather than skip. Do not count host skips as Linux evidence.
-Use generic `run`, not the nonroot ext4 profile or output bind. The fixture
-installs nothing and uses only owned disposable trees with independent readback.
-
-The [candidate report](dev/virtualization/metadata-evaluation.md) distinguishes
-ordinary exact restoration from deliberately asserted candidate gaps, including
-Metastore owner-only special-bit loss and silent partial apply. It covers local
-revert, an independent publisher/bare remote/destination and fresh restoring
-clone, whole-manifest selection coupling, canonical-index preservation and
-same/different-path conflicts. Positive clean merging requires success, no
-unmerged stages/conflict markers and readback of both merged modes; injected
-fatal refusal, unresolved stages and text conflict cannot count as a clean pass.
-This group evaluates tools only; it does not
-verify or activate native Save/Apply. Fixture directories and containers are
-removed on success or failure by their respective owners.
 
 ## Inventory review and parallelism
 
@@ -730,12 +305,8 @@ splitting them adds collection cost without addressing the measured tail.
 ## Measuring changes
 
 ```sh
-python3 dev/test_runner.py -- -n auto \
-  --ignore=ha-ops/tests/test_test_runner_guard.py \
-  --ignore=ha-ops/tests/test_test_plan.py ha-ops/tests --durations=15 && \
-python3 dev/test_runner.py -- -n 2 \
-  ha-ops/tests/test_test_runner_guard.py ha-ops/tests/test_test_plan.py --durations=15
-python3 dev/test_runner.py -- -n auto ha-ops/tests/test_backup_continuation.py \
+python3 -m pytest -n auto ha-ops/tests --durations=15
+python3 -m pytest -n auto ha-ops/tests/test_backup_continuation.py \
   -k 'invalid_inventory_families or ambiguous_post_creation or error_response_with_backup_data' \
   --durations=10
 ```
@@ -753,409 +324,254 @@ changes rather than treating those timings as a performance threshold.
 
 For test maintenance, preserve each safety assertion and scenario until
 redundancy is demonstrated at the same boundary. Check stable collection and
-run focused groups independently after moving imports or fixtures. Run the
-full suite for scheduling/isolation changes, and avoid rerunning it immediately
-before an authorized push when the unchanged hook will run the same gate.
+run focused groups independently after moving imports or fixtures. Broaden for concrete scheduling/isolation dependencies and state which proof
+requires the expansion. Avoid duplicating applicable recorded runs or the
+unchanged hook immediately before an authorized push.
 
-## Dormant fixed native metadata adapter
 
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_metadata.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q -s ha-ops/tests/test_native_metadata.py
-```
+## Historical delivered-slice dependency records
 
-Both commands are required for step 6.8. The generic existing Linux image uses
-root-capable `/tmp` for exact numeric UID/GID/full `07777` and required-parent
-proofs; do not substitute the nonroot ext4 profile, output APFS bind or live HA.
-Host skips explicitly exclude privileged Linux proofs. The group uses only
-owned disposable trees and local bare-remote Git fixtures, no network,
-installation or executable repository manifests. It proves absent-object
-historical revert, independent no-hardlinks destination/fresh clone restoration,
-owner-only special-bit retention, selection/parent review and isolated-index
-composition, semantic SHA1/SHA256 baseline ordering, all metadata-delta/review
-revalidation, both file/directory replacements and candidate-local failure
-between removal/addition, strict malformed-data refusal, no-follow race/type/link/mount
-fences, partial-effect reporting and low descriptor limits. Input is tracked Git
-objects plus validated data; expected stat snapshots are assertion-only.
-The completed 6.6 ext4 qualification is reused rather than rerun. Wrapper cleanup
-failure makes Linux evidence incomplete. See the [adapter contract and risk
-map](ha-ops/docs/native-metadata.md). The foreman's final whole-suite gate remains
-separate; avoid duplicating it immediately before an unchanged pre-push hook.
+The following sections preserve prior slice evidence and dependency rationale.
+They do not automatically prescribe current verification; use the current
+acceptance/proof map above and record concrete invalidated guarantees.
 
-## Dormant selected native Save (step 6.10)
+### Native display change dependencies
 
-`ha-ops/tests/test_native_save.py` is the focused candidate group. Its real
-allocation/ownership/exact byte-path cases require Linux; host skips do not
-establish operational admission. Reuse the running local VM and cached image;
-no live HA query, setup or download is part of this test command:
+The current intraline/file-choice contour is 140 collected items:
 
 ```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  python3 dev/test_runner.py -- -p no:cacheprovider -n 2 ha-ops/tests/test_native_save.py
+python3 -m pytest -n auto ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py ha-ops/tests/test_preview_decisions.py
 ```
 
-The wrapper uses isolated fixtures and its own cleanup. Candidate coverage spans
-remote-plus-selected full trees/metadata, A/B/C and explicit B, SHA-1/SHA-256,
-unselected churn, stale/reentrant/session authority, foreign canonical staging,
-one-snapshot disk receipts/physical peak/index v2, deletion-heavy and manifest
-forecasting, profile/capacity refusal, IO/interruption and addressed cleanup debt.
-Correction regressions additionally prove issued versus final parent disclosure,
-exact COMMIT/TREE provenance, reviewed orphan/ancestor absence and shared-parent
-survival, and first/last-byte growth without excess spooling under one Plan.
-Adjacent changed primitive seams use `test_native_git.py`,
-`test_native_metadata.py`, `test_native_preview.py`, `test_native_disk.py` and
-`test_native_operations.py`. These focused checks retain the separate foreman
-whole-repository/release-readiness gate. See [the candidate contract](ha-ops/docs/native-save.md).
+`native_preview` exercises actual host Git, strict porcelain framing/UTF-8,
+raw patch fidelity, combined output limits and races across both reads.
+`native_workflow` checks exact eligible file/parent metadata associations and
+read-only fingerprints. `native_ui` requires Node for the real component's
+page-local choice lifecycle and synthetic-disabled-event guards. The existing
+preview decision module checks adjacent legacy client behavior with inert
+Lit/Vaadin imports. These logic checks do not replace the Shared MCP rendered
+native flow documented in the browser README. Node/Git unavailability is an
+explicit unverified environment, not a successful visual or integration check.
+Select one integration owner for this final affected matrix; broaden when
+common command/transport dependencies actually change. Collection counts above
+were checked with `--collect-only`; collection does not execute the full suite.
 
 
-## Dormant native publication (6.11)
+## Native SSH adapter dependencies
 
-Run portable codec/owner and focused transport checks with bytecode/cache disabled:
+The configured SSH slice adds 50 own-key authentication tests and one native
+runner environment regression. It uses installed `ssh-keygen`, `/usr/bin/ssh`
+and Git; no daemon, network connection or package installation is required.
+Tests generate and remove only disposable fixture keys. A trusted local SSH
+bridge parses the selected own key and executes real `git upload-pack`; this
+proves object transfer and framing, not encrypted authentication/host handshake.
+`ssh -G` reads only explicit disposable key/trust configuration for its proof.
+
+Because this slice changes the common NativeGit environment and AppContext
+wiring, the designated final integration owner runs `test_native_git.py`,
+`test_native_auth.py`, `test_native_workflow.py`, `test_native_preview.py`,
+`test_native_ui.py`, `test_client_contract.py`, `test_preview_decisions.py`,
+then only the three
+`test_server.py` selectors matching `default_app_context or git_access_snapshot`.
+This is 236 affected native + 24 client + 47 adjacent-preview + 3 server items.
+The 137 scope/metadata tests prove no Git/process use and their production
+modules are unchanged, so this slice intentionally omits them. Broaden
+only for a changed dependency or a finding; this affected matrix does not claim
+full-repository execution. Collection above was refreshed without running all
+1,077 tests. HTTPS, native Preview, lock/replay and unchanged legacy key helpers
+remain part of the compatibility proof.
+
+
+## Reviewed native Save dependencies
+
+`test_native_save.py` adds 62 disposable-bare-remote and strict protocol cases for selected-only
+content/metadata, atomic controls/exclusions, no-write Review, parent choices,
+large/binary/deleted files, normalized Git modes, lease/ancestry races, exact
+owner/readiness fencing, replay, startup gaps, rollback and uncertain Inspect.
+The actual HTTP lease-race case proves a strictly qualified local stale-lease
+rejection restores the owned index/ref and permits Refresh/new Review; malformed
+or remote-rejected porcelain, transport failures and unobserved pushes do not.
+Save cases also guard canonical accepted claims, prepared/tracking/configuration
+freshness after network waits and durable phases, unknown operation-ref CAS,
+opaque-name exclusion preservation and idempotent own partial finalization.
+First/final/Inspect actual transport tuples must match the bound route before
+network calls. Unknown ref collisions and unprovable ref-creation crash gaps
+remain preserved/fenced through explicit local Inspect.
+`test_native_preview.py` additionally guards unchanged-file index fingerprints
+with Git's auto-refresh disabled. The original scope/metadata consumer guards
+explicitly allow the approved Save adapter; their read-only/schema tests remain.
+
+This story changes common `state.py`, public HTTP/WebSocket commands, startup,
+NativeGit and rendered UI. That slice assigned one integration owner its
+full 1,140-item repository run and actual Shared MCP Save flow. Future checks
+follow current impact-based selection, rather than repeating this historical gate. Developer iteration uses focused Save/client/UI/preview checks;
+collection-only counts do not claim full execution. Do not duplicate the entire
+matrix immediately before that final owner gate.
+
+
+## Native ordinary Apply dependencies
+
+`test_native_apply.py` has 51 isolated Git/mount/fake-Supervisor cases. It covers
+immutable live-to-Git patches, compatible edits, file/parent delta groups,
+required creation metadata, additions/deletions, raw snapshots, explicit rollback,
+unknown children/inodes/refs, capacity/backup admission, source lifecycle policy,
+phase/generation fencing, startup and exact native WebSocket revision baselines.
+The raw snapshot allowance is private to exact hash-object/cat-file blob commands:
+8 MiB per file, 16 MiB aggregate before/target sets; normal 1 MiB command/policy
+bounds remain. Each metadata/live volume reserves file+parent blocks/inodes.
+
+Create a fresh `mktemp`-owned scratch parent and set its primary group before
+creating fixtures. Scope `TMPDIR` to the test process and keep pytest's basetemp
+in a child directory; write the log outside the scratch parent:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_operations.py ha-ops/tests/test_native_publication.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -n 2 ha-ops/tests/test_native_publication.py
+ha_ops_scratch="$(mktemp -d "${TMPDIR:-/tmp}/ha-ops-tests.XXXXXX")"
+ha_ops_log="$(mktemp "${TMPDIR:-/tmp}/ha-ops-test-log.XXXXXX")"
+chgrp "$(id -g)" "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 -m pytest -p no:cacheprovider \
+  --basetemp="$ha_ops_scratch/pytest" ha-ops/tests/test_native_apply.py >"$ha_ops_log" 2>&1
 ```
 
-The latter uses only the existing qualified local profile, disposable tmpfs Git
-repositories and individually owned executable receiver-hook directories under
-`/workspace/output`. It does not contact configured remotes or live HA. Host
-skips do not qualify native allocation. Final repository checks remain the
-foreman's separate gate. See [contract and proof limits](ha-ops/docs/native-publication.md).
+After the process exits, record its status and retain the external log. Verify
+that the scratch path still identifies the exact directory you created and own,
+then remove only that scratch parent and its fixture children. Do not clean a
+shared pytest or temporary root. The original common NativeGit, State and
+HTTP/WebSocket change used a complete integration run plus Shared MCP
+ordinary/creation rollback and two-tab checks. Later changes select affected
+proofs and reuse unchanged boundaries under the current verification policy. Core-stop/restart,
+`.storage`, App-service mounts and real M27 ingress qualification stay disabled.
 
-Native publication has a separate physical allocation proof in the existing
-opt-in ext4 matrix. Reuse the same cached VM/image; the wrapper checks host/guest
-capacity, creates only its dedicated bounded loop fixture outside the application
-container, and removes its exact mount/backing/loop/container afterwards:
+Correction guards recheck full file bytes/attributes/inodes and safe parents after
+waits immediately before rollback rename/unlink/attribute effects; mkdir identity
+is captured before a guard wait. Worker version, fresh capacity/limits and pinned
+effective lifecycle policy remain fenced. Generic effectful client matrices give
+native recovery commands their valid original Apply owner and exact payload.
 
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --ext4 --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -s ha-ops/tests/test_native_ext4.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -n 1 ha-ops/tests/test_native_publication.py -k tmpfs_actual_allocation
-```
-
-The `loose-index-worktree-save` matrix row retains its original semantics and
-adds distinct `native_publication` measurements for SHA-1/SHA-256 loose publication
-and post-GC packed-pin cleanup. `NATIVE_PUBLICATION_EXT4` stdout includes actual
-logical bytes, allocated blocks, free-space/inode deltas, checkpoint peak and
-qualified plan. This new proof does not inherit step 6.6 success. The isolated
-single-worker tmpfs run also checks physical statvfs deltas; parallel tmpfs tests
-attribute actual owned blocks/inodes and label shared statvfs deltas as telemetry.
-Measurements are checkpoint observations, not a power-loss or external-writer
-simulation. The existing matrix/schema and wrapper remain unchanged.
+After-capacity freshness regressions mutate the pinned preparation, current
+deletion limit, effective lifecycle policy or worker version at the final returned
+capacity boundary. Pure capacity sampling has no nested guard; admission always
+finishes with a capacity-free fresh authority check before target effects.
 
 
-The 6.11 R1 regression contour covers interrupted own-pin retirement (including
-GC and packed refs), persisted actual refusal before unpinning, already-C
-ref/reflog/parent hardening without another CAS/append, prior cleanup-debt
-retention, durable recovery-ID replay, native cleanup-owner lifecycle takeover,
-fixed 128-push/16-settlement boundaries and exact installed Git signature
-serialization. Ledger-boundary inputs are canonical owner grammar fixtures;
-actual settlement uses the real Linux Git/owner/Disk path. They do not represent
-128 real transport attempts. Resource qualification must rerun the distinct
-publication tmpfs/ext4 measurements after native state/receipt recipe changes.
+## Reachable history and exact Restore dependencies
+
+`test_native_history.py` covers disposable real root/merge/paged histories, exact
+reachable commit filtering, scoped private/unsupported paths, no-write browsing,
+same-commit metadata, raw binary/CRLF/EOL-filter behavior, metadata-only changes,
+creation/shared parents/deletion, strict stale selected/parent inputs, after-wait
+authority, partial known outputs, one-use/cross-review authority, restart, HA
+validation/reload failures and explicit rollback. `test_native_ui.py` also checks
+history/Restore selection and stale asynchronous review lifetime through the
+production component methods. Rendered Shared MCP evidence is still required.
+
+Use the owned primary-GID scratch/TMPDIR setup above. Developer iteration runs
+focused history/UI cases and changed shared Apply guards. The original integration gate used the complete repository plus actual Vaadin
+History, Restore Preview/confirmation/cancel and validation-failure/rollback
+flows. Future corrections select affected proofs and reuse applicable evidence.
+
+This macOS sandbox silently strips requested set-GID bits, even for the current
+UID/primary GID. The special-mode regression requires either exact successful
+readback or refusal with known-output explicit rollback; it never treats stripped
+bits as exact success. Supported numeric modes and raw-byte replacement are
+verified locally. Deployed Linux special-mode success remains unqualified; do
+not provision a VM or change privilege to satisfy this host-only test.
 
 
-The 6.11 R2 primitive closure tests exercise actual SHA1/SHA256 own loose and
-packed cleanup boundaries: lock creation before ownership persistence, issued
-resource record, pin/lock unlink, ref-parent durability, packed replacement and
-parent durability, resource acknowledgment and descriptor close. Reopen and
-lifecycle must retain addressed debt under persistent failure, settle only exact
-recorded own resources, and preserve foreign bytes, first proof and command IDs.
-Generic canonical mutation tests enumerate native refusals and positive legacy
-controls. The adjacent inventory/metadata/Git AST guards allow exact reviewed
-native peer imports while retaining negative production-import sentinels.
+The History/Restore transport regression starts an owned `127.0.0.1:0` Python
+HTTP server and always shuts it down. It uses the production handler with real
+Git/live fixtures, never production HA. A sandbox that blocks local socket bind
+must run these tests through the approved host/elevated local-network context;
+a bind permission error is unverified environment, not a successful HTTP proof.
+One class-level envelope probe covers every supported native WebSocket command's
+HTTP route, and two complete Restore failure/rollback cases cover direct and
+ingress-prefixed endpoints. This protects route registration as new native
+commands are added.
 
-Resource grammar changes must rerun the isolated single-worker tmpfs allocation
-cases and the existing opt-in ext4 publication proof command above. Both include
-the four fixed native resource slots and all exact resource/control recipe states;
-shared xdist statvfs deltas are telemetry, while isolated physical deltas and the
-owned block/inode inventory are asserted independently. The ext4 mandatory matrix
-and wrapper schema remain unchanged; publication measurements are a separate
-nested proof, not inherited from an unrelated matrix row.
+The initial sealed complete gate executed 1,235 cases: 1,234 passed and one
+metadata consumer-allowlist case failed. Initial final-bundle rendered checks
+passed, but direct HTTP probes exposed the missing three route registrations.
+Correction verification therefore targets `test_native_history.py`,
+`test_native_metadata.py`, `test_client_contract.py` and existing server
+HTTP/ingress/envelope selectors. Reuse the initial unchanged executor/UI/full
+coverage; do not repeat the entire suite solely for the route tuple and the
+approved metadata consumer-set correction. New collection is 1,238 cases.
 
-## Dormant folder scope transactions (6.13)
+## Native 3.x startup transition dependencies
 
-`ha-ops/tests/test_native_scope.py` exercises the inactive scope API and its exact
-NativeSave/Disk/store/publication seams. Run it with the adjacent native groups
-in the existing cached Linux environment:
+`test_native_transition.py` uses own keys, a local bare remote, private storage,
+real startup and the production HTTP command handler. It checks actual
+`server.main` with only the listener replaced: 2.x non-cleanup, 3.x auth-first
+cleanup/fresh Git/live fingerprints, exact generation barrier, source-unprepared
+setup/Generate Key/explicit Refresh, failure/resume, completed restart with no
+fetch and preserved new selection/recovery. `run.sh` source wiring is checked
+separately; these are host-entrypoint proofs, not an Alpine/s6 image run.
 
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_scope.py
-```
+Adverse cases cover SSH links/collisions/private modes, partial pairs and stale
+handoff markers, protected/outside/mounted/replaced cleanup roots, unknown new
+resources, corrupt generations, durable-phase interruption, partial deletion,
+fetch/index/publication waits and unknown/unsettled source failures. Existing
+native auth/workflow/Git/client plus server startup/key/path/display groups are
+the affected regression contour. The recorded complete integration runs cover current 2.x and ordinary native
+Save/Apply/Restore. Select new checks from changed behavior and acceptance
+criteria, using the owned primary-GID TMPDIR/PYCACHE setup above; complete
+modules or the repository are not automatic correction or local-commit gates.
 
-The portable constructor/codec/forecast-interception checks do not substitute for
-actual Linux capacity or publication effects. The supported nonroot ext4 profile
-can run own-UID candidate cases together with `test_native_ext4.py`; the wrapper
-must validate the complete ext4 matrix and cleanup. Arbitrary ownership and
-network scope proofs require the normal Linux profile. See the
-[scope API and lifecycle contract](ha-ops/docs/native-scope.md).
-
-
-The dormant scope content regressions in `test_native_scope.py` qualify v2 binary
-object identity and private descriptors, complete per-file sink review, explicit
-legacy-v1 diagnosis/cancellation, independent pre-effect payload receipt and disk
-projection, interruption before canonical CAS, compaction exclusion, pending-only
-ownership and release. `test_scope_real_content_memory_scaling` uses separate real
-Linux children with fixed path count and 4/24 MiB unchanged, added and historical
-files generated incrementally on disk. It measures Python allocation peaks during
-build, sink review, Git-pruned reopen, publication and interrupted-publication
-cleanup recovery, and bounds growth independently of total content. Execute through
-the existing local Linux wrapper; host-only skips do not qualify these proofs.
-
-## Dormant persistent recovery (6.15)
-
-Run `ha-ops/tests/test_native_recovery.py` through the cached generic Linux
-runner for numeric ownership and the independent process crash matrix. The
-existing ext4 allocation profile additionally verifies actual recovery-point
-physical peaks, explicit reopen and repeated rollback. Its byte profile requires
-real kernel ENOSPC in recovery-copy preparation, target-volume staging, intent
-persistence and rename acknowledgment, then explicit restoration after freeing
-only the fixture filler. The complete existing profile row matrix, allocation
-recreation and inode profile remain required. Wrapper validation rejects missing
-recovery execution evidence. No host skip, injected errno or generic copy recipe
-substitutes for that proof. See [the recovery contract](ha-ops/docs/native-recovery.md).
-
-The 6.15 correction matrix additionally requires actual ext4 child exits before
-ACK in forward and rollback directions, transient atomic-control observations
-and simultaneous old/new generation allocation. The root Linux group exercises
-real distinct `/dev` and `/dev/shm` volumes, stale mount evidence, per-file-class
-foreign inode cleanup refusal, durable reconcile failure/retry and exact pointer
-write substeps. Removal attribution requires a known owned tombstone, preserving
-external deletions and raced unselected directory children.
-
-Native Apply coordinator qualification additionally covers registered capability
-lifetime/thread/fork refusal, bootstrap contention at every draft mutation
-entrance, remote failure before replacement cleanup, frozen leaf/parent capture
-(including same-size ABA content), and actual child death through retirement
-intent/source/control/namespace deletion. Run the existing native Apply,
-recovery, operations, disk, metadata and dormancy contours together after changes
-to these boundaries. Opt-in ext4 proofs must use the same final resource recipe;
-older measurements do not qualify changed controls.
-
-## Dormant storage Calculate and Compact (6.20)
-
-Run the new storage tests with the existing local Linux runner. Generic Linux
-covers one-snapshot diagnostics, durable failure/lifecycle state, same-instance
-one-shot reviews, exact cleanup, real SHA-1/SHA-256 Git maintenance, no-ref
-no-op/repeated operation, process-tree timeout/caller-death quiescence, actual
-sampled allocation peak, and real byte ENOSPC in the container's private tmpfs.
-Use the existing bounded ext4 inode profile with its unchanged mandatory
-`test_native_ext4.py` matrix plus
-`test_native_compact.py::test_real_inode_exhaustion_in_wrapper_ext4`; profile skips
-outside that invocation are not proof of inode exhaustion.
-
-The reviewed original-image `native-storage` group in
-`runtime-required-cases.json` checks the exact Git 2.54 command, SHA-1/SHA-256
-object preservation, no-ref repeated operation, guardian timeout/caller death
-and measured peak. Its fixed selectors/node IDs and pinned manifest hash are
-required; the Debian development image does not qualify the App toolchain.
-
-Run `ha-ops/tests/browser/storage-compact.mjs` through the shared persistent
-Playwright runtime. It serves the actual rebuilt bundle and relays only the
-qualified storage request schema to a disposable Linux NativeStorage worker.
-Record desktop/mobile screenshots, opaque categories, timestamp/free/pending
-projection, separate confirm/cancel, one actual Compact, disabled Vaadin styles,
-late replies, restart/refresh persistence and the exact absent/false qualifier.
-Artifacts and owned-tab/process records belong outside tracked release inputs.
-The browser runner closes only its recorded tab and fixture, retaining the
-shared profile and every unrelated tab.
-
-## Dormant migration preparation (6.21)
-
-Run the explicit candidate observation/persistence group on the host and through
-the cached repository-owned Linux runner. No installation, download, live HA or
-configured remote is part of these commands:
-
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_migration.py
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- -p no:cacheprovider -q ha-ops/tests/test_native_migration.py
-```
-
-The Linux group proves real SHA-1/SHA-256 index/ref/ignored/pending inventory,
-staged/worktree/live separation, exact non-UTF8 paths, numeric ownership/full
-special modes, complete layout/content/metadata rows, independent process CAS,
-process death around replacement, persistence failures and auth/source
-invariance. Host skips do not establish Linux ownership/byte-path proof.
-Adjacent allowed checks are `test_native_inventory.py`, `test_native_git.py`,
-`test_native_metadata.py`, `test_native_operations.py`, `test_direct_auth.py`,
-and `test_release_readiness.py`. Production imports, migration execution,
-original-image/runtime admission and later activation are outside this step.
-The independent tester passes and foreman's final repository gate remain
-separate. See [the diagnostic-only contract](ha-ops/docs/native-migration.md).
-
-## Dormant local migration transition (6.22)
-
-Run the focused portable group with `test_native_migration_transition.py` and
-`test_native_migration.py`. The transition group covers independent SHA1/SHA256
-raw backup and native continuity, exact staged index, absent index and
-unborn/detached HEAD, explicit one-use authority, lifecycle, stale/runtime drift,
-foreign prefixes, strict journals, destination races, storage refusal and
-short-write recovery. Source nested repositories remain preparation blockers;
-untouched nested repositories outside that source boundary remain preserved.
-
-The Linux every-mutation-boundary matrix derives its event sequence from the
-real executor, forks a process for every adjacent syscall boundary, exits with
-`os._exit` without cleanup, inventories all nonservice fixture objects, reopens
-without effects, and explicitly resumes. Eight deterministic shards per object format permit
-parallel execution without sampling boundaries. The matrix uses a compact real
-Git representation with packed history/staged/unreachable objects, explicit
-empty template/no-reflog fixture construction, and a multi-chunk pack payload.
-Each case clones pristine test metadata into independent inodes, prepares a
-fresh candidate and records its own complete nonservice inventory. Separate
-comprehensive fixtures retain sample hooks, loose/packed refs, logs and exact
-index variants. The primitive-coverage benchmark asserts every normal mutator
-class and multiple payload writes in both formats. Fresh-process bootstrap
-proofs discard the old UUID and recover only through public diagnostics:
+Mount inventory is a trusted constructor injection in macOS fixtures. Production
+uses stable Linux kernel mount inventory and descriptor-safe stdlib deletion;
+macOS results do not qualify Linux mounts or the actual container image. Tests
+always inject an owned temporary SSH home; no fixture may bootstrap the host's
+real `/root/.ssh`. Real socket tests require the approved host execution path;
+production HTTP-handler tests can use owned byte streams without a listener.
+The old-container trust handoff remains a separately qualified deployment
+prerequisite, not an action performed by this test or development run.
 
 
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  env GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-      GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-  python3 dev/test_runner.py -- -n 4 -p no:cacheprovider -q \
-    -o tmp_path_retention_policy=failed \
-    ha-ops/tests/test_native_migration_transition.py
-```
-
-The portable host uses explicit synthetic allocation and no-replace adapters;
-it does not qualify Linux rename semantics. The matrix must execute on the
-isolated Linux runner. No live HA state, configured remotes, production dispatch,
-version, tag or publication participates. Process exits are not physical
-power-loss evidence. Final delivery must record the actual sealed snapshot and
-executed results; documentation alone is not a qualification claim.
-
-## Dormant migration Git candidate (6.23)
-
-Run `test_native_migration_git_candidate.py` with the preparation and transition
-focused groups. Use the cached Linux runner and all four fixture identity fields:
-
-```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- \
-  env GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
-      GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
-  python3 dev/test_runner.py -- -p no:cacheprovider -n 2 -q ha-ops/tests/test_native_migration_git_candidate.py
-```
-
-The real SHA1/SHA256 fixtures prove frozen remote ancestry, independent object
-storage, exact tree/review/content, binary repository-only moves, source/index/
-canonical/recovery invariance, strict diagnostics, interruption, retained pending
-fragments, one accounting snapshot and sticky update/stale state. Root Linux
-additionally proves numeric ownership, full special modes and non-UTF8 paths.
-An opt-in `--ext4` invocation must include the unchanged `test_native_ext4.py`
-mandatory matrix plus the candidate file. `MIGRATION_GIT_EXT4` reports its separate
-observed allocation checkpoints and conservative bounds. Skips and checkpoint
-samples are not kernel exhaustion or physical power-loss proof. No live HA,
-network remote, installation, version bump, tag or publication participates.
-
-## Dormant migration review (6.24)
-
-Lease regressions use injected monotonic clocks and a deterministic scheduler:
-`test_lease_exact_identity_idle_scheduler_and_gc`,
-`test_lease_timer_failure_closes_handles`, and
-`test_cleanup_guard_precedes_admission_and_preserves_active_context`.
-`test_corrupt_cache_fresh_safe_review_never_upgrades` covers fresh restricted
-refusal/dismissal for corrupt payloads and receipt JSON without changing that
-evidence. The HTTP exact-view lifecycle matrix covers ingress and direct auth,
-origin/CSRF, strict shape, duplicate JSON, identity and methods. Browser fixtures
-expose only strict owned `fixture-corrupt` and injected-clock `fixture-expire`
-controls, not arbitrary paths. The served rebuilt browser flow checks exact
-release, expiry, cache warnings, disabled approval/inspection, reachable safe
-choices and cleared capabilities after reload. Worker restart/shutdown calls
-`Review.shutdown()` to cancel timers and close every context descriptor.
-`test_all_scheduler_setup_failures_release_owned_handles` injects weak-reference,
-constructor, daemon, start and cancellation failures with real descriptors.
-`test_review_cleanup_guard_close_error_releases_local_lock` proves retry after
-close reports EIO. Actual frontend method and served browser flows also cover
-Inspect then Dismiss, a dropped exact release and independent-context survival.
-
-`test_persistent_cleanup_prefix_eio_parks_all_passive_paths` injects EIO after a
-real owned multi-page payload prefix, before and after capture. It bounds failed
-passes and bytes across healthy page/renew traffic, close/forget and expiry.
-The adjacent cleanup regressions cover guard/store exit failures, direct close's
-two cleanup entries, real lock contention, explicit review/open recovery, mixed
-errors and a fresh owner's no-auto-resume lifecycle. Run the changed Review
-cohort in the Linux wrapper; portable adapters alone do not qualify Linux locks
-or namespace capture. Unchanged physical-allocation and served-browser proofs
-may be reused only with explicit source/fixture applicability.
-
-`test_identity_cleanup_invalid_matrix_never_enters_or_rearms` reuses the real
-owned prefix-EIO spool with bounded saved-metadata adapters and checks invalid
-Review/open references with both pending and exhausted allowance, in both hash
-phases. The adjacent `identity_cleanup` cases cover exact expiry during metadata,
-finite asynchronous expiry debt, descriptor/grant fences, real candidate pointer
-replacement and successful public recovery with genuine Candidate/Preparation/Git.
-The baseline matrix must fail on extra cleanup guard entry and payload prefix
-reads, rather than an exception message or a missing helper. Saved eligibility
-can hash candidate artifacts; its zero-read claim applies to retained Review
-spools. Preserve the cleanup-before-revalidation/admission Linux proof.
-`test_identity_cleanup_last_descriptor_precedes_pure_authorization` covers exact
-expiry, grant revocation/mutation during the final descriptor read and revocation
-during post-cleanup metadata. `test_identity_cleanup_fresh_clock_follows_last_expiry_bookkeeping`
-advances time during scheduling/FD close and requires a fresh lease check before
-resetting parked cleanup, with no extra guard or retained payload reads.
+The first transition seal's complete gate passed all 1,308 cases in 174.11 s,
+plus actual main/HTTP/Shared MCP setup, Generate Key, explicit Refresh and restart.
+Independent failure probes then exposed three additional classes: mounted
+ancestors below private data, non-object JSON authorities, and unknown Git temp
+resources during source-refusal admission. Correction regressions retain those
+proofs and their controls, broaden object/pack/graph/quarantine temp shapes,
+preserve legitimate `/data` backing mounts and settled `tmp_branch` refs, and
+require refusal/no listener for corrupt state. `test_native_transition.py` now
+has 105 cases; complete collection is 1,343. Correction iteration/review reuses
+unchanged initial full-suite and rendered source; independent retests establish
+closure without automatically repeating the complete gate.
 
 
-Focused portable checks are `test_native_migration_review.py` and
-`test_native_migration_review_http.py`. Actual protected ingress/direct handler
-factories and real Authority authenticate HTTP fixtures; unauthorized requests
-must reach neither the domain nor legacy dispatch. Domain fixtures use genuine
-Candidate/Preparation/Transition/Git. Existing macOS allocation/no-replace
-adapters qualify portable logic only. Root-Linux byte-owner/full-mode and isolated
-ext4 allocation/overlap tests remain mandatory; host skips do not qualify them.
-
-The opt-in `ha-ops/tests/browser/migration-review.mjs` serves the rebuilt shipped
-bundle and real domain through actual protected handlers. Set the existing
-`HA_OPS_BROWSER_CDP_URL` and an external `HA_OPS_BROWSER_ARTIFACTS_DIR`. Use
-`--portable` only for supplemental macOS rendering; its result explicitly reports
-that Linux qualification is absent. The runner records and closes its owned tabs,
-checks exact binary EOF, disabled styles, refusal/dismiss reload, direct remembered
-access, stale decision refusal and desktop/mobile rendering. It preserves the
-shared persistent profile and pre-existing tabs. Run genuine Linux domain proofs
-through `dev/virtualization/ha_ops_dev.py`; never use live HA as a test runner.
-
-The migration browser's **default** backend starts the actual Candidate/Review
-worker through the approved Linux wrapper and relays strict nonce/request-bound
-IPC to the unchanged protected host ingress/direct handlers. It reports
-`linux-real-domain` only after worker readiness verifies actual `sys.platform ==
-'linux'`; a command-line flag alone never qualifies Linux. The wrapper's capacity
-and installation gates remain mandatory. If unavailable, the default flow fails
-closed rather than selecting macOS or live HA.
-
-With an existing dedicated-profile browser listening on the chosen CDP address:
-
-```sh
-HA_OPS_BROWSER_CDP_URL=http://127.0.0.1:9227 \
-HA_OPS_BROWSER_ARTIFACTS_DIR=/absolute/external/artifacts \
-/Users/purportex/Applications/Playwright/bin/playwright-node \
-  ha-ops/tests/browser/migration-review.mjs
-```
-
-Add `--portable` only for supplemental local-worker rendering. That worker always
-reports `portable-worker-real-domain` and its actual platform, including when
-executed on Linux; it never qualifies mandatory Linux evidence. The strict
-protocol/readiness/default-wrapper regressions are in
-`test_migration_review_bridge.py`. No browser or auth profile is copied.
-
-Completed-spool restart verification requires a fresh explicit review and exact
-binary EOF after backend reopen. `test_native_migration_review.py` covers durable
-ownership/control identity, interrupted retirement settlement, receipt write/
-fsync/replace failures and foreign/corrupt pairs. The migration browser runner
-now exercises worker restart while a completed binary view is retained, asserts
-no restored authority/selection or decision replay, then opens the full binary
-again after explicit review. Rerun the Review/Disk Linux cohort and isolated
-physical allocation/kernel-failure proofs after changes to this receipt contour.
+Correction 1 closed the mounted-ancestor and corrupt-authority probes, but two
+whole-class retests still admitted Git temporaries after a successful fetch or
+ordinary retry. Correction 2 therefore moves settlement into the common
+incomplete-transition freshness guard. Added normal-success/retry, source-prepared
+resume, phase and prepared/complete publication-wait cases retain unknown files
+and forbid completion. An explicit test-owned inspected-file removal permits
+resume, while completed ordinary 3.x restart keeps its preservation behavior.
+Transition coverage is now 113 cases; complete collection is 1,351. The initial
+1,308-case full gate/rendered source and unchanged integration paths are reused;
+correction retests are focused and independent, not a duplicate complete run.
 
 
-Migration content regressions additionally cover stdout-progress timeout scope,
-exact pending-copy cleanup, two independent authenticated contexts and strict
-UTF-8 text windows around all 2/3/4-byte boundary splits. Raw page bytes and SHA
-remain unchanged. The real Linux migration browser verifies first/next/reverse/
-direct-last split characters, labeled text ranges, and explicit malformed-text
-refusal. Run these on the same sealed source as Review/Disk/ext4 coverage.
+The final correction extends settlement from temp/lock filenames to index
+semantics. A valid unexpected staged index on retry must remain unchanged;
+existing prepared/source-derived baselines and skip flags are qualified through
+Git's existing verifier. Added returned-fetch, changed-ref/flag, unknown prepared
+and partial-index guards retain the interrupted-own-index positive control.
+That correction executed the complete affected modules and integration ran
+1,359 cases successfully in 183.66 s. Its independent probes nevertheless found
+the two defects below; execution count did not establish adversarial closure.
 
-The direct native topology integration cleans root-created bind contents through
-an exact labelled, networkless cleanup container before removing its held host
-fixture root. It reuses descriptor-anchored deletion, refuses nested mounts and
-foreign identities, and retains the fixture and original failure when cleanup
-cannot be proven. This avoids assuming that an unprivileged CI user can unlink
-files within root-owned directories.
+
+The user authorized one additional correction (4/4) under the updated global
+verification policy. Its candidate proof map is deliberately targeted:
+
+| Acceptance boundary | Current proof / evidence owner |
+| --- | --- |
+| Preserve qualified staging through final metadata/publication waits | Integrated independent late-metadata reproduction, index/prepared/removal publication controls, setup-absence control; failure reviewer independently qualifies late freshness |
+| Preserve supported source capacity with separately bounded raw index reads | Integrated 16,000-row source reproduction, unchanged 1 MiB control limit, 8 MiB index ceiling and short-read controls; contract reviewer independently qualifies capacity |
+| Keep legitimate preparation/resume/startup working | Clean interrupted index, changed-route resume, ordinary real preview and missing-source/key/reaped-refusal startup selectors; integration reviewer owns minimal actual startup/prepare/restart |
+| Unchanged Apply/Save/Restore, transports and visible setup | Reuse sealed correction-3 1,359-pass execution and prior actual Shared MCP evidence; no full module, repository or browser rerun for this delta |
+
+Local developer checks passed the two reproductions and nearest guards/positive
+controls (logs retained outside release inputs). Final independent delta reviews
+remain pending. Collection is 1,368 items, including 127 transition items; these
+are inventory figures, not a quality claim or an executed full run.

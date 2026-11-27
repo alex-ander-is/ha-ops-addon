@@ -126,8 +126,7 @@ class ReleaseScriptTests(unittest.TestCase):
         run(["git", "add", "publish-release.note"], self.repo)
         maintenance = run(["git", "commit", "-m", "Fix release tooling"], self.repo)
         self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
-        # origin already published the release plus tooling. Another tooling-only
-        # commit must fast-forward that branch without inventing an App release.
+        # Later tooling-only commits must be publishable after the release tag.
         published = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
         self.assertEqual(run(["git", "update-ref", "refs/remotes/origin/main", published], self.repo).returncode, 0)
         (self.repo / "delivery.note").write_text("Further tooling maintenance.\n")

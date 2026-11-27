@@ -1,4 +1,3 @@
-import json
 import os
 import subprocess
 import sys
@@ -26,17 +25,12 @@ class PrePushHookTests(unittest.TestCase):
         self.fake_bin.mkdir()
         python = self.fake_bin / "python3"
         python.write_text(
-            f'#!{sys.executable}\n'
-            'import json, os, sys\n'
-            'from pathlib import Path\n'
-            'if sys.argv[1:2] == ["dev/selective_pre_push.py"]:\n'
-            '    log = Path(os.environ["PYTHON_COMMAND_LOG"])\n'
-            '    phase = len(log.read_text().splitlines()) + 1 if log.exists() else 1\n'
-            '    with log.open("a") as stream:\n'
-            '        stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            '    Path(os.environ["PYTHON_COMMAND_LOG"] + ".records").write_text(Path(sys.argv[3]).read_text())\n'
-            '    sys.exit(int(os.environ.get(f"HOOK_PHASE_{phase}_STATUS", "0")))\n'
-            f'os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n'
+            '#!/bin/sh\n'
+            'if [ "$1" = "-m" ]; then\n'
+            '  printf "%s\\n" "$*" >> "$PYTHON_COMMAND_LOG"\n'
+            '  exit 0\n'
+            'fi\n'
+            f'exec "{sys.executable}" "$@"\n'
         )
         python.chmod(0o755)
         self.python_command_log = self.root / "python-command.log"
@@ -79,11 +73,10 @@ class PrePushHookTests(unittest.TestCase):
         )
         return self.commit(f"{note}\n\nRelease-Type: {kind}\nRelease-Impact: {note} impacts users")
 
-    def invoke_hook(self, stdin, **overrides):
+    def invoke_hook(self, stdin):
         env = os.environ.copy()
         env["PATH"] = str(self.fake_bin) + os.pathsep + env["PATH"]
         env["PYTHON_COMMAND_LOG"] = str(self.python_command_log)
-        env.update(overrides)
         return subprocess.run(
             [str(HOOK), "origin", str(self.remote)],
             cwd=self.repo,
@@ -104,7 +97,6 @@ class PrePushHookTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ha-ops/config.yaml", result.stderr)
-        self.assertFalse(self.python_command_log.exists())
 
     def test_allows_hook_only_push_without_release_bump(self):
         self.write_file(".githooks/pre-push", "#!/bin/sh\nexit 0\n")
@@ -113,21 +105,12 @@ class PrePushHookTests(unittest.TestCase):
         result = self.invoke_hook(self.branch_push_stdin(head))
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Running explained selective HA Ops tests before push", result.stdout)
-        self.assertEqual(self.logged_commands(), self.expected_commands())
-        self.assertEqual(Path(str(self.python_command_log) + ".records").read_text(), self.branch_push_stdin(head))
-
-    @staticmethod
-    def expected_commands():
-        return [["dev/selective_pre_push.py", "--records", "RECORDS"]]
-
-    def logged_commands(self):
-        return [[*json.loads(line)[:2], "RECORDS"] for line in self.python_command_log.read_text().splitlines()]
-
-    def test_ordinary_failure_preserves_status_and_stops_before_isolated_group(self):
-        result = self.invoke_hook("", HOOK_PHASE_1_STATUS="37")
-        self.assertEqual(result.returncode, 37, result.stderr)
-        self.assertEqual(self.logged_commands(), self.expected_commands()[:1])
+        self.assertIn("Running HA Ops tests before push", result.stdout)
+        self.assertIn("Running parallel test group", result.stdout)
+        self.assertEqual(
+            self.python_command_log.read_text(),
+            "-m pytest -n auto ha-ops/tests\n",
+        )
 
     def test_rejects_push_when_remote_main_moved(self):
         self.write_file("ha-ops/app.py", "print('remote change')\n")
@@ -162,7 +145,7 @@ class PrePushHookTests(unittest.TestCase):
         result = self.invoke_hook(stdin)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Running explained selective HA Ops tests before push", result.stdout)
+        self.assertIn("Running HA Ops tests before push", result.stdout)
         self.assertNotIn("Verified minor release", result.stdout)
 
     def test_rejects_patch_classification_for_minor_bump(self):

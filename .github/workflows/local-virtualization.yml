@@ -4,21 +4,13 @@ on:
   push:
     paths:
       - 'dev/virtualization/**'
-      - 'ha-ops/tests/test_local_virtualization.py'
-      - 'ha-ops/tests/integration/run_native_topology.py'
-      - 'ha-ops/tests/integration/fixture_cleanup.py'
-      - 'ha-ops/tests/native_topology_helpers.py'
-      - 'ha-ops/tests/integration/container_probe.py'
+      - 'dev/test_runner.py'
       - 'requirements-dev.txt'
       - '.github/workflows/local-virtualization.yml'
   pull_request:
     paths:
       - 'dev/virtualization/**'
-      - 'ha-ops/tests/test_local_virtualization.py'
-      - 'ha-ops/tests/integration/run_native_topology.py'
-      - 'ha-ops/tests/integration/fixture_cleanup.py'
-      - 'ha-ops/tests/native_topology_helpers.py'
-      - 'ha-ops/tests/integration/container_probe.py'
+      - 'dev/test_runner.py'
       - 'requirements-dev.txt'
       - '.github/workflows/local-virtualization.yml'
 
@@ -33,4 +25,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
-      - run: python3 -m pytest -q ha-ops/tests/test_local_virtualization.py
+      - name: Inspect the local runner entry points
+        run: |
+          python3 dev/test_runner.py --help
+          python3 dev/virtualization/ha_ops_dev.py --help

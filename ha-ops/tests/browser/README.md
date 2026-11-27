@@ -92,25 +92,122 @@ normal Retry, fresh Retry and acknowledgement. Existing shared pages and profile
 are retained. Each runner records its exact harness PID/root and page ownership
 in `runtime.json`; preserve evidence before stopping only its recorded fixture.
 
-The opt-in migration candidate review runner is `migration-review.mjs`. It requires
-an existing dedicated-profile `HA_OPS_BROWSER_CDP_URL` and external artifact path.
-`--portable` explicitly selects supplemental macOS fixtures; it is not Linux
-ownership/accounting qualification. All domain and HTTP participants remain real.
-The fixture substitutes only isolated roots and trusted ingress transport. Native
-review remains absent from ordinary production startup.
+## Native local pilot: real Git and Shared MCP
 
-Migration review also holds successful real review/content-page responses across
-an offline event and verifies that late delivery cannot restore authority or
-bytes. Retained-component reload/online paths must restore the migration
-requirement after dismissal. `migration-review-lifecycle.mjs` supplements rendered
-proof with deferred state/review/decision/open/page/close and busy-ownership cases
-against the actual source methods; it is invoked by the portable pytest guard.
+Run the actual App API/real Git fixture preflight:
 
-Migration review defaults to the qualified Linux worker through
-`dev/virtualization/ha_ops_dev.py`; host HTTP handlers proxy only strict domain
-requests over owned IPC after actual authentication, Origin and CSRF checks.
-Readiness binds nonce, actual worker platform and explicit qualification mode.
-A non-Linux/default worker or malformed/mismatched response fails closed.
-`--portable` selects a supplemental local worker with an explicit portable label;
-it is never a Linux fallback. The exact invocation and prerequisites are in the
-migration-review section of `TESTING.md`.
+```sh
+node ha-ops/tests/browser/native-preview.mjs
+```
+
+This runner starts the existing temporary ingress-like harness, uses the real
+`NativeWorkflow` and ordinary Git index, verifies HTTP/WebSocket command fences,
+and removes its owned fixture. It writes runtime, result and cleanup evidence
+to the printed evidence directory. It imports no browser runtime and does not
+claim rendered coverage. The existing `runtime.mjs` on this host imports direct
+Playwright; do not use it as a substitute for Shared Playwright MCP.
+
+For rendered verification, start `python3 ha-ops/dev_harness.py --port 0
+--print-json`, record its tool session/PID/root and printed base URL, then use
+Shared Playwright MCP in headless mode. Reuse the MCP-owned initial blank and
+record session/tab IDs. Open only the task's fixture URL and perform:
+
+1. Verify unconfirmed selection and disabled Git Preview. Refresh Git Source.
+2. Expand `homeassistant`, check its recursive checkbox, then uncheck the inherited
+   `.storage` checkbox. Verify the parent becomes mixed and child is unchecked.
+   Confirm Selection and review the exact include/exclude configuration.
+3. Run Git Preview. Expand a raw patch and inspect actual Git source/live
+   changes, full source OID, numeric UID/GID/four-digit modes, and unavailable
+   historical metadata. Confirm native output creates no legacy approval paths.
+4. Change a folder draft: the result clears and Preview disables until Confirm.
+   Reload, open a second owned tab, and reconnect: confirmed configuration stays;
+   rendered results remain blank until a new explicit Preview.
+5. POST `{action:"native_prepare",gate:"running"}` to the harness-only
+   `__dev_harness__/arm` endpoint, then start Refresh in the first tab without
+   awaiting its completion. Both tabs must disable conflicting native controls.
+   Direct HTTP and WebSocket native commands must refuse while it is held.
+   POST the same object to `__dev_harness__/release` within the 30-second gate.
+   The gate delays the real adapter; it never fabricates a native result.
+6. Inspect screenshots/DOM at desktop and 390-pixel mobile width. Disabled
+   Vaadin buttons use pale gray fill, muted text and a muted border. Raw patch
+   markup must remain literal text.
+
+Finish only owned MCP tabs, verify closure with `browser_session status`, then
+stop only the recorded harness process and confirm its owned temporary root was
+removed. Preserve screenshots and result evidence outside release inputs.
+No live HA, real credentials, production network, App image qualification or
+native Save/Apply is covered by this local pilot.
+
+### Native intraline and local file choices
+
+Use the same actual App + Shared MCP flow above. Extend only the owned disposable
+fixture with a line containing several separated edits, literal script/marker
+text, valid same-source numeric metadata for a metadata-only file, and deleted,
+binary, new and unchanged files. Refresh source and confirm the folder scope.
+
+Verify all eligible file rows remain visible, including empty content patches.
+Git intraline fragments must show several added/removed spans without executing
+markup; binary/newline-only/unsupported presentation must retain an honest raw
+patch fallback. Expand **Raw Git patch: path** and **Associated parent metadata
+(observation only)** and inspect exact numeric values and missing history.
+
+All **Select file: path** controls start unchecked. Choose a content-changing
+file and a metadata-only file: inspect the local selected count, unchanged folder
+configuration, unchanged empty legacy approval paths, and zero HTTP/WebSocket
+traffic from those toggles. Evidence is never filtered by file choice. Test a
+synthetic change against a disabled checkbox: it must restore its prior value.
+Reload/new tab/reconnect and new/failed Preview must clear choices; unrelated
+baseline updates retain them. Inspect actual native file rows at desktop/mobile
+and with inherited HA dark variables. Choices authorize no Save/Apply operation.
+
+
+### Reviewed native Save and uncertain publication
+
+Use only the existing disposable main App harness and Shared Playwright MCP.
+Confirm include `homeassistant`, exclude none; leave one **eligible displayed**
+file unchecked. Preview, select another file, Review Save, inspect exact patches,
+file attributes and control documents. Parent attributes and a changed folder /
+index-exclusion group require their own initially-unchecked acknowledgements.
+Confirm Save in the separate Vaadin dialog. Inspect the actual local bare remote:
+C has sole parent R, only chosen files/controls changed, and the unchecked live
+change remains live and unsaved. Following Preview must still show that change.
+
+Change a selected live file after Review and confirm: Save must refuse before
+staging/publication and clear the nonce. Reload/new tab/reconnect must show no
+old review/approval. Inspect desktop/mobile light/dark review content and native
+strong-disabled styling. A duplicate command response is diagnostic only; the
+UI must not assume a new review payload or retry publication.
+
+The trusted fixture gate can hold `action:native_save, gate:pushing` through
+`__dev_harness__/arm` / `release`; release within its 30-second timeout. A
+second owned tab must show all native mutations and Inspect disabled, while a
+direct competing HTTP/WebSocket command refuses. The separate fixture gate
+`action:native_save, gate:lost-response` injects one error **after real local
+remote acceptance**. This is scheduling/failure injection, not fake Save data.
+After the fence appears, explicit **Inspect Save publication** observes C and
+finalizes without another push. Inspect while another Inspector runs is disabled
+in every tab. Preserve operation uncertainty when the remote is R/other/unknown;
+never test against a real user remote or substitute a retry for inspection.
+
+
+### Native ordinary Apply
+
+Use only the owned disposable harness and Shared MCP. Refresh/confirm folders,
+Preview, choose ordinary HA files and Review Apply. Verify the live-to-Git raw
+patch, separate file and parent attribute groups, initially unapproved required
+creation groups and typed backup warnings. Confirm only after explicit groups.
+Arm `native_apply/fail-validation` through the existing fixture arm route to
+return one failure from the actual main core-check adapter; rollback then uses
+the configured main rollback reload policy. No actual HA endpoint is contacted.
+Check a compatible post-review append and 0640 survive Apply and are restored by
+explicit Roll Back, with omitted eligible paths and ordinary index unchanged.
+Also select a source-only file with manifest creation/parent attributes plus a
+live-only deletion: rollback removes only the owned empty new parents and
+restores exact deleted-file prewrite bytes/attributes. Unknown children/inodes
+remain fenced. Hold `native_apply/before_live_write` for two-tab disabled/API
+claim checks. Review must survive ordinary unlocked-state updates without
+automatic replay; real reload/reconnect must clear its authority.
+
+`.storage`, Core stop/restart and App-service paths remain unqualified/disabled.
+Do not substitute fake native result projection or direct Playwright/CDP. Record
+owned PID/root/session/tab IDs and close only those resources after proof.

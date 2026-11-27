@@ -1,11 +1,9 @@
 """Focused regressions for the static client command and preview boundary."""
 
 import copy
-import importlib.util
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -21,240 +19,17 @@ sys.path.insert(0, str(APP))
 import state  # noqa: E402
 import web  # noqa: E402
 import app_context  # noqa: E402
-import sync  # noqa: E402
-import heap_fingerprint  # noqa: E402
 
 
 class ClientContractTests(unittest.TestCase):
-    def heap_preview_state(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "automations.yaml").write_text("- id: auto\n  alias: Automation\n")
-            (root / "scripts.yaml").write_text("script_one:\n  alias: Script\n")
-            (root / "scenes.yaml").write_text("- id: scene\n  name: Scene\n")
-            fingerprint = heap_fingerprint.fingerprint_heaps(root)
-        current = state.default_state()
-        current.update(last_preview_paths=["homeassistant/automations.yaml"],
-                       last_preview_live_fingerprints={"homeassistant": fingerprint, "legacy": "sha256:scalar"})
-        return current
 
-    def test_structured_heap_identity_round_trip_and_snapshot_independence(self):
-        current = self.heap_preview_state()
-        captured = web.preview_identity_for_state(current, "apply")
-        expected = copy.deepcopy(current["last_preview_live_fingerprints"])
-        self.assertEqual(captured["live_fingerprints"], expected)
-        for encoded in (captured, json.dumps(captured), [json.dumps(captured)]):
-            self.assertEqual(web._parse_preview_identity(encoded), captured)
-        reordered = copy.deepcopy(captured)
-        heap = reordered["live_fingerprints"]["homeassistant"]
-        reordered["live_fingerprints"]["homeassistant"] = dict(reversed(list(heap.items())))
-        web.assert_preview_decision_identity(current, "apply", {"preview_identity": reordered})
-        parsed = web._parse_preview_identity(captured)
-        parsed_heap = parsed["live_fingerprints"]["homeassistant"]
-        parsed_heap["hash"] = "parsed-only"
-        parsed_heap["counts"]["scripts"] += 1
-        parsed_heap["ids"]["scripts"].append("parsed-only")
-        self.assertEqual(captured["live_fingerprints"], expected)
-        source = current["last_preview_live_fingerprints"]["homeassistant"]
-        source["hash"] = "changed"; source["counts"]["scripts"] += 1; source["ids"]["scripts"].append("source-only")
-        self.assertEqual(captured["live_fingerprints"], expected)
-        self.assertEqual(captured["live_fingerprints"]["legacy"], "sha256:scalar")
 
-    def test_structured_heap_identity_rejects_each_nested_change_and_old_repr(self):
-        current = self.heap_preview_state()
-        identity = web.preview_identity_for_state(current, "apply")
-        variants = []
-        for key in ("hash", "counts", "ids"):
-            candidate = copy.deepcopy(identity)
-            heap = candidate["live_fingerprints"]["homeassistant"]
-            if key == "hash": heap[key] = "sha256:changed"
-            elif key == "counts": heap[key]["scripts"] += 1
-            else: heap[key]["scripts"].append("changed")
-            variants.append(candidate)
-        old = copy.deepcopy(identity)
-        old["live_fingerprints"] = {key: str(value) for key, value in current["last_preview_live_fingerprints"].items()}
-        variants.append(old)
-        for candidate in variants:
-            with self.subTest(candidate=candidate), self.assertRaises(web.StalePreviewDecision):
-                web.assert_preview_decision_identity(current, "apply", {"preview_identity": candidate})
-
-    def reset_legacy_state(self):
-        spec = importlib.util.spec_from_file_location("reset_fixture_contract", APP.parent / "tests/browser/reset_git_state_fixture.py")
-        fixture = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(fixture)
-        return fixture.legacy_updates()
-
-    def test_reset_legacy_classifier_exact_binding_negatives(self):
-        original = self.reset_legacy_state()
-        owner = original["active_operation"]["command_id"]
-        self.assertTrue(state.reset_recovery_available(original))
-        mutations = [
-            (("active_operation", "command_id"), str(uuid.uuid4())),
-            (("active_operation", "command"), "apply"),
-            (("active_operation", "phase"), "dispatching"),
-            (("active_operation", "accepted_generation"), 303),
-            (("active_operation", "payload_sha256"), "bad"),
-            (("command_records", owner, "command_id"), str(uuid.uuid4())),
-            (("command_records", owner, "command"), "save"),
-            (("command_records", owner, "generation"), 303),
-            (("command_records", owner, "payload_sha256"), "bad"),
-            (("command_records", owner, "status"), "failed_unknown"),
-            (("command_records", owner, "result", "ok"), 0),
-            (("command_records", owner, "result", "status"), "warning"),
-            (("command_records", owner, "result", "safe_terminal"), True),
-            (("command_records", owner, "result", "message"), original["last_message"] + " extra"),
-            (("last_message",), original["last_message"][:-1]),
-            (("last_status",), "success"), (("last_action",), "preview"),
-            (("operation_generation",), 304), (("save_push_retry_pending",), True),
-            (("conflicts",), ["a"]), (("deleted_devices_pending_confirmation",), True),
-            (("save_intent",), {"phase": "precommit"}), (("apply_intent",), {"phase": "before_live_write"}),
-            (("reset_intent",), {}), (("reset_intent",), {"schema": 99}),
-            (("command_records", str(uuid.uuid4())), {"status": "failed_unknown", "command": "apply"}),
-        ]
-        for path, value in mutations:
-            with self.subTest(path=path):
-                candidate = copy.deepcopy(original)
-                cursor = candidate
-                for key in path[:-1]: cursor = cursor[key]
-                cursor[path[-1]] = value
-                self.assertFalse(state.reset_recovery_available(candidate))
-        self.assertFalse(state.reset_recovery_available(original, "other"))
-        custom = copy.deepcopy(original)
-        custom["last_message"] = custom["last_message"].replace("main", "custom")
-        custom["command_records"][owner]["result"]["message"] = custom["last_message"]
-        self.assertTrue(state.reset_recovery_available(custom, "custom"))
-
-    def test_reset_checkpoint_classifier_rejects_corrupt_bindings(self):
-        original = self.reset_legacy_state()
-        owner = original["active_operation"]["command_id"]
-        original["reset_intent"] = {"schema": 1, "phase": "publishing", "flow_id": owner, "owner_id": owner,
-            "accepted_generation": 304, "generation": 305, "repo": "/fixture/repo", "origin": "origin-hash", "branch": "main",
-            "original_tip": "a" * 40, "target_tip": "b" * 40, "recovery_ref": "refs/ha-ops/recovery/reset/" + "a" * 40,
-            "service_old": {name: None for name in state.RESET_SERVICE_BRANCHES},
-            "service_candidates": {name: "c" * 40 for name in state.RESET_SERVICE_BRANCHES}}
-        original["reset_intent"]["candidate_pins"] = dict(original["reset_intent"]["service_candidates"])
-        self.assertTrue(state.reset_recovery_available(original, "main"))
-        self.assertFalse(state.reset_recovery_available(original, "other"))
-        for key, value in {"schema": 2, "phase": "unknown", "flow_id": "bad", "owner_id": str(uuid.uuid4()),
-                           "accepted_generation": 303, "generation": 303, "repo": "", "origin": "", "branch": "",
-                           "original_tip": "bad", "target_tip": "bad", "recovery_ref": "refs/heads/main",
-                           "service_old": {}, "service_candidates": {}, "alignment_from": "bad"}.items():
-            with self.subTest(key=key):
-                candidate = copy.deepcopy(original); candidate["reset_intent"][key] = value
-                self.assertFalse(state.reset_recovery_available(candidate, "main"))
-
-    def test_reset_phase_candidate_map_grammar(self):
-        original = self.reset_legacy_state(); owner = original["active_operation"]["command_id"]
-        intent = {"schema": 1, "phase": "aligned", "flow_id": owner, "owner_id": owner,
-            "accepted_generation": 304, "generation": 305, "repo": "/fixture/repo", "origin": "origin-hash", "branch": "main",
-            "original_tip": "a" * 40, "target_tip": "b" * 40, "recovery_ref": "refs/ha-ops/recovery/reset/" + "a" * 40,
-            "service_old": {name: None for name in state.RESET_SERVICE_BRANCHES}, "service_candidates": {}}
-        maps = ({}, {"ha-ops/ha-live": "c" * 40}, {name: "c" * 40 for name in state.RESET_SERVICE_BRANCHES},
-                {"other": "c" * 40}, None, {"ha-ops/ha-live": "invalid", "ha-ops/base": "c" * 40},
-                {"ha-ops/ha-live": "c" * 41, "ha-ops/base": "c" * 40})
-        for phase in state.RESET_PHASES:
-            for candidates in maps:
-                with self.subTest(phase=phase, candidates=candidates):
-                    candidate = copy.deepcopy(original)
-                    candidate["reset_intent"] = {**intent, "phase": phase, "service_candidates": candidates}
-                    if phase in {"services_prepared", "publishing", "complete"}:
-                        candidate["reset_intent"]["candidate_pins"] = maps[2]
-                    expected = candidates == (maps[2] if phase in {"services_prepared", "publishing", "complete"} else {})
-                    self.assertEqual(state.reset_recovery_available(candidate, "main"), expected)
-
-    def test_reset_legacy_atomic_adoption_replay_competing_ids_and_restart(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = state.OperationStore(Path(tmp) / "state.json")
-            original = self.reset_legacy_state()
-            store.write_state(original)
-            old = original["active_operation"]["command_id"]
-            store.begin_repair(); store.reconcile_startup_fence(); store.mark_repaired()
-            self.assertGreater(store.read_state()["operation_generation"], 305)
-            self.assertTrue(state.reset_recovery_available(store.read_state()))
-            generation = store.read_state()["operation_generation"]
-            with self.assertRaises(RuntimeError): store.claim_command(str(uuid.uuid4()), "reset_git_state", generation - 1, {})
-            barrier = threading.Barrier(2)
-            results = []
-            def claim():
-                candidate = str(uuid.uuid4()); barrier.wait()
-                try: results.append((candidate, store.claim_command(candidate, "reset_git_state", generation, {})[0]))
-                except RuntimeError: results.append((candidate, False))
-            workers = [threading.Thread(target=claim) for _ in range(2)]
-            for worker in workers: worker.start()
-            for worker in workers: worker.join()
-            self.assertEqual(sum(ok for _id, ok in results), 1)
-            winner = next(candidate for candidate, ok in results if ok)
-            current = store.read_state()
-            self.assertEqual(current["active_operation"]["command_id"], winner)
-            self.assertEqual(current["command_records"][old]["superseded_by"], winner)
-            self.assertEqual(current["command_records"][winner]["recovers_command_id"], old)
-            self.assertFalse(store.claim_command(winner, "reset_git_state", generation, {})[0])
-            # Old owner's late success, even with a plausible global success, cannot release replacement.
-            store.write_state({"last_status": "success"})
-            store.update_command(old, "terminal", {"ok": True, "safe_terminal": True})
-            self.assertEqual(store.read_state()["active_operation"]["command_id"], winner)
-
-    def test_reset_terminal_requires_typed_current_binding(self):
-        for mode in ("missing", "stale", "valid"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                store = state.OperationStore(Path(tmp) / "state.json")
-                owner = str(uuid.uuid4()); store.claim_command(owner, "reset_git_state", 0, {}); store.update_command(owner, "running")
-                current = store.read_state()
-                result = {"ok": False, "status": "error", "safe_terminal": True}
-                if mode != "missing":
-                    result["reset_terminal_binding"] = {"operation": current["active_operation"], "generation": 0 if mode == "valid" else 1}
-                store.update_command(owner, "terminal", result)
-                self.assertEqual(store.read_state()["active_operation"] is None, mode == "valid")
-
-    def test_reset_accepted_rejection_requires_bound_no_effect_outcome(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = app_context.AppContext(data_dir=Path(tmp), config_dir=Path(tmp) / "live")
-            owner = str(uuid.uuid4()); ctx.claim_command(owner, "reset_git_state", 0, {})
-            ctx.update_command(owner, "terminal", {"ok": False, "safe_terminal": True})
-            self.assertIsNotNone(ctx.read_state()["active_operation"])
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = app_context.AppContext(data_dir=Path(tmp), config_dir=Path(tmp) / "live")
-            owner = str(uuid.uuid4())
-            result = web.dispatch_command(ctx, "reset_git_state", {"command_id": owner, "generation": 0, "payload": {}},
-                                          start_job=lambda *_args, **_kwargs: False)
-            self.assertFalse(result["ok"])
-            self.assertIsNone(ctx.read_state()["active_operation"])
-            self.assertIs(ctx.read_state()["command_records"][owner]["result"]["safe_terminal"], True)
-
-    def test_reset_late_dispatch_cannot_borrow_replacement_owner_or_log(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            import reset_git
-            ctx = app_context.AppContext(data_dir=Path(tmp), config_dir=Path(tmp) / "live")
-            owner = str(uuid.uuid4())
-            ctx.claim_command(owner, "reset_git_state", 0, {})
-            ctx.write_state({"last_message": "replacement log"})
-            self.assertTrue(ctx.run_lock.acquire(False))
-            outcome = ctx.run_reset_git_state_job(str(uuid.uuid4()), lock_acquired=True)
-            self.assertFalse(outcome)
-            self.assertEqual(ctx.read_state()["last_message"], "replacement log")
-            self.assertEqual(ctx.read_state()["active_operation"]["command_id"], owner)
-            self.assertTrue(ctx.run_lock.acquire(False))
-            ctx.run_lock.release()
-
-    def test_reset_stale_worker_cannot_publish_log_or_checkpoint(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = state.OperationStore(Path(tmp) / "state.json")
-            owner = str(uuid.uuid4()); store.claim_command(owner, "reset_git_state", 0, {}); store.update_command(owner, "running")
-            operation = store.read_state()["active_operation"]
-            store.write_state({**state.ALL_PREVIEW_CLEAR_UPDATES, "last_message": "new state"})
-            with self.assertRaises(RuntimeError): store.publish_reset_state({"last_message": "stale"}, operation, 0)
-            self.assertEqual(store.read_state()["last_message"], "new state")
-
-    def test_runtime_has_no_server_ui_renderer_and_client_owns_conflicts(self):
+    def test_runtime_has_only_native_git_controls(self):
         self.assertFalse((APP / "ui.py").exists())
-        for name in ("server.py", "web.py"):
-            source = (APP / name).read_text(encoding="utf-8")
-            self.assertNotRegex(source, re.compile(r"^import ui$", re.MULTILINE))
-        source = (APP.parent / "frontend" / "src" / "ha-ops.js").read_text(encoding="utf-8")
-        self.assertIn('<vaadin-details @opened-changed=', source)
-        self.assertIn('this.actionButton("resolve_conflict"', source)
-        self.assertTrue('"approve_save_conflicts", t("action.use_ha_for_all_conflicts")' in source)
-        self.assertIn('class="unicode-escape"', source)
+        source=(APP.parent/'frontend/src/ha-ops.js').read_text()
+        self.assertIn("ha-ops-native-preview",source)
+        for retired in ('ha-ops-preview-file','class HaOpsPreview extends','loadConflictDiff','managed-targets-section'):
+            self.assertNotIn(retired,source)
 
     def test_static_shell_has_ingress_relative_assets_and_no_request_data(self):
         shell = web.render_page(object())
@@ -264,25 +39,25 @@ class ClientContractTests(unittest.TestCase):
         self.assertNotIn("<form", shell)
         self.assertNotIn("automations.yaml", shell)
         source = (APP.parent / "frontend" / "src" / "ha-ops.js").read_text(encoding="utf-8")
-        self.assertIn('fetch("api/v1/state", { cache: "no-store" })', source)
+        self.assertIn("fetch(new URL('api/v1/state',baseUrl()),{cache:'no-store',signal:controller.signal})", source)
         self.assertIn("this.scheduleHttpPoll()", source)
         self.assertIn("<vaadin-text-field", source)
-        self.assertIn('if (WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
+        self.assertIn('if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
         self.assertNotRegex(source, re.compile(r"<(?:input|button|select|form|textarea)\b"))
 
     def test_claim_is_durable_and_deduplicated_before_effect(self):
         with tempfile.TemporaryDirectory() as directory:
             store = state.OperationStore(Path(directory) / "state.json")
             command_id = str(uuid.uuid4())
-            claimed, record = store.claim_command(command_id, "save", 0, {"value": 1})
+            claimed, record = store.claim_command(command_id, "native_save", 0, {"value": 1})
             self.assertTrue(claimed)
             self.assertEqual(record["status"], "accepted")
             self.assertEqual(store.read_state()["active_operation"]["phase"], "accepted")
-            self.assertFalse(store.claim_command(command_id, "save", 0, {"value": 1})[0])
+            self.assertFalse(store.claim_command(command_id, "native_save", 0, {"value": 1})[0])
             with self.assertRaisesRegex(ValueError, "different command"):
-                store.claim_command(command_id, "save", 0, {"value": 2})
+                store.claim_command(command_id, "native_save", 0, {"value": 2})
             with self.assertRaisesRegex(RuntimeError, "active"):
-                store.claim_command(str(uuid.uuid4()), "save", 0, {})
+                store.claim_command(str(uuid.uuid4()), "native_save", 0, {})
 
     def test_concurrent_command_claims_admit_exactly_one_effectful_job(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -294,7 +69,7 @@ class ClientContractTests(unittest.TestCase):
             def submit(command_id):
                 gate.wait()
                 try:
-                    store.claim_command(command_id, "preview", 0, {})
+                    store.claim_command(command_id, "native_save", 0, {})
                     outcome = "accepted"
                 except RuntimeError:
                     outcome = "blocked"
@@ -313,39 +88,18 @@ class ClientContractTests(unittest.TestCase):
             self.assertEqual(len(current["command_records"]), 1)
             self.assertEqual(current["active_operation"]["phase"], "accepted")
 
-    def test_pending_save_push_retry_blocks_every_unrelated_mutation_at_claim(self):
-        with tempfile.TemporaryDirectory() as directory:
-            store = state.OperationStore(Path(directory) / "state.json")
-            store.write_state({"save_push_retry_pending": True, "save_push_retry_commit": "pending"})
-            before = store.read_state()
-            commands = set(state.EFFECTFUL_COMMANDS) | {
-                "select_apply_preview", "resolve_save_preview", "include_redundant_data",
-                "addons", "select_internal_ids", "select_retained_device",
-            }
-            for command in sorted(commands - {"save"}):
-                with self.subTest(command=command), self.assertRaisesRegex(RuntimeError, "Save push retry"):
-                    store.claim_command(str(uuid.uuid4()), command, before["operation_generation"], {})
-            after = store.read_state()
-            self.assertEqual(after["command_records"], before["command_records"])
-            self.assertIsNone(after["active_operation"])
-            command_id = str(uuid.uuid4())
-            claimed, record = store.claim_command(command_id, "clear_preview", before["operation_generation"],
-                                                   {"direction": "save"})
-            self.assertTrue(claimed)
-            self.assertEqual(record["status"], "accepted")
-            self.assertEqual(store.read_state()["active_operation"]["command_id"], command_id)
 
     def test_startup_repair_blocks_claim_before_any_command_record(self):
         with tempfile.TemporaryDirectory() as directory:
             store = state.OperationStore(Path(directory) / "state.json")
             prior_id = str(uuid.uuid4())
-            store.claim_command(prior_id, "select_apply_preview", 0, {})
+            store.claim_command(prior_id, "select_retained_device", 0, {})
             store.update_command(prior_id, "terminal", {"ok": True})
             store.begin_repair()
             with self.assertRaisesRegex(RuntimeError, "startup repair not complete"):
-                store.claim_command(str(uuid.uuid4()), "preview", 0, {})
+                store.claim_command(str(uuid.uuid4()), "native_preview", 0, {})
             self.assertEqual(len(store.read_state()["command_records"]), 1)
-            self.assertFalse(store.claim_command(prior_id, "select_apply_preview", 0, {})[0])
+            self.assertFalse(store.claim_command(prior_id, "select_retained_device", 0, {})[0])
 
     def test_orphaned_dispatch_remains_fenced_and_accepted_predispatch_clears(self):
         for dispatching in (False, True):
@@ -353,7 +107,7 @@ class ClientContractTests(unittest.TestCase):
                 path = Path(directory) / "state.json"
                 store = state.OperationStore(path)
                 command_id = str(uuid.uuid4())
-                store.claim_command(command_id, "apply", 0, {})
+                store.claim_command(command_id, "deleted_devices_delete", 0, {})
                 if dispatching:
                     store.update_command(command_id, "running")
                 new_store = state.OperationStore(path)
@@ -371,7 +125,15 @@ class ClientContractTests(unittest.TestCase):
                 path = Path(directory) / "state.json"
                 store = state.OperationStore(path)
                 command_id = str(uuid.uuid4())
-                store.claim_command(command_id, command, 0, {})
+                payload = {"direction":"retained"} if command=="clear_preview" else {}
+                if command in {"native_leave_apply", "native_rollback_apply", "native_verify_apply", "native_reboot_host"}:
+                    owner = str(uuid.uuid4())
+                    store.claim_command(owner, "native_apply", 0, {})
+                    store.update_command(owner, "running")
+                    store.update_command(owner, "terminal", {"ok": False})
+                    payload = {"operation_id": owner}
+                    if command == "native_reboot_host":payload["confirmed"] = True
+                store.claim_command(command_id, command, 0, payload)
                 store.update_command(command_id, "running")
                 restarted = state.OperationStore(path)
                 restarted.reconcile_startup_fence()
@@ -382,225 +144,6 @@ class ClientContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "active|uncertain"):
                     restarted.claim_command(str(uuid.uuid4()), "disk_usage", current["operation_generation"], {})
 
-    def test_caught_apply_failure_clears_only_with_verified_rollback_result(self):
-        for safe_terminal in (False, True):
-            with self.subTest(safe_terminal=safe_terminal), tempfile.TemporaryDirectory() as directory:
-                store = state.OperationStore(Path(directory) / "state.json")
-                command_id = str(uuid.uuid4())
-                store.claim_command(command_id, "apply", 0, {})
-                store.update_command(command_id, "running")
-                store.update_command(command_id, "terminal", {"ok": False, "safe_terminal": safe_terminal})
-                operation = store.read_state()["active_operation"]
-                self.assertEqual(operation is None, safe_terminal)
-                if operation:
-                    self.assertEqual(operation["phase"], "recovery_required")
-
-    def test_reviewed_save_retry_crash_remains_fenced_before_and_after_dispatch(self):
-        for dispatching in (False, True):
-            with self.subTest(dispatching=dispatching), tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / "state.json"
-                store = state.OperationStore(path)
-                operation_id, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
-                store.claim_command(operation_id, "save", 0, {})
-                store.update_command(operation_id, "running")
-                store.update_command(operation_id, "terminal", {"ok": False})
-                evidence = {"kind": "exact_retry_available", "marked_commits": ["commit"],
-                            "head": "commit", "parent_verified": True, "remote_ancestor": True}
-                store.write_state({"active_operation": {"command": "save", "command_id": operation_id,
-                                                       "phase": "recovery_required", "evidence": evidence},
-                                   "save_intent": {"operation_id": operation_id}})
-                token = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-                store.begin_reviewed_save_retry(retry_id, operation_id, store.read_state()["operation_generation"], token)
-                if dispatching:
-                    store.transition_reviewed_save_retry(retry_id, "running")
-                restarted = state.OperationStore(path)
-                restarted.reconcile_startup_fence()
-                restarted.mark_repaired()
-                current = restarted.read_state()
-                self.assertEqual(current["active_operation"]["phase"], "recovery_required")
-                self.assertEqual(current["command_records"][retry_id]["status"], "failed_unknown")
-                with self.assertRaisesRegex(RuntimeError, "active|uncertain"):
-                    restarted.claim_command(str(uuid.uuid4()), "disk_usage", current["operation_generation"], {})
-
-    def test_complete_preview_batch_replaces_and_replays_atomically(self):
-        from unittest.mock import patch
-        for direction in ("apply", "save"):
-            with self.subTest(direction=direction), tempfile.TemporaryDirectory() as tmp:
-                store = state.OperationStore(Path(tmp) / "state.json")
-                paths_key = "last_preview_paths" if direction == "apply" else "last_save_preview_paths"
-                store.write_state({paths_key: ["a.yaml", "b.yaml"],
-                                   f"{direction}_preview_selected_paths": ["b.yaml"],
-                                   f"{direction}_preview_resolutions": {"b.yaml": "git"}})
-                current = store.read_state()
-                payload = {"preview_identity": web.preview_identity_for_state(current, direction),
-                           "selected_paths": ["a.yaml"], "resolutions": {}}
-                ctx = SimpleNamespace(read_state=store.read_state, claim_command=store.claim_command,
-                                      update_command=store.update_command, run_apply_job=lambda: None,
-                                      run_save_job=lambda: None)
-                envelope = {"command_id": str(uuid.uuid4()), "generation": current["operation_generation"], "payload": payload}
-                jobs = []
-                with patch.object(web, "_snapshot_payload", return_value={}):
-                    result = web.dispatch_command(ctx, direction, envelope, start_job=lambda *a, **k: jobs.append(a) or True)
-                    self.assertTrue(result["ok"], result)
-                    after = store.read_state()
-                    self.assertEqual(after[f"{direction}_preview_selected_paths"], ["a.yaml"])
-                    self.assertEqual(after[f"{direction}_preview_resolutions"], {})
-                    self.assertEqual(after[f"{direction}_decision_revision"], 1)
-                    self.assertTrue(web.dispatch_command(ctx, direction, envelope)["duplicate"])
-                    self.assertEqual(store.read_state(), after)
-                    self.assertEqual(len(jobs), 1)
-                    changed = {**envelope, "payload": {**payload, "selected_paths": ["b.yaml"]}}
-                    self.assertFalse(web.dispatch_command(ctx, direction, changed)["ok"])
-                    self.assertEqual(store.read_state(), after)
-
-    def test_invalid_batch_claim_preserves_entire_state_and_refusal(self):
-        from unittest.mock import patch
-        for direction in ("apply", "save"):
-            with self.subTest(direction=direction), tempfile.TemporaryDirectory() as tmp:
-                store = state.OperationStore(Path(tmp) / "state.json")
-                paths_key = "last_preview_paths" if direction == "apply" else "last_save_preview_paths"
-                store.write_state({paths_key: ["a.yaml", "b.yaml"], "last_save_preview_conflict_paths": ["b.yaml"]})
-                store.write_state({"apply_backup_refusal": {"operation_id": "preserve"}})
-                before = store.read_state()
-                valid = {"preview_identity": web.preview_identity_for_state(before, direction),
-                         "selected_paths": ["a.yaml"], "resolutions": {}}
-                variants = [{k: v for k, v in valid.items() if k != missing} for missing in ("selected_paths", "resolutions")]
-                variants += [{**valid, "selected_paths": value} for value in (None, "a.yaml", [], ["a.yaml", "a.yaml"], [1], [True], ["unknown"], ["./a.yaml"], ["../a.yaml"], ["/a.yaml"])]
-                variants += [{**valid, "resolutions": value} for value in (None, [], {"unknown": "ha"}, {"a.yaml": "bad"}, {"a.yaml": []})]
-                variants += [{**valid, "preview_identity": {}}]
-                if direction == "save": variants.append({**valid, "selected_paths": ["b.yaml"]})
-                ctx = SimpleNamespace(read_state=store.read_state, claim_command=store.claim_command,
-                                      update_command=store.update_command)
-                with patch.object(web, "_snapshot_payload", return_value={}):
-                    for payload in variants:
-                        result = web.dispatch_command(ctx, direction, {"command_id": str(uuid.uuid4()),
-                            "generation": before["operation_generation"], "payload": payload})
-                        self.assertFalse(result["ok"], payload)
-                        self.assertEqual(store.read_state(), before, payload)
-
-    def test_fresh_preview_identity_and_revision_reject_stale_tab(self):
-        current = state.default_state()
-        current.update({
-            "save_preview_id": str(uuid.uuid4()),
-            "last_save_preview_paths": ["homeassistant/automations.yaml"],
-            "last_save_preview_fingerprint": "same-content",
-        })
-        prior = web.preview_identity_for_state(current, "save")
-        current["save_decision_revision"] = 1
-        with self.assertRaises(web.StalePreviewDecision):
-            web.assert_preview_decision_identity(current, "save", {"preview_identity": prior})
-        current["save_decision_revision"] = 0
-        current["save_preview_id"] = str(uuid.uuid4())
-        with self.assertRaises(web.StalePreviewDecision):
-            web.assert_preview_decision_identity(current, "save", {"preview_identity": prior})
-
-    def test_confirm_digest_covers_selection_and_choices(self):
-        current = state.default_state()
-        current["last_preview_paths"] = ["b.yaml", "a.yaml"]
-        current["apply_preview_selected_paths"] = ["a.yaml"]
-        expected = hashlib.sha256(json.dumps([
-            {"choice": "git", "path": "a.yaml", "selected": True},
-            {"choice": "ha", "path": "b.yaml", "selected": False},
-        ], separators=(",", ":")).encode()).hexdigest()
-        self.assertEqual(web.preview_decision_digest(current, "apply"), expected)
-        current["apply_preview_resolutions"] = {"a.yaml": "ha"}
-        self.assertNotEqual(web.preview_decision_digest(current, "apply"), expected)
-
-    def test_internal_ids_diff_is_hidden_while_active(self):
-        preview_id = str(uuid.uuid4())
-        diff = "--- a\n+++ b\n"
-        current = state.default_state()
-        current.update({
-            "last_internal_ids_preview_id": preview_id,
-            "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1, "diff": diff,
-                                        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()}],
-        })
-
-        class Context:
-            def read_state(self):
-                return current
-
-        result = web.dispatch_command(Context(), "internal_ids_diff_get", {"preview_id": preview_id, "path": "automations.yaml"})
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["diff"], diff)
-        current["active_operation"] = {"command": "save", "phase": "dispatching"}
-        self.assertFalse(web.dispatch_command(Context(), "internal_ids_diff_get", {"preview_id": preview_id, "path": "automations.yaml"})["ok"])
-
-    def test_internal_ids_migrate_rejects_stale_id_path_and_digest_before_dispatch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
-                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
-            preview_id = str(uuid.uuid4())
-            digest = hashlib.sha256(b"exact diff").hexdigest()
-            ctx.write_state({"last_internal_ids_preview_id": preview_id,
-                             "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
-                                                         "diff": "exact diff", "diff_sha256": digest}]})
-            dispatched = []
-
-            def fake_start(*args, **kwargs):
-                dispatched.append((args, kwargs))
-                return True
-
-            def submit(selection):
-                return web.dispatch_command(ctx, "internal_ids_migrate", {
-                    "command_id": str(uuid.uuid4()), "generation": ctx.read_state()["operation_generation"],
-                    "payload": selection,
-                }, fake_start)
-
-            for selection in (
-                {"preview_id": str(uuid.uuid4()), "selected": [{"path": "automations.yaml", "diff_sha256": digest}]},
-                {"preview_id": preview_id, "selected": [{"path": "other.yaml", "diff_sha256": digest}]},
-                {"preview_id": preview_id, "selected": [{"path": "automations.yaml", "diff_sha256": "wrong"}]},
-                {"preview_id": preview_id, "selected": [0]},
-            ):
-                self.assertFalse(submit(selection)["ok"])
-                self.assertEqual(dispatched, [])
-
-            valid = {"preview_id": preview_id, "selected": [{"path": "automations.yaml", "diff_sha256": digest}]}
-            ctx.write_state({"last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
-                                                         "diff": "exact diff", "diff_sha256": digest, "selected": True}]})
-            command_id = str(uuid.uuid4())
-            envelope = {"command_id": command_id, "generation": ctx.read_state()["operation_generation"],
-                        "payload": valid}
-            self.assertTrue(web.dispatch_command(ctx, "internal_ids_migrate", envelope, fake_start)["ok"])
-            self.assertEqual(len(dispatched), 1)
-            ctx.update_command(command_id, "terminal", {"ok": True, "message": "Accepted"})
-            ctx.write_state({"last_internal_ids_preview_id": str(uuid.uuid4())})
-            duplicate = web.dispatch_command(ctx, "internal_ids_migrate", envelope, fake_start)
-            self.assertTrue(duplicate["duplicate"])
-            self.assertTrue(duplicate["ok"])
-            self.assertEqual(len(dispatched), 1)
-
-    def test_internal_ids_selection_commits_with_command_result_and_rejects_stale_preview(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
-                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
-            preview_id = str(uuid.uuid4())
-            digest = hashlib.sha256(b"exact diff").hexdigest()
-            ctx.write_state({"last_internal_ids_preview_id": preview_id,
-                             "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
-                                                         "diff": "exact diff", "diff_sha256": digest, "selected": False}]})
-
-            def submit(observed_preview):
-                command_id = str(uuid.uuid4())
-                result = web.dispatch_command(ctx, "select_internal_ids", {
-                    "command_id": command_id, "generation": ctx.read_state()["operation_generation"],
-                    "payload": {"preview_id": observed_preview, "path": "automations.yaml",
-                                "diff_sha256": digest, "selected": True},
-                })
-                return command_id, result
-
-            stale_id, stale = submit(str(uuid.uuid4()))
-            self.assertFalse(stale["ok"])
-            self.assertNotIn(stale_id, ctx.read_state()["command_records"])
-            command_id, selected = submit(preview_id)
-            self.assertTrue(selected["ok"])
-            current = ctx.read_state()
-            self.assertTrue(current["last_internal_ids_rows"][0]["selected"])
-            self.assertEqual(current["command_records"][command_id]["status"], "terminal")
-            self.assertTrue(web._snapshot_payload(ctx)["state"]["last_internal_ids_rows"][0]["selected"])
 
     def test_retained_selection_is_server_authoritative_and_delete_matches_it(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -633,199 +176,99 @@ class ClientContractTests(unittest.TestCase):
             self.assertFalse(rejected["ok"])
             self.assertEqual(calls, [])
 
-    def test_projection_excludes_exact_internal_diff_and_hides_preview_under_fence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
-                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
-            ctx.write_state({"last_internal_ids_preview_id": str(uuid.uuid4()),
-                             "last_internal_ids_rows": [{"path": "automations.yaml", "changes": 1,
-                                                         "diff": "SECRET_EXACT_DIFF", "diff_sha256": "digest"}]})
-            snapshot = web._snapshot_payload(ctx)
-            self.assertNotIn("SECRET_EXACT_DIFF", json.dumps(snapshot))
-            self.assertEqual(snapshot["state"]["last_internal_ids_rows"][0]["path"], "automations.yaml")
-            ctx.write_state({"active_operation": {"command": "apply", "phase": "recovery_required"}})
-            hidden = web._snapshot_payload(ctx)["state"]
-            self.assertEqual(hidden["last_internal_ids_rows"], [])
-
-    def test_interrupted_save_inspects_local_and_remote_without_changing_refs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bare, repo = root / "origin.git", root / "checkout"
-            subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
-            subprocess.run(["git", "clone", str(bare), str(repo)], check=True, capture_output=True)
-
-            def git(*args):
-                return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-            git("config", "user.name", "HA Ops Test")
-            git("config", "user.email", "ha-ops@example.invalid")
-            git("checkout", "-b", "main")
-            (repo / "config.yaml").write_text("before\n")
-            git("add", "config.yaml")
-            git("commit", "-m", "Before")
-            git("push", "-u", "origin", "main")
-            pre_tip = git("rev-parse", "HEAD")
-            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
-                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
-            ctx.load_options = lambda: {"repo_branch": "main"}
-            ctx.repo_checkout_path = lambda _options: repo
-            ctx.git_env = lambda _options: None
-            operation_id = str(uuid.uuid4())
-            ctx.write_state({"active_operation": {"command": "save", "command_id": operation_id,
-                                                  "phase": "recovery_required"},
-                             "save_intent": {"operation_id": operation_id, "branch": "main",
-                                             "pre_user_tip": pre_tip, "expected_remote_tip": pre_tip}})
-            ctx.inspect_interrupted_save()
-            self.assertEqual(ctx.read_state()["active_operation"]["evidence"]["kind"], "precommit_verified")
-            projected = web._snapshot_payload(ctx)["state"]["active_operation"]
-            self.assertTrue(projected["ack_available"])
-            acknowledgement_id = str(uuid.uuid4())
-            claimed, record = ctx.acknowledge_verified_recovery(
-                acknowledgement_id, operation_id, ctx.read_state()["operation_generation"], projected["evidence_token"],
-            )
-            self.assertTrue(claimed)
-            self.assertEqual(record["status"], "terminal")
-            self.assertIsNone(ctx.read_state()["active_operation"])
-            duplicate, replay = ctx.acknowledge_verified_recovery(
-                acknowledgement_id, operation_id, record["generation"], projected["evidence_token"],
-            )
-            self.assertFalse(duplicate)
-            self.assertEqual(replay, record)
-            ctx.write_state({"active_operation": {"command": "save", "command_id": operation_id,
-                                                  "phase": "recovery_required"}})
-
-            (repo / "config.yaml").write_text("after\n")
-            git("add", "config.yaml")
-            git("commit", "-m", f"Save\n\nHA-Ops-Operation: {operation_id}")
-            committed_tip = git("rev-parse", "HEAD")
-            ctx.inspect_interrupted_save()
-            self.assertEqual(ctx.read_state()["active_operation"]["evidence"]["kind"], "exact_retry_available")
-            self.assertEqual(git("rev-parse", "HEAD"), committed_tip)
-            self.assertEqual(git("rev-parse", "refs/remotes/origin/main"), pre_tip)
-
-            retry_projection = web._snapshot_payload(ctx)["state"]["active_operation"]
-            self.assertTrue(retry_projection["retry_available"])
-            retry_id = str(uuid.uuid4())
-            attempted, retry_record = ctx.retry_interrupted_save(
-                retry_id, operation_id, ctx.read_state()["operation_generation"], retry_projection["evidence_token"],
-            )
-            self.assertTrue(attempted)
-            self.assertTrue(retry_record["result"]["ok"])
-            repeated, repeated_record = ctx.retry_interrupted_save(
-                retry_id, operation_id, retry_record["generation"], retry_projection["evidence_token"],
-            )
-            self.assertFalse(repeated)
-            self.assertEqual(repeated_record, retry_record)
-            self.assertEqual(ctx.read_state()["active_operation"]["evidence"]["kind"], "pushed_observed")
-            pushed = web._snapshot_payload(ctx)["state"]["active_operation"]
-            self.assertFalse(pushed["ack_available"])
-            with self.assertRaisesRegex(RuntimeError, "does not prove"):
-                ctx.acknowledge_verified_recovery(
-                    str(uuid.uuid4()), operation_id, ctx.read_state()["operation_generation"], pushed["evidence_token"],
-                )
-
-    def test_apply_recovery_inventory_covers_live_and_intended_managed_paths(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source, live = root / "source", root / "live"
-            for base in (source, live):
-                (base / "packages").mkdir(parents=True)
-                (base / ".storage").mkdir()
-            (source / "configuration.yaml").write_text("intended\n")
-            (live / "configuration.yaml").write_text("before\n")
-            (source / "packages" / "room.yaml").write_text("intended room\n")
-            (live / "packages" / "room.yaml").write_text("before room\n")
-            (live / ".storage" / "core.config_entries").write_text("before projection\n")
-            dependencies = SimpleNamespace(
-                ha_root_patterns=["*.yaml"], ha_root_excludes=set(), ha_dirs=["packages"],
-                zigbee2mqtt_paths=[], storage_allowlist=["core.entity_registry"],
-            )
-            target = {"id": "homeassistant", "type": "homeassistant", "source_path": str(source),
-                      "live_path": str(live)}
-            inventory = sync.apply_recovery_inventory([target], dependencies)["homeassistant"]
-            self.assertIn("configuration.yaml", inventory["live"])
-            self.assertIn("packages/room.yaml", inventory["live"])
-            self.assertIn(".storage/core.config_entries", inventory["live"])
-            self.assertNotEqual(inventory["live"]["configuration.yaml"], inventory["intended"]["configuration.yaml"])
-            (live / "packages" / "unsafe").symlink_to(root)
-            with self.assertRaisesRegex(RuntimeError, "symlink"):
-                sync.apply_recovery_inventory([target], dependencies)
-
-    def test_interrupted_apply_reconciles_recorded_paths_and_refs_read_only(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo, source, live = root / "checkout", root / "source", root / "live"
-            for path in (repo, source, live):
-                path.mkdir()
-            subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
-
-            def git(*args):
-                return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-            git("config", "user.name", "HA Ops Test")
-            git("config", "user.email", "ha-ops@example.invalid")
-            git("checkout", "-b", "main")
-            (repo / "README").write_text("before\n")
-            git("add", "README")
-            git("commit", "-m", "Before")
-            git("branch", "ha-ops/ha-live")
-            tip = git("rev-parse", "HEAD")
-            (source / "config.txt").write_text("intended\n")
-            (live / "config.txt").write_text("before\n")
-            target = {"id": "addon-demo", "type": "addon", "source_path": str(source), "live_path": str(live)}
-            inventory = sync.apply_recovery_inventory([target], SimpleNamespace())
-            ctx = app_context.AppContext(data_dir=root / "data", config_dir=root / "ha",
-                                         addon_configs_dir=root / "addons", addon_config_path=root / "config.yaml")
-            ctx.load_options = lambda: {"repo_branch": "main"}
-            ctx.repo_checkout_path = lambda _options: repo
-            operation_id = str(uuid.uuid4())
-            intent = {"operation_id": operation_id, "phase": "before_service_commit",
-                      "live_path_inventory": inventory,
-                      "pre_ref_tips": {"refs/heads/main": tip, "refs/heads/ha-ops/ha-live": tip},
-                      "selected_paths": ["addon-demo/config.txt"], "release_name": None, "backup_slug": None}
-            ctx.write_state({"active_operation": {"command": "apply", "command_id": operation_id,
-                                                  "phase": "recovery_required"}, "apply_intent": intent})
-            ctx.inspect_interrupted_apply()
-            self.assertEqual(ctx.read_state()["active_operation"]["evidence"]["kind"], "prestate_observed")
-            self.assertEqual((live / "config.txt").read_text(), "before\n")
-            projected = web._snapshot_payload(ctx)["state"]["active_operation"]
-            self.assertTrue(projected["ack_available"])
-            ctx.write_state({"apply_intent": {**intent, "phase": "before_live_write"}})
-            ctx.inspect_interrupted_apply()
-            unsafe = web._snapshot_payload(ctx)["state"]["active_operation"]
-            self.assertFalse(unsafe["ack_available"])
-            with self.assertRaisesRegex(RuntimeError, "does not prove"):
-                ctx.acknowledge_verified_recovery(
-                    str(uuid.uuid4()), operation_id, ctx.read_state()["operation_generation"], unsafe["evidence_token"],
-                )
-            ctx.write_state({"apply_intent": intent})
-            ctx.inspect_interrupted_apply()
-            projected = web._snapshot_payload(ctx)["state"]["active_operation"]
-            ctx.acknowledge_verified_recovery(
-                str(uuid.uuid4()), operation_id, ctx.read_state()["operation_generation"], projected["evidence_token"],
-            )
-            self.assertIsNone(ctx.read_state()["active_operation"])
-            ctx.write_state({"active_operation": {"command": "apply", "command_id": operation_id,
-                                                  "phase": "recovery_required"}})
-
-            (live / "config.txt").write_text("intended\n")
-            ctx.write_state({"apply_intent": {**intent, "phase": "before_service_push", "service_commit": tip}})
-            ctx.inspect_interrupted_apply()
-            self.assertEqual(ctx.read_state()["active_operation"]["evidence"]["kind"], "intended_local_state_observed")
-            self.assertFalse(web._snapshot_payload(ctx)["state"]["active_operation"]["ack_available"])
-            self.assertEqual(git("rev-parse", "HEAD"), tip)
-
 
 if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipUnless(shutil.which("node"), "Node source guards run on the host; shipped browser proof is separate")
-def test_storage_header_physical_sum_logic():
-    subprocess.run(['node', str(APP.parent / 'tests/browser/storage-header-source.cjs'), 'overhead'], check=True)
+def test_lovelace_review_and_recovery_use_existing_vaadin_without_yaml_resolution_bypass():
+    source=(APP.parent/'frontend/src/ha-ops.js').read_text()
+    component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script="""
+const assert=require('node:assert/strict');class LitElement{};const css=()=>'',nothing='';
+const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.length?String(values[i]??''):''),'');
+"""+component+"""
+(async()=>{
+ const n=new HaOpsNativePreview();n.connection='http';n.pending=false;n.config={apply_operation:{storage:true,operation_id:'owned',available:true,recovery_status:{rollback_blocked:true}}};let sent=[];
+ n.runCommand=async(command,payload)=>{sent.push({command,payload});return {native_result:{message:'resolved'}};};
+ for(const command of ['native_leave_apply','native_verify_apply','native_reboot_host','native_rollback_apply'])await n.resolveApply(command,true);
+ assert.equal(sent.length,0);
+ n.config.apply_operation.recovery_status.rollback_blocked=false;await n.resolveApply('native_rollback_apply');assert.deepEqual(sent,[{command:'native_rollback_apply',payload:{operation_id:'owned'}}]);
+ n.applyReview={storage:true,service_policy:{restart:true},source:'source',message:'Exact storage patch',attributes:[],parent_changes:[],backup_status:'fresh'};
+ const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed .storage patch'));assert(rendered.includes('Core is stopped before the recovery point is captured'));
+ assert(!rendered.includes('restart Core once'));assert(!rendered.includes('Leave as Is'));assert(!rendered.includes('>Verify Apply<'));assert(!rendered.includes('>Reboot HA<'));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
 
 
-@unittest.skipUnless(shutil.which("node"), "Node source guards run on the host; shipped browser proof is separate")
-def test_storage_header_warning_priority_logic():
-    subprocess.run(['node', str(APP.parent / 'tests/browser/storage-header-source.cjs'), 'warning'], check=True)
+def test_native_apply_status_projects_exact_durable_owner_identity():
+    first='11111111-1111-4111-8111-111111111111'
+    second='22222222-2222-4222-8222-222222222222'
+    records={key:dict(command_id=key,command='native_apply',status='terminal',updated_at='2026-11-26T11:00:00Z',result=dict(ok=True,message='Rolled back '+key)) for key in (first,second)}
+    records['unrelated']=dict(command_id='unrelated',command='native_save',status='terminal',updated_at='2026-11-26T12:00:00Z',result=dict(ok=True,message='Saved'))
+    ctx=SimpleNamespace(read_state=lambda:dict(command_records=records),native_workflow=SimpleNamespace(snapshot=lambda options:{}))
+    result=web.native_snapshot(ctx,{})
+    assert result['apply_status']['command_id']==second
+    assert result['apply_status']['message']=='Rolled back '+second
+    assert result['save_status']['command_id']=='unrelated'
+
+
+def test_unclaimed_rollback_refusal_proof_uses_only_authoritative_app_snapshot():
+    from unittest import mock
+    command_id='22222222-2222-4222-8222-222222222222'
+    owner='11111111-1111-4111-8111-111111111111'
+    envelope=dict(command_id=command_id,generation=1,payload=dict(operation_id=owner))
+    ctx=SimpleNamespace(claim_command=mock.Mock(side_effect=RuntimeError('Exact App refusal')))
+    snapshot=dict(schema_version=1,state=dict(state_revision=9,command_records={}))
+    with mock.patch.object(web,'_snapshot_payload',return_value=snapshot):
+        refused=web.dispatch_command(ctx,'native_rollback_apply',envelope)
+    assert refused['status']==409 and refused['unclaimed_rollback']==dict(command='native_rollback_apply',command_id=command_id,operation_id=owner,generation=1,state_revision=9)
+    for change in ('present','invalid_id','extra_payload','boolean_generation','other_command'):
+        current=copy.deepcopy(snapshot);body=copy.deepcopy(envelope);command='native_rollback_apply'
+        if change=='present':current['state']['command_records'][command_id]=dict(status='running')
+        if change=='invalid_id':body['command_id']='not-a-uuid'
+        if change=='extra_payload':body['payload']['extra']=True
+        if change=='boolean_generation':body['generation']=True
+        if change=='other_command':command='native_inspect_apply'
+        with mock.patch.object(web,'_snapshot_payload',return_value=current):
+            refused=web.dispatch_command(ctx,command,body)
+        assert refused['status']==409 and 'unclaimed_rollback' not in refused
+
+
+def test_actual_normal_http_preserves_only_exact_rollback_app_refusal_body():
+    import io
+    from email.message import Message
+    from unittest import mock
+    from test_native_ui import _rollback_js
+    owner='11111111-1111-4111-8111-111111111111'
+    command_id='22222222-2222-4222-8222-222222222222'
+    snapshot=dict(schema_version=1,state=dict(state_revision=9,command_records={}))
+    ctx=SimpleNamespace(claim_command=mock.Mock(side_effect=RuntimeError('Exact App preclaim refusal')))
+    def post(path,command='native_rollback_apply',witness=snapshot):
+        handler=web.create_handler(ctx);request=handler.__new__(handler)
+        request.path=path;request.headers=Message()
+        body=json.dumps(dict(command=command,command_id=command_id,generation=1,payload=dict(operation_id=owner))).encode()
+        request.headers['Content-Type']='application/json';request.headers['Content-Length']=str(len(body))
+        request.rfile=io.BytesIO(body);request.wfile=io.BytesIO()
+        request.send_response=lambda status:setattr(request,'status',status)
+        request.send_header=lambda *args:None;request.end_headers=lambda:None
+        with mock.patch.object(web,'_snapshot_payload',return_value=witness):request.do_POST()
+        return request.status,json.loads(request.wfile.getvalue())
+    for prefix in ('','/api/hassio_ingress/fixture'):
+        status,value=post(prefix+'/native-rollback-apply')
+        assert status==409 and value['status']==409 and value['unclaimed_rollback']['command_id']==command_id
+        _rollback_js("""
+ const app=application();delete app.state.command_records[request];app.directMode=false;app.socket=null;let posts=0;
+ const actualBody="""+json.dumps(value)+""";
+ global.fetch=async()=>{posts++;return {ok:false,status:409,json:async()=>actualBody};};
+ const result=await app.dispatchCommand('native_rollback_apply','https://ha.test/native-rollback-apply',{operation_id:owner});
+ assert.equal(result.journal_receipt.kind,'failed');assert.equal(app.commandIntent,null);assert.equal(app.uncertainCommandId,null);assert.equal(posts,1);
+ app.disconnectedCallback();
+ """)
+    status,value=post('/native-inspect-apply','native_inspect_apply')
+    assert status==409 and 'unclaimed_rollback' not in value and 'status' not in value
+    present=copy.deepcopy(snapshot);present['state']['command_records'][command_id]=dict(status='running')
+    status,value=post('/native-rollback-apply',witness=present)
+    assert status==409 and 'unclaimed_rollback' not in value and 'status' not in value

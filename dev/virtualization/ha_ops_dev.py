@@ -10,23 +10,33 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import signal
 import stat
 import subprocess
-import sys
 import tarfile
 import importlib.util
 import uuid
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "ha-ops/tests/integration"))
 from fixture_cleanup import OwnedDirectory
 
 HERE = Path(__file__).resolve().parent
-LOCAL = HERE / ".local"
-RUNS = LOCAL / "runs"
 PROFILE = "ha-ops-dev"
+
+
+def configured_local():
+    """Reuse the named profile's existing host share across Git worktrees."""
+    config = Path.home() / ".colima" / PROFILE / "colima.yaml"
+    if config.is_file():
+        mounts = re.findall(r"^  - location: (.+)$", config.read_text(), re.MULTILINE)
+        if len(mounts) != 1:
+            raise RuntimeError("Expected exactly one host share for the existing HA Ops Colima profile")
+        return Path(mounts[0]).expanduser()
+    return HERE / ".local"
+
+
+LOCAL = configured_local()
+RUNS = LOCAL / "runs"
 CPU = 8
 MEMORY_GIB = 8
 DISK_GIB = 12
@@ -42,8 +52,6 @@ BUILD_INPUTS = {
     "Dockerfile": HERE / "Dockerfile",
     "toolchain.json": HERE / "toolchain.json",
     "requirements-dev.txt": ROOT / "requirements-dev.txt",
-    "native_topology_helpers.py": ROOT / "ha-ops/tests/native_topology_helpers.py",
-    "container_probe.py": ROOT / "ha-ops/tests/integration/container_probe.py",
 }
 TOOLCHAIN = {}
 _guard_spec = importlib.util.spec_from_file_location("ha_ops_test_guard", ROOT / "dev/test_runner.py")
@@ -68,22 +76,6 @@ def invoke(args, *, env=None, input=None, timeout=180, check=True):
     return result
 
 
-def invoke_child(args, *, env, timeout):
-    # A timed-out topology child may itself be waiting for a Docker CLI. Kill
-    # the whole child process group before inspecting and cleaning containers.
-    process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.communicate()
-        raise
-    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def no_symlinks(path):
@@ -970,434 +962,27 @@ def generic_run(input_path, command, recreate=False, *, receipt_profile=None):
     return (code, evidence.path) if receipt_profile is not None else code
 
 
-EXT4_HELPER = HERE / "ext4_fixture.py"
-EXT4_SIZES = {"allocation": 256 * 1024**2, "bytes": 256 * 1024**2, "inodes": 64 * 1024**2}
 
 
-EXT4_ROWS = {
-    'allocation': {'loose-index-worktree-save', 'controls', 'independent-copies', 'repack', 'short-eio', 'recreation'},
-    'bytes': {'byte-enospc', 'recreation'}, 'inodes': {'inode-enospc', 'recreation'},
-}
 
 
-def validate_ext4_proof(proof, *, run_id, profile, attempt, token, fixture, previous=None):
-    """Validate measured obligations and the current publication, not its flag."""
-    def require(condition, message):
-        if not condition: raise Refused('Ext4 proof invalid: ' + message)
-    def integer(value, minimum=0):
-        return type(value) is int and value >= minimum
-    def measurement(row, family, outputs=()):
-        require(isinstance(row, dict) and row.get('family') == family, 'measurement family ' + family)
-        for name in ('physical_bytes', 'logical_bytes', 'new_inodes', 'additional_peak', 'required_inodes', 'reserve'):
-            require(integer(row.get(name)), 'measurement integer ' + name)
-        for name in ('blocks_delta', 'free_bytes_delta', 'free_inodes_delta'):
-            require(type(row.get(name)) is int, 'measurement delta ' + name)
-        # Every held family here produces nonempty regular files and new
-        # inodes. Forecast membership cannot stand in for observed demand.
-        quantum = proof['quantum']
-        require(row['logical_bytes'] > 0 and row['new_inodes'] > 0 and row['free_inodes_delta'] > 0,
-                'empty produced byte/inode evidence ' + family)
-        require(row['blocks_delta'] >= quantum and row['free_bytes_delta'] >= quantum and
-                row['blocks_delta'] % quantum == 0 and row['free_bytes_delta'] % quantum == 0,
-                'empty or inconsistent allocated observation ' + family)
-        require(row['physical_bytes'] == max(0, row['blocks_delta'], row['free_bytes_delta']) and
-                row['logical_bytes'] <= row['physical_bytes'], 'inconsistent physical demand')
-        require(row['physical_bytes'] <= row['additional_peak'] and
-                max(row['new_inodes'], row['free_inodes_delta']) <= row['required_inodes'], 'forecast overrun')
-        allocations = row.get('allocations')
-        require(isinstance(allocations, list) and allocations, 'allocation terms absent')
-        for allocation in allocations:
-            require(isinstance(allocation, dict) and isinstance(allocation.get('output'), str) and
-                    all(integer(allocation.get(k)) for k in ('logical', 'allocated', 'inodes')), 'allocation terms malformed')
-        expected_volume = [fixture['mount_device_number'], '65787434', fixture['loop']['name'].encode().hex()]
-        require(all(a.get('volume') == expected_volume for a in allocations), 'forecast volume differs from actual ext4')
-        require(row['physical_bytes'] % 512 == 0 and all(a['logical'] <= a['allocated'] for a in allocations), 'physical allocation terms')
-        require(sum(a['allocated'] for a in allocations) == row['additional_peak'] and
-                sum(a['inodes'] for a in allocations) + 2 * len({json.dumps(a.get('volume')) for a in allocations}) == row['required_inodes'], 'forecast terms inconsistent')
-        names = [a['output'] for a in allocations]
-        require(all(any(n.startswith(prefix) for n in names) for prefix in outputs), 'mandatory recipe terms absent')
-    def recovery(rows):
-        require(isinstance(rows, list), 'addressed recovery list')
-        for row in rows:
-            require(isinstance(row, dict) and row.get('status') in {'removed', 'absent', 'debt'}, 'addressed recovery outcome')
-            require(all(isinstance(row.get(k), str) and re.fullmatch(r'[0-9a-f-]{36}', row[k]) for k in ('resource_id', 'owner', 'operation')), 'addressed recovery identity')
-            require(isinstance(row.get('errors'), list), 'addressed recovery diagnostics')
-            if row['status'] == 'debt':
-                retained = row.get('retained')
-                require(row['errors'] and isinstance(retained, dict) and retained.get('resource_id') == row['resource_id'] and
-                        retained.get('owner') == row['owner'] and retained.get('operation') == row['operation'], 'unaddressed retained debt')
-    require(isinstance(proof, dict), 'report object')
-    require(type(proof.get('schema')) is int and proof['schema'] == 1 and proof.get('status') == 'passed' and proof.get('run') == run_id and
-            proof.get('profile') == profile and type(proof.get('attempt')) is int and proof['attempt'] == attempt and
-            proof.get('attempt_token') == token, 'current attempt identity')
-    require(proof.get('filesystem') == 'ext4' and proof.get('device') == fixture['mount']['device'] and
-            proof.get('quantum') == 4096 and proof.get('total_inodes') == fixture['total_inodes'], 'mounted profile')
-    rows = proof.get('rows')
-    require(isinstance(rows, dict) and set(rows) == EXT4_ROWS[profile] and all(isinstance(r, dict) for r in rows.values()), 'exact mandatory row set')
-    recreation = rows['recreation']; sentinel = recreation.get('sentinel')
-    require(type(recreation.get('attempt')) is int and recreation['attempt'] == attempt and
-            isinstance(sentinel, dict) and set(sentinel) == {'device', 'inode', 'sha256'} and
-            integer(sentinel.get('device'), 1) and integer(sentinel.get('inode'), 1) and
-            isinstance(sentinel.get('sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', sentinel['sha256']), 'fresh recreation sentinel')
-    require(sentinel['device'] == fixture['mount_device_number'], 'sentinel device differs from ext4')
-    if previous is not None:
-        require(attempt == previous['attempt'] + 1 and sentinel == previous['rows']['recreation']['sentinel'], 'recreated sentinel persistence')
-        require(all(row == previous['rows'][name] for name, row in rows.items() if name != 'recreation'), 'retained matrix changed on recreation')
-    if profile == 'allocation':
-        scope = rows['loose-index-worktree-save']; samples = scope.get('measurements')
-        require(isinstance(samples, list) and len(samples) == 3, 'complete held scope phases')
-        families = ('loose-spool-fanout', 'complete-index-lock-trees', 'worktree-admin-materialization-save-ref-reflog')
-        recipe = ('stream-spool:', 'loose-blob:', 'complete-index', 'index-lock-overlap', 'generated-tree:',
-                  'worktree-control:', 'commit-object', 'ref-atomic-output', 'ref-lock-overlap', 'full-reflog-copy-append', 'reflog-atomic-overlap')
-        for sample, family in zip(samples, families): measurement(sample, family, recipe)
-        sizes = [a['logical'] for a in samples[0]['allocations'] if a['output'].startswith('stream-spool:')]
-        require(len(sizes) == scope.get('selected_entries') and {0, 1, 4095, 4096, 4097, 1024**2} <= set(sizes) and sizes.count(1) >= 96 and
-                sum(a['output'].startswith('loose-blob:') for a in samples[0]['allocations']) == len(sizes), 'complete selected boundary/tiny recipe')
-        require(all(all(later[k] >= earlier[k] for k in ('logical_bytes', 'physical_bytes', 'blocks_delta',
-                'free_bytes_delta', 'new_inodes', 'free_inodes_delta')) for earlier, later in zip(samples, samples[1:])),
-                'held scope observations decreased between phases')
-        require(all(all(sample[k] == samples[0][k] for k in ('additional_peak', 'required_inodes', 'reserve', 'allocations')) for sample in samples), 'scope forecast replaced between phases')
-        require(type(scope.get('snapshot_count')) is int and scope['snapshot_count'] == 1 and type(scope.get('forecast_count')) is int and scope['forecast_count'] == 1 and type(scope.get('phase_rescans')) is int and scope['phase_rescans'] == 0 and
-                integer(scope.get('selected_entries'), 102) and integer(scope.get('unselected_entries'), 1), 'scope/phase coverage')
-        existing = scope.get('existing_reflog'); measurement(existing, 'existing-complete-reflog-copy-append-ref-lock', ('full-reflog-copy-append', 'reflog-atomic-overlap'))
-        require(integer(existing.get('retained_log_bytes'), 1) and existing['logical_bytes'] >= existing['retained_log_bytes'], 'full existing reflog absent')
-        controls = rows['controls']; samples = controls.get('measurements')
-        require(isinstance(samples, list) and len(samples) == 1 and controls.get('prior_control_retained_during_replace') is True and
-                controls.get('full_pending_failure_envelope') is True, 'full control overlap')
-        measurement(samples[0], 'full-old-new-control-temp-diff', ('full-prospective-operation-state', 'full-pending-control', 'exact-diff-artifact'))
-        copies = rows['independent-copies']; measurement(copies, 'two-independent-copies-metadata-replacement', ('independent-copy:', 'exact-encoded-metadata:', 'replacement-temporary:'))
-        require(sum(a['output'].startswith('independent-copy:') for a in copies['allocations']) == 2, 'two independent copy recipes')
-        candidate=copies.get('native_recovery')
-        require(isinstance(candidate,dict) and candidate.get('repeated_rollback') is True and candidate.get('discovery_only') is True, 'persistent recovery execution absent')
-        for name in ('physical_peak','inode_peak','additional_peak','required_inodes'):
-            require(integer(candidate.get(name),1),'persistent recovery measurement '+name)
-        require(candidate['physical_peak']<=candidate['additional_peak'] and candidate['inode_peak']<=candidate['required_inodes'],'persistent recovery forecast overrun')
-        forecast=candidate.get('forecast')
-        require(isinstance(forecast,dict) and forecast.get('schema')==1 and isinstance(forecast.get('allocations'),list) and isinstance(forecast.get('volumes'),list),'persistent recovery forecast absent')
-        require(sum(a[3] for a in forecast['allocations'])==candidate['additional_peak'] and sum(v[3] for v in forecast['volumes'])==candidate['required_inodes'],'persistent recovery forecast totals')
-        require({'recovery-copy','recovery-stage','recovery-control','recovery-forecast'}<={a[1] for a in forecast['allocations']},'persistent recovery recipe families')
-        expected_boundaries={'control_written','marker_written','stage_durable','generation_durable','pointer_replaced','slot_durable','effect:replace'}
-        require(isinstance(candidate.get('sample_boundaries'),list) and expected_boundaries<=set(candidate['sample_boundaries']) and integer(candidate.get('sample_count'),len(expected_boundaries)),'persistent recovery transient samples')
-        require(candidate.get('old_new_overlap') is True and integer(candidate.get('retained_baseline_physical'),1) and integer(candidate.get('overlap_total_physical'),candidate['retained_baseline_physical']+1),'persistent recovery old/new overlap')
-        crashes=candidate.get('process_crash')
-        require(isinstance(crashes,list) and len(crashes)==2 and all(isinstance(r,dict) for r in crashes) and {r.get('direction') for r in crashes}=={'forward','rollback'},'persistent recovery ext4 child crash matrix')
-        require(all(r.get('exit_code')==73 and r.get('pending_before') is True and r.get('repeated_rollback') is True and r.get('target_device')==fixture['mount_device_number'] for r in crashes),'persistent recovery ext4 child crash evidence')
 
 
-        repack = rows['repack']; measurement(repack, 'all-object-kinds-old-pack-new-pack-index-full-temp', ('new-pack-old-packs-retained', 'pack-index', 'pack-temporary-overlap'))
-        require(integer(repack.get('objects'), 5) and repack.get('kinds') == ['blob', 'tree', 'commit', 'tag'] and repack.get('unreachable') is True and
-                repack.get('argv') == ['pack-objects', '--window=0', '--depth=0', '--no-reuse-object', '--no-reuse-delta'], 'complete no-reuse repack profile')
-        faults = rows['short-eio']; persistence = faults.get('owner_persistence')
-        expected = {'artifact_written', 'artifact_fsynced', 'artifact_replaced', 'state_written', 'state_fsynced', 'state_replaced',
-                    'artifact-fsync', 'state-fsync', 'state-directory-fsync-after-replace'}
-        require(faults.get('positive_short_bytes') == 8193 and faults.get('zero_progress_refused') is True and faults.get('copy_sink_eio_preserved') is True and
-                isinstance(persistence, list) and len(persistence) == len(expected) and all(isinstance(r, dict) for r in persistence) and
-                {r.get('boundary') for r in persistence} == expected, 'mandatory short/persistence faults')
-        for row in persistence:
-            require(row.get('first_error_preserved') is True and integer(row.get('prior_revision')) and integer(row.get('published_revision')), 'first persistence failure evidence')
-            increment = 1 if row['boundary'] in {'state_replaced', 'state-directory-fsync-after-replace'} else 0
-            require(row['published_revision'] == row['prior_revision'] + increment, 'publication reconciliation evidence')
-        materialization = faults.get('materialization_sink_eio')
-        require(isinstance(materialization, dict) and materialization.get('first_error_preserved') is True and materialization.get('copy_blob_entered') is True and
-                materialization.get('selected_path') == 'homeassistant/file' and integer(materialization.get('partial_bytes'), 1) and
-                integer(materialization.get('expected_size'), materialization['partial_bytes'] + 1) and
-                isinstance(materialization.get('sink_path'), str) and materialization['sink_path'].endswith('/tree/homeassistant/file') and
-                isinstance(materialization.get('partial_sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', materialization['partial_sha256']) and
-                isinstance(materialization.get('reached_bytes'), list) and len(materialization['reached_bytes']) == 1 and
-                integer(materialization['reached_bytes'][0], materialization['partial_bytes']), 'actual selected materialization sink')
-        recovery(materialization.get('addressed_recovery'))
-    else:
-        row = rows['byte-enospc' if profile == 'bytes' else 'inode-enospc']
-        require(row.get('kernel_errno') == 28 and row.get('state_preserved') is True, 'kernel failure/preservation evidence')
-        recovery(row.get('recovered_resources'))
-        if profile == 'bytes':
-            require(integer(row.get('written_bytes'), 1) and row['written_bytes'] <= EXT4_SIZES[profile], 'bounded byte exhaustion')
-            failures = row.get('failures'); expected = {'preview-payload', 'blob-payload', 'materialization', 'state-atomic-publication-after-durable-artifact'}
-            require(isinstance(failures, list) and len(failures) == 4 and all(isinstance(r, dict) for r in failures) and
-                    {r.get('boundary') for r in failures} == expected, 'mandatory byte failure boundaries')
-            require(all(r.get('errno') == 28 and isinstance(r.get('error'), str) and r['error'] for r in failures), 'actual byte ENOSPC errors')
-            candidate=row.get('native_recovery')
-            require(isinstance(candidate,dict) and candidate.get('active_generation_retained') is True and candidate.get('explicit_repeated_rollback') is True,'persistent recovery ENOSPC recovery absent')
-            native_failures=candidate.get('failures')
-            expected_native={'recovery-copy-preparation','target-volume-staging','before-effect-intent-control','rename-ack-control'}
-            require(isinstance(native_failures,list) and len(native_failures)==len(expected_native) and all(isinstance(r,dict) and r.get('errno')==28 for r in native_failures) and {r.get('boundary') for r in native_failures}==expected_native,'persistent recovery actual ENOSPC boundaries')
-            require(isinstance(candidate.get('cleanup'),list) and candidate['cleanup'] and all(r.get('status')=='removed' for r in candidate['cleanup']),'persistent recovery addressed preparation cleanup')
-
-        else:
-            require(row.get('observed_total_inodes') == fixture['total_inodes'] and integer(row.get('created_inodes'), 1) and
-                    row['created_inodes'] <= fixture['total_inodes'] + 8 and integer(row.get('remaining_bytes'), 16 * 1024**2), 'isolated inode exhaustion with free bytes')
-    return proof
 
 
-def failure_payload(error):
-    payload = {'error': str(error), 'type': type(error).__name__, 'errno': getattr(error, 'errno', None),
-               'cleanup_errors': list(getattr(error, 'cleanup_errors', ())), 'guest_failure': getattr(error, 'guest_failure', None)}
-    for name in ('filename', 'filename2', 'failure', 'report_failure', 'guest_process'):
-        value = getattr(error, name, None)
-        if value is not None: payload[name] = os.fspath(value) if isinstance(value, Path) else value
-    if isinstance(error, subprocess.SubprocessError):
-        for name in ('cmd', 'returncode', 'timeout', 'stdout', 'stderr'):
-            value = getattr(error, name, None)
-            if value is not None: payload[name] = value.decode(errors='replace') if isinstance(value, bytes) else value
-    return payload
 
 
-def ext4_guest(action, run_id, profile="allocation", *, owner=None):
-    if not re.fullmatch(r"[0-9a-f]{32}", run_id) or profile not in EXT4_SIZES:
-        raise Refused("Exact ext4 run identity/profile required")
-    if owner is not None and owner != (65534, 65534):
-        raise Refused('Only the explicit existing nobody runtime test owner is supported')
-    uid, gid = (os.getuid(), os.getgid()) if owner is None else owner
-    # The source is sent over stdin, never installed into the guest or image.
-    environment = os.environ.copy()
-    for key in ("COLIMA_HOME", "COLIMA_PROFILE", "LIMA_HOME"):
-        environment.pop(key, None)
-    result = invoke(["colima", "ssh", "--profile", PROFILE, "--", "sudo", "-n",
-                     "/usr/bin/python3", "-", action, "--run", run_id, "--profile", profile,
-                     "--uid", str(uid), "--gid", str(gid)],
-                    input=EXT4_HELPER.read_bytes(), env=environment, timeout=180, check=False)
-    if result.returncode:
-        stderr = result.stderr.decode(errors="replace")
-        payload = None
-        for line in stderr.splitlines():
-            if line.startswith('EXT4_FAILURE '):
-                try: payload = json.loads(line[len('EXT4_FAILURE '):])
-                except ValueError: pass
-        error = Refused(payload['error'] if payload else stderr.strip())
-        error.guest_failure = payload
-        error.errno = payload.get('errno') if payload else None
-        error.guest_process = {'returncode': result.returncode, 'stdout': result.stdout.decode(errors='replace'), 'stderr': stderr}
-        error.cleanup_errors = tuple(payload.get('cleanup_errors', ())) if payload else ()
-        raise error
-    return json.loads(result.stdout)
 
 
-def verify_ext4_container(inspected, container_id, run_id, source, output, fixture, user):
-    if inspected.get("Id") != container_id or inspected.get("Config", {}).get("Labels", {}).get("ha-ops.dev.run") != run_id:
-        raise Refused("Created ext4 container identity or owner changed")
-    config, host = inspected["Config"], inspected["HostConfig"]
-    if config.get("User") != user or user.split(":")[0] == "0":
-        raise Refused("Ext4 application must run as the exact nonroot user")
-    if host.get("Privileged") or host.get("Devices") or host.get("CapAdd") or set(host.get("CapDrop") or ()) != {"ALL"}:
-        raise Refused("Ext4 application privilege boundary failed")
-    if "no-new-privileges" not in (host.get("SecurityOpt") or ()) or not host.get("ReadonlyRootfs") or host.get("NetworkMode") != "none":
-        raise Refused("Ext4 application security boundary failed")
-    rows = inspected.get("Mounts", [])
-    mounts = {row["Destination"]: row for row in rows}
-    expected = {"/workspace/input": (str(source), False), "/workspace/output": (str(output), True),
-                "/workspace/ext4": (fixture["mount_path"], True)}
-    if len(rows) != 3 or set(mounts) != set(expected) or any(
-        mounts[key].get("Type") != "bind" or mounts[key].get("Source") != path or mounts[key].get("RW") != rw or
-        mounts[key].get("Propagation") != "rprivate" for key, (path, rw) in expected.items()):
-        raise Refused("Exact private ext4 container mounts failed")
 
 
-def source_snapshot_evidence(snapshot):
-    """Bounded JSON identity; descriptor-only tuple maps stay internal."""
-    manifest = {
-        'source': str(snapshot.get('source', '')),
-        'total': snapshot['total'],
-        'records': [[list(path), kind, list(signature)]
-                    for path, (kind, signature) in sorted(snapshot.get('records', {}).items())],
-        'children': [[list(path), list(names)]
-                     for path, names in sorted(snapshot.get('children', {}).items())],
-        'mounts': sorted(str(path) for path in snapshot.get('mounts', ())),
-    }
-    encoded = json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()
-    return {'source': manifest['source'], 'total': manifest['total'],
-            'entries': len(manifest['records']), 'manifest_sha256': hashlib.sha256(encoded).hexdigest()}
 
 
-def ext4_run(input_path, command, *, profile="allocation", recreate=False, report=None, return_evidence=False):
-    if not command or os.getuid() == 0 or profile not in EXT4_SIZES:
-        raise Refused("Ext4 needs a command, bounded profile and nonroot application UID")
-    command = protected_command(command)
-    input_source = ROOT / input_path
-    snapshot = snapshot_input(input_source)
-    capacity(HERE, HOST_RESERVE + RUN_HEADROOM + EXT4_SIZES[profile] + snapshot["total"])
-    no_symlinks(RUNS); RUNS.mkdir(parents=True, exist_ok=True)
-    run_id = uuid.uuid4().hex
-    run_dir = RUNS / run_id
-    source_identity = source_snapshot_evidence(snapshot)
-    names, first, failures = [], None, []
-    cleanup_causes = []
-    owned, allocation_attempted, created = None, False, False
-    def cleanup_failure(phase, error):
-        failures.append({'phase': phase, 'failure': failure_payload(error)})
-        cleanup_causes.append(error)
-    result = {"status": "started", "run_id": run_id, "profile": profile, "containers": [],
-              "source_snapshot": source_identity}
-    setup_attempted = False
-    # Pure identity preparation precedes resources. Once Evidence succeeds,
-    # every subsequent startup/body failure enters the same terminal finalizer.
-    evidence = guard.Evidence(DIAGNOSTICS, {"kind": "ext4_container", "run_id": run_id,
-        "profile": profile, "source_snapshot": source_identity, "command": command})
-    try:
-        result["evidence"] = str(evidence.path)
-        allocation_attempted = True
-        run_dir.mkdir(mode=0o700)
-        created = True
-        owned = OwnedDirectory(run_dir)
-        source, output = run_dir / "input", run_dir / "output"
-        copy_input(input_source, source, expected=snapshot); output.mkdir(mode=0o700)
-        # This opt-in route requires the reusable VM/image; it never builds or
-        # downloads dependencies as an incidental part of a disk proof.
-        missing = [tool for tool in ("colima", "docker") if not shutil.which(tool)]
-        if missing: raise Refused("Ext4 requires existing tools; no installation attempted: " + ", ".join(missing))
-        context = make_context(); load_toolchain(context); installed()
-        measurements = ready()
-        for path in (source, output): verify_source(path)
-        target_platform = guest_platform()
-        image = "ha-ops-dev:" + fingerprint(context)
-        if not image_present(image): raise Refused("Ext4 requires the existing reusable image; run setup separately")
-        verify_image_arch(image, target_platform)
-        image_id = docker("image", "inspect", image, "--format", "{{.Id}}").stdout.decode().strip()
-        result.update(local_environment=measurements, image=image, image_id=image_id,
-                      guest_preflight=ext4_guest("preflight", run_id, profile))
-        setup_attempted = True
-        fixture = ext4_guest("setup", run_id, profile)
-        result["fixture"] = fixture
-        user = str(os.getuid()) + ":" + str(os.getgid())
-        previous = None
-        for attempt in range(2 if recreate else 1):
-            attempt_token = uuid.uuid4().hex
-            proof_name = 'ext4-proof-' + attempt_token + '.json'
-            prior_name = 'ext4-prior-' + attempt_token + '.json'
-            proof_path = output / proof_name
-            if proof_path.exists(): raise Refused('Unexpected current-attempt report already exists')
-            if previous is not None: write_report(output / prior_name, previous)
-            observed = ext4_guest("observe", run_id, profile)
-            if observed != fixture: raise Refused("Ext4 identity changed before container creation")
-            name = "ha-ops-dev-" + run_id + "-ext4-" + str(attempt)
-            names.append(name)
-            args = ["create", "--name", name, "--label", "ha-ops.dev.run=" + run_id,
-                    "--network", "none", "--read-only", "--pull", "never", "--tmpfs", "/tmp", "--user", user,
-                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "--mount", f"type=bind,source={source},target=/workspace/input,readonly,bind-propagation=rprivate",
-                    "--mount", f"type=bind,source={output},target=/workspace/output,bind-propagation=rprivate",
-                    "--mount", f"type=bind,source={fixture['mount_path']},target=/workspace/ext4,bind-propagation=rprivate",
-                    "--env", "HA_OPS_EXT4_ROOT=/workspace/ext4", "--env", "HA_OPS_EXT4_PROFILE=" + profile,
-                    "--env", "HA_OPS_EXT4_RUN=" + run_id, "--env", "HA_OPS_EXT4_DEVICE=" + fixture["mount"]["device"],
-                    "--env", "HA_OPS_EXT4_REPORT=/workspace/output/" + proof_name,
-                    "--env", "HA_OPS_EXT4_PRIOR_REPORT=/workspace/output/" + prior_name,
-                    "--env", "HA_OPS_EXT4_TOKEN=" + attempt_token,
-                    "--env", "HA_OPS_EXT4_ATTEMPT=" + str(attempt), "--workdir", "/workspace/input",
-                    "--platform", target_platform, image_id, *command]
-            container_id = docker(*args).stdout.decode().strip()
-            inspected = json.loads(docker("container", "inspect", container_id).stdout)[0]
-            verify_ext4_container(inspected, container_id, run_id, source, output, fixture, user)
-            if inspected.get("Image") != image_id:
-                raise Refused("Ext4 cached image identity changed")
-            result["containers"].append({"id": container_id, "name": name, "security": inspected["HostConfig"], "mounts": inspected["Mounts"]})
-            docker("start", container_id)
-            code = container_wait(container_id, run_id, evidence)
-            if proof_path.exists():
-                proof = json.loads(proof_path.read_text())
-                result.setdefault("proofs", []).append(proof)
-            else:
-                proof = None
-            if code:
-                raise Refused("Ext4 proof command failed with exit " + str(code))
-            if proof is None: raise Refused("Ext4 proof report is absent")
-            validate_ext4_proof(proof, run_id=run_id, profile=profile, attempt=attempt, token=attempt_token, fixture=fixture, previous=previous)
-            previous = proof
-            remove_owned(container_id, run_id)
-        if docker("image", "inspect", image, "--format", "{{.Id}}").stdout.decode().strip() != image_id:
-            raise Refused("Reusable image identity changed")
-    except BaseException as error:
-        first = error
-    finally:
-        # Try every exact removal independently; backing is retained if even
-        # one absence is not proven. No unmount below a surviving container.
-        for name in names:
-            try: remove_owned(name, run_id)
-            except BaseException as error: cleanup_failure("container " + name, error)
-        try:
-            if 'output' in locals() and output.exists():
-                persist_inner(output, evidence)
-                if return_evidence:
-                    persist_machines(output, evidence, profile, result['containers'])
-        except BaseException as error: cleanup_failure("inner evidence", error)
-        if not failures and setup_attempted:
-            try:
-                result["cleanup"] = ext4_guest("cleanup", run_id, profile)
-                result["cleanup_repeat"] = ext4_guest("cleanup", run_id, profile)
-                result["image_id_after_cleanup"] = docker("image", "inspect", image, "--format", "{{.Id}}").stdout.decode().strip()
-                if result["image_id_after_cleanup"] != image_id: raise Refused("Reusable image changed during cleanup")
-                result["vm_after_cleanup"] = endpoint_info().get("Name")
-            except BaseException as error: cleanup_failure("guest fixture", error)
-        result["allocation"] = {"attempted": allocation_attempted, "created": created,
-                                "anchored": owned is not None}
-        if owned is not None:
-            if not failures:
-                try: owned.remove()
-                except BaseException as error: cleanup_failure("host fixture", error)
-            try: owned.close()
-            except BaseException as error: cleanup_failure("host descriptor", error)
-        elif allocation_attempted:
-            # mkdir may have collided with a foreign entry or ownership opening
-            # may have failed after creation. No descriptor means no deletion
-            # authority, even if the pathname currently appears empty.
-            try:
-                if created or run_dir.exists() or run_dir.is_symlink():
-                    result["allocation"]["retained_unanchored"] = str(run_dir)
-                    cleanup_failure("host fixture unanchored", Refused("Retained path without exact cleanup authority: " + str(run_dir)))
-            except BaseException as error:
-                cleanup_failure("host fixture ownership unknown", error)
-    body_failure = failure_payload(first) if first is not None else None
-    if first is None and cleanup_causes:
-        first = cleanup_causes[0]
-    result.update(status="failed" if first is not None else "passed", error=str(first) if first is not None else None,
-                  cleanup_errors=failures, failure=failure_payload(first) if first is not None else None,
-                  body_failure=body_failure)
-    # Completion is published only after the exact cleanup verification.
-    try: write_report(report or LOCAL / ("ext4-" + profile + "-report.json"), result)
-    except BaseException as error:
-        cleanup_failure("report persistence", error)
-        if first is None: first = error
-        result.update(status="failed", error=str(first), failure=failure_payload(first),
-                      report_failure=failure_payload(error))
-    try:
-        evidence.finish(status="failed" if first is not None else "passed", failure=type(first).__name__ if first else None,
-                        primary_error=failure_payload(first) if first is not None else None,
-                        allocation=result["allocation"], cleanup_errors=failures)
-    except BaseException as error:
-        cleanup_failure("evidence finalization", error)
-        if first is None: first = error
-    if first is not None:
-        diagnostics = {key: result.get(key) for key in ('error', 'failure', 'body_failure', 'cleanup_errors', 'report_failure')}
-        refused = Refused("Ext4 incomplete: " + json.dumps(diagnostics, sort_keys=True))
-        refused.failure = result['failure']
-        refused.cleanup_errors = tuple(failures)
-        refused.report_failure = result.get('report_failure')
-        refused.report = result
-        raise refused from first
-    return (0, evidence.path) if return_evidence else 0
-
-
-def write_report(path, payload):
-    if path is None:
-        return
-    path = no_symlinks(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
-    first = None
-    try:
-        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        os.replace(temporary, path)
-    except BaseException as error:
-        first = error
-    try: temporary.unlink(missing_ok=True)
-    except BaseException as error:
-        if first is None: first = error
-        else: first.cleanup_errors = tuple(getattr(first, 'cleanup_errors', ())) + ({'phase': 'report temporary unlink', 'failure': failure_payload(error)},)
-    if first is not None: raise first
 
 
 def cleanup_run(run_id, fixture, owned=None):
     failures = []
-    names = ("ha-ops-dev-" + run_id, "native-topology-" + run_id + "-first",
-             "native-topology-" + run_id + "-second")
+    names = ("ha-ops-dev-" + run_id,)
     for name in names:
         try:
             remove_owned(name, run_id)
@@ -1416,65 +1001,6 @@ def cleanup_run(run_id, fixture, owned=None):
             acquired.close()
 
 
-def topology(report):
-    run_id = uuid.uuid4().hex
-    fixture = RUNS / run_id
-    proof_path = RUNS / ("proof-" + run_id + ".json")
-    write_report(report, {"status": "started", "run_id": run_id})
-    runner = ROOT / "ha-ops/tests/integration/run_native_topology.py"
-    child_launched = False
-    owned = None
-    try:
-        no_symlinks(RUNS)
-        RUNS.mkdir(parents=True, exist_ok=True)
-        fixture.mkdir(mode=0o700)
-        owned = OwnedDirectory(fixture)
-        sources = {name: fixture / name for name in ("homeassistant", "addon_configs", "data", "backup")}
-        for source in sources.values():
-            source.mkdir()
-        sources["config"] = sources["addon_configs"] / "fixture_ha_ops"
-        sources["config"].mkdir()
-        setup_data = setup(exact_sources=tuple(sources.values()))
-        ready()
-        command = [sys.executable, str(runner), "--fixture-root", str(fixture),
-                   "--image", setup_data["image"], "--skip-build", "--retain-image", "--run-id", run_id,
-                   "--vm-profile", PROFILE, "--platform", setup_data["platform"],
-                   "--report", str(proof_path)]
-        env = docker_env()
-        env["DOCKER_HOST"] = ENDPOINT
-        child_launched = True
-        result = invoke_child(command, env=env, timeout=1800)
-        sys.stdout.buffer.write(result.stdout)
-        sys.stderr.buffer.write(result.stderr)
-        if result.returncode:
-            raise Refused("Real topology proof failed")
-        proof = json.loads(proof_path.read_text())
-        if proof.get("status") != "passed":
-            raise Refused("Topology child did not report a passed proof")
-        cleanup_run(run_id, fixture, owned)
-        proof["local_environment"] = setup_data
-        proof["image_id"] = docker("image", "inspect", setup_data["image"],
-                                    "--format", "{{.Id}}").stdout.decode().strip()
-        write_report(report, proof)
-        return setup_data
-    except BaseException as error:
-        cleanup_error = None
-        try:
-            if child_launched:
-                cleanup_run(run_id, fixture, owned)
-            elif owned is not None:
-                owned.remove()
-        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as failure:
-            cleanup_error = failure
-        write_report(report, {"status": "failed", "run_id": run_id,
-                              "error": str(error), "cleanup_error": str(cleanup_error) if cleanup_error else None})
-        if cleanup_error:
-            raise Refused("Topology failed and exact cleanup failed: " + str(cleanup_error)) from error
-        raise
-    finally:
-        if owned is not None:
-            owned.close()
-        proof_path.unlink(missing_ok=True)
 
 
 def main():
@@ -1483,30 +1009,18 @@ def main():
     commands.add_parser("setup")
     commands.add_parser("status")
     commands.add_parser("stop")
-    top = commands.add_parser("topology")
-    top.add_argument("--report", type=Path, default=LOCAL / "topology-report.json")
     run = commands.add_parser("run")
     run.add_argument("--input", required=True, type=Path)
-    run.add_argument("--recreate", action="store_true", help="Repeat command in a new container with the same output bind")
-    run.add_argument("--ext4", action="store_true", help="Use the bounded guest-native ext4 fixture")
-    run.add_argument("--ext4-profile", choices=EXT4_SIZES, default="allocation")
-    run.add_argument("--report", type=Path)
+    run.add_argument("--recreate", action="store_true")
     run.add_argument("program", nargs=argparse.REMAINDER)
     clean = commands.add_parser("cleanup")
     clean.add_argument("--run", required=True)
-    clean.add_argument("--ext4", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "setup":
             print(json.dumps(setup(), indent=2, sort_keys=True))
-        elif args.command == "topology":
-            print(json.dumps(topology(args.report), indent=2, sort_keys=True))
         elif args.command == "run":
             program = args.program[1:] if args.program[:1] == ["--"] else args.program
-            if args.ext4:
-                return ext4_run(args.input, program, profile=args.ext4_profile, recreate=args.recreate, report=args.report)
-            if args.report or args.ext4_profile != "allocation":
-                raise Refused("Ext4 options require --ext4")
             return generic_run(args.input, program, recreate=args.recreate)
         elif args.command == "status":
             if not shutil.which("colima"):
@@ -1514,9 +1028,7 @@ def main():
             else:
                 state = profile_state()
                 if state == "Broken":
-                    # Restricted process inspection can make Colima report a
-                    # live VM as Broken. A verified named Docker endpoint is
-                    # stronger evidence; access denial remains unverified.
+                    # Restricted process inspection can misreport a live VM.
                     try:
                         info = endpoint_info()
                     except (Refused, OSError) as error:
@@ -1540,26 +1052,12 @@ def main():
         elif args.command == "stop":
             colima("stop", PROFILE)
         else:
-            if not args.run or any(char not in "0123456789abcdef" for char in args.run) or len(args.run) != 32:
+            if not re.fullmatch(r"[0-9a-f]{32}", args.run):
                 raise Refused("Cleanup requires an exact 32-character run ID")
             endpoint_info()
-            if args.ext4:
-                cleanup_failures, cleanup_primary = [], None
-                for attempt in range(2):
-                    try: remove_owned("ha-ops-dev-" + args.run + "-ext4-" + str(attempt), args.run)
-                    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
-                        if cleanup_primary is None: cleanup_primary = error
-                        cleanup_failures.append({'phase': 'container attempt ' + str(attempt), 'failure': failure_payload(error)})
-                if cleanup_failures:
-                    refused = Refused("Ext4 container cleanup failed: " + json.dumps(cleanup_failures, sort_keys=True))
-                    refused.cleanup_errors = tuple(cleanup_failures)
-                    refused.failure = failure_payload(cleanup_primary)
-                    raise refused from cleanup_primary
-                ext4_guest("cleanup", args.run)
             cleanup_run(args.run, RUNS / args.run)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        diagnostic = "; diagnostics=" + json.dumps(failure_payload(error), sort_keys=True) if getattr(args, "ext4", False) else ""
-        guard.notice(f"Local runner refused: {error}{diagnostic}")
+        guard.notice(f"Local runner refused: {error}")
         return 1
     return 0
 

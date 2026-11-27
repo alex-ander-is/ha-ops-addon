@@ -1097,26 +1097,17 @@ def enrich_row_from_history(row, device, source_commit, source_path):
 def enrich_deleted_device_rows_from_history(rows, devices, history_context):
     if not rows or not devices or not history_context:
         return rows
-    repo_path = Path(history_context.get("repo_path") or "")
-    registry_path = history_context.get("registry_path") or ""
-    run_command = history_context.get("run_command")
-    if not repo_path or not registry_path or not run_command:
-        return rows
+    registry_path = 'homeassistant/.storage/core.device_registry'
+    native_git=history_context.get('native_git');source=history_context.get('source');fresh=history_context.get('freshness')
+    if not history_context.get('available') or native_git is None or not callable(fresh):return rows
     try:
-        repo_path = repo_path.resolve()
-        if not (repo_path / ".git").exists():
-            return rows
-        registry_path = str(Path(registry_path).as_posix())
-        if not registry_path or registry_path.startswith("../") or registry_path.startswith("/") or registry_path == ".":
-            return rows
-        log_result = run_command(
-            ["git", "log", "--format=%H", "--max-count=50", "--", registry_path],
-            cwd=repo_path,
-        )
-        if log_result.returncode != 0:
-            return rows
-        commits = [line.strip() for line in log_result.stdout.splitlines() if line.strip()]
+        fresh()
+        raw=native_git._raw(('log','--format=%H','--max-count=50',source,'--',registry_path))
+        commits=raw.decode('ascii').splitlines()
+        if any(not re.fullmatch('[0-9a-f]{40}',commit) for commit in commits):raise RuntimeError('Invalid native history framing')
+        fresh()
     except Exception:
+        history_context.update(available=False,reason='Native registry history unavailable or changed; Refresh and retry')
         return rows
 
     by_id = {str(device.get("id")): device for device in devices if isinstance(device, dict) and device.get("id")}
@@ -1131,12 +1122,12 @@ def enrich_deleted_device_rows_from_history(rows, devices, history_context):
         if row_ids.issubset(recovered):
             break
         try:
-            show_result = run_command(["git", "show", f"{commit}:{registry_path}"], cwd=repo_path)
-            if show_result.returncode != 0:
-                continue
-            historical_devices = historical_devices_from_snapshot(show_result.stdout)
+            raw=native_git._raw(('show',commit+':'+registry_path))
+            historical_devices=historical_devices_from_snapshot(raw)
+            fresh()
         except Exception:
-            continue
+            history_context.update(available=False,reason='Native registry history unavailable or changed; Refresh and retry')
+            return rows
         historical_by_id = {str(device.get("id")): device for device in historical_devices if device.get("id")}
         historical_by_identifier = {}
         for device in historical_devices:
@@ -1154,6 +1145,10 @@ def enrich_deleted_device_rows_from_history(rows, devices, history_context):
             if historical:
                 recovered[device_id] = (historical, commit)
 
+    try:fresh()
+    except Exception:
+        history_context.update(available=False,reason='Native registry history changed; Refresh and retry')
+        return rows
     if not recovered:
         return rows
     return [
@@ -1683,6 +1678,11 @@ def build_deleted_devices_preview(config_dir, history_context=None, current_zigb
         *deleted_entity_rows(config_dir, entities),
     ]
     tree = build_deleted_devices_tree_from_data(data, entity_data, area_data, generated_from="preview", rows=rows, current_zigbee2mqtt_slug=current_zigbee2mqtt_slug)
+    if history_context is not None:
+        history_note=('Native registry history source: '+history_context['source']
+            if history_context.get('available') else history_context.get('reason','Native registry history unavailable'))
+        lines.append(history_note)
+        tree.setdefault('warnings',[]).append(history_note)
     if current_zigbee2mqtt_slug:
         tree["presentation_context"] = {"current_zigbee2mqtt_slug": current_zigbee2mqtt_slug}
     return {

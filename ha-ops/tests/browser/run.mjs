@@ -4,11 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const directLayoutOnly = process.argv.includes("--direct-layout-only");
-if (directLayoutOnly && (!process.env.HA_OPS_BROWSER_CDP_URL || !process.env.HA_OPS_BROWSER_ARTIFACTS_DIR)) {
-  throw new Error("Direct layout checks require HA_OPS_BROWSER_CDP_URL and an external HA_OPS_BROWSER_ARTIFACTS_DIR; browser startup is not owned by this mode.");
-}
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, "../..");
 const repoRoot = path.resolve(appRoot, "..");
@@ -327,6 +322,53 @@ async function cleanupOwned(context, child, root) {
   }
 }
 
+async function assertGitAccessButtonGeometry(section, label) {
+  const geometry = await section.evaluate((node) => {
+    const button = node.querySelector("vaadin-button");
+    const row = button.parentElement;
+    const actions = node.querySelector(".actions");
+    const style = getComputedStyle(button);
+    const bounds = (element) => {
+      const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    };
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    const content = text.getBoundingClientRect();
+    const labelPart = button.shadowRoot.querySelector('[part="label"]');
+    const horizontalChrome = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+      .reduce((total, value) => total + Number.parseFloat(value), 0);
+    return {
+      tag: button.tagName, text: button.textContent.trim(), disabled: button.disabled,
+      button: bounds(button), row: bounds(row), actions: bounds(actions),
+      intrinsicWidth: Math.max(content.width + horizontalChrome, Number.parseFloat(style.minWidth) || 0),
+      contentWidth: content.width, contentHeight: content.height,
+      clippedLabel: labelPart.scrollWidth > labelPart.clientWidth + 1 || labelPart.scrollHeight > labelPart.clientHeight + 1,
+      marginTop: Number.parseFloat(getComputedStyle(actions).marginTop),
+      gapAbove: actions.getBoundingClientRect().top - actions.previousElementSibling.getBoundingClientRect().bottom,
+      pageOverflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  const details = `${label}: ${JSON.stringify(geometry)}`;
+  assert(geometry.tag === "VAADIN-BUTTON" && !geometry.disabled
+    && geometry.contentWidth > 0 && geometry.contentHeight > 0 && !geometry.clippedLabel,
+  `Git Access native label is not fully visible: ${details}`);
+  assert(Math.abs(geometry.button.width - geometry.intrinsicWidth) <= 2
+    && geometry.button.width < geometry.row.width - 2,
+  `Git Access button is not content-sized: ${details}`);
+  assert(Math.abs(geometry.button.left - geometry.row.left) <= 1
+    && Math.abs(geometry.button.left - geometry.actions.left) <= 1
+    && Math.abs(geometry.button.top - geometry.actions.top) <= 1,
+  `Git Access button alignment changed: ${details}`);
+  assert(geometry.marginTop === 22 && Math.abs(geometry.gapAbove - 22) <= 1,
+    `Git Access action spacing changed: ${details}`);
+  assert(!geometry.pageOverflow && geometry.button.left >= 0
+    && geometry.button.right <= geometry.viewportWidth,
+  `Git Access button overflows the viewport: ${details}`);
+  return geometry;
+}
+
 async function exerciseGitAccess(page, baseUrl, root, label) {
   const section = page.locator("section").filter({ has: page.getByRole("heading", { name: "Git Access", exact: true }) });
   const optionsPath = path.join(root, "data/options.json");
@@ -389,10 +431,16 @@ async function exerciseGitAccess(page, baseUrl, root, label) {
     }
   }
 
-  setFixture("generated", initialOptions.repo_url);
-  await refresh();
-  await page.screenshot({ path: path.join(artifactsDir, `${label}-git-access-desktop.png`), fullPage: true });
-  await page.setViewportSize({ width: 390, height: 844 });
+  const geometry = [];
+  for (const width of [1600, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    for (const mode of ["none", "generated"]) {
+      setFixture(mode, initialOptions.repo_url);
+      await refresh();
+      geometry.push({ mode, ...await assertGitAccessButtonGeometry(section, `${label} ${mode}/${width}`) });
+      await page.screenshot({ path: path.join(artifactsDir, `${label}-git-access-${mode}-${width}.png`), fullPage: true });
+    }
+  }
   const overflow = await section.evaluate((node) => ({
     pageOverflow: document.documentElement.scrollWidth > window.innerWidth + 2,
     keyOverflow: node.querySelector("pre").scrollWidth > node.querySelector("pre").clientWidth + 2,
@@ -400,7 +448,6 @@ async function exerciseGitAccess(page, baseUrl, root, label) {
   }));
   assert(!overflow.pageOverflow && !overflow.keyOverflow && overflow.whiteSpace === "pre-wrap",
     `${label}: mobile public key overflow: ${JSON.stringify(overflow)}`);
-  await page.screenshot({ path: path.join(artifactsDir, `${label}-git-access-mobile.png`), fullPage: true });
 
   const fences = await page.locator("ha-ops-app").evaluate(async (app) => {
     const original = { state: app.state, connection: app.connection, replayPending: app.replayPending,
@@ -544,7 +591,7 @@ async function exerciseGitAccess(page, baseUrl, root, label) {
   setFixture("none", initialOptions.repo_url);
   await refresh();
   page.off("request", observe);
-  writeFileSync(path.join(artifactsDir, `${label}-git-access-dom.json`), JSON.stringify({ evidence, overflow, fences, failures,
+  writeFileSync(path.join(artifactsDir, `${label}-git-access-dom.json`), JSON.stringify({ evidence, geometry, overflow, fences, failures,
     generationPosts: generationPosts.map(({ command, command_id, generation }) => ({ command, command_id, generation })) }, null, 2));
 }
 
@@ -565,82 +612,7 @@ async function runGitAccessOnly() {
   } finally { await cleanupOwned(context, child, root); }
 }
 
-async function runDirectLayoutOnly() {
-  const { child, ready, root } = await startHarness();
-  let context, cdpBrowser;
-  const evidence = { viewports: [], pageErrors: [], loadingCount: null };
-  const reportPath = path.join(artifactsDir, "direct-layout-dom.json");
-  try {
-    const fixture = await ready;
-    assert(realpathSync(root) === realpathSync(fixture.root), "Unexpected harness root");
-    context = await openPersistentBrowser();
-    cdpBrowser = context.browser();
-    const page = await openOwnedPage(context);
-    page.on("pageerror", error => evidence.pageErrors.push(error.message));
-    if (process.env.HA_OPS_LAYOUT_BASELINE_BUNDLE) {
-      await page.route("**/ha-ops.js", route => route.fulfill({ contentType: "text/javascript", body: readFileSync(process.env.HA_OPS_LAYOUT_BASELINE_BUNDLE) }));
-    }
-    await page.goto(fixture.baseUrl);
-    await page.getByTestId("git-access-section").waitFor();
-    await page.getByTestId("managed-targets-section").waitFor();
-    await page.locator("ha-ops-direct").evaluate(async component => { await component.updateComplete; });
-    for (const width of [1440, 1920, 390]) {
-      await page.setViewportSize({ width, height: 1000 });
-      const metrics = await page.locator("ha-ops-app").evaluate(async app => {
-        await app.updateComplete;
-        const root = app.renderRoot;
-        const components = [...root.querySelectorAll("ha-ops-direct")];
-        const direct = components[0];
-        await direct.updateComplete;
-        const section = direct.renderRoot.querySelector("section");
-        const git = root.querySelector('[data-testid="git-access-section"]');
-        const managed = root.querySelector('[data-testid="managed-targets-section"]');
-        const rect = node => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
-        return { count: components.length, section: rect(section), git: rect(git), managed: rect(managed),
-          ordered: Boolean(git.compareDocumentPosition(direct) & Node.DOCUMENT_POSITION_FOLLOWING) && Boolean(direct.compareDocumentPosition(managed) & Node.DOCUMENT_POSITION_FOLLOWING),
-          directChild: direct.parentElement === git.parentElement && direct.parentElement === managed.parentElement,
-          inHeader: Boolean(root.querySelector(".top-grid ha-ops-direct")),
-          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
-          sectionOverflow: section.scrollWidth > section.clientWidth + 2 };
-      });
-      evidence.viewports.push({ width, ...metrics });
-      writeFileSync(reportPath, JSON.stringify(evidence, null, 2));
-      assert(metrics.count === 1 && metrics.ordered && metrics.directChild && !metrics.inHeader, `${width}: direct setup order/count: ${JSON.stringify(metrics)}`);
-      assert(metrics.section.top >= metrics.git.bottom && metrics.managed.top >= metrics.section.bottom, `${width}: direct setup vertical order`);
-      for (const neighbor of [metrics.git, metrics.managed]) {
-        assert(Math.abs(metrics.section.left - neighbor.left) <= 2 && Math.abs(metrics.section.right - neighbor.right) <= 2, `${width}: inner setup edges differ: ${JSON.stringify(metrics)}`);
-      }
-      assert(!metrics.documentOverflow && !metrics.sectionOverflow, `${width}: horizontal overflow: ${JSON.stringify(metrics)}`);
-    }
-    evidence.loadingCount = await page.locator("ha-ops-app").evaluate(async app => {
-      const original = app.view;
-      try {
-        app.view = {};
-        await app.updateComplete;
-        return app.renderRoot.querySelectorAll("ha-ops-direct").length;
-      } finally { app.view = original; await app.updateComplete; }
-    });
-    assert(evidence.loadingCount === 0, "Loading view flashed direct setup");
-    assert(await page.locator("ha-ops-direct").count() === 1, "Restored view duplicated direct setup");
-    assert(evidence.pageErrors.length === 0, `Page errors: ${evidence.pageErrors.join(" | ")}`);
-    evidence.ok = true;
-    console.log(JSON.stringify({ ok: true, domEvidence: reportPath }));
-  } finally {
-    try {
-      writeFileSync(reportPath, JSON.stringify(evidence, null, 2));
-    } finally {
-      try { await cleanupOwned(context, child, root); }
-      finally {
-        // For connectOverCDP this disconnects our client, preserving the shared browser.
-        await cdpBrowser?.close();
-      }
-    }
-  }
-}
-
-if (directLayoutOnly) {
-  await runDirectLayoutOnly();
-} else if (process.argv.includes("--git-access-only")) {
+if (process.argv.includes("--git-access-only")) {
   await runGitAccessOnly();
 } else {
 const { child, ready, root: fixtureRoot } = await startHarness();

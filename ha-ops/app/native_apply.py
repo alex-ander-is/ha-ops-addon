@@ -1,947 +1,1548 @@
-"""Explicit dormant whole-file Apply. No startup registration or live adapter."""
-from __future__ import annotations
-
-from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass
-import copy
+"""Native exact-patch Apply with explicit owned recovery; no startup effects."""
 import hashlib
-import hmac
-import io
 import json
+import math
 import os
 import secrets
 import stat
-import threading
 import time
-import math
-import uuid
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 
 import backups
-import native_metadata as metadata
-import native_preview as preview
-from native_disk import NativeDisk, ApplyAdmission, apply_transaction, require_apply
-from native_inventory import Blocked
-from native_operations import NativeOperationStore, digest, encode_native_path
-from native_publication import GitCLITransport, NetworkGitCLITransport, _encode
-from native_recovery import RecoveryStore, File, Directory, SourceFile, parse, canonical
-from native_services import ServiceStore
+import policies
+import supervisor
+import manifest as manifest_logic
+import native_app_service as app_service
+from native_git import GitFailure, PATCH_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
+from native_paths import directory_at, path_bytes, refusal
+from native_preview import _observe
+from native_storage_tree import StorageTree, storage_file_policy
 
 
-@dataclass(frozen=True,eq=False)
-class _NoEffectClose:
-    issuer: object
-    operation: str
-    command: str
-    revision: int
-    participant: bytes
-    pin: bytes
+BLOB_LIMIT = 8 * 1024 * 1024
+TOTAL_CAPTURE_LIMIT = 16 * 1024 * 1024
 
 
-class Refused(Blocked):
-    pass
+def valid_boot_id(value):
+    import uuid
+    try:return isinstance(value,str) and str(uuid.UUID(value))==value
+    except (ValueError,TypeError,AttributeError):return False
 
 
-def _authority(value):
-    kind=type(value)
-    if value is None or kind in (bytes,str,int,bool,float):return kind,value
-    if is_dataclass(value):return kind,tuple((f.name,_authority(getattr(value,f.name))) for f in fields(value) if f.name not in ('issuer','store'))
-    if kind in (tuple,list):return kind,tuple(_authority(v) for v in value)
-    if kind is dict:return kind,tuple(sorted(((_authority(k),_authority(v)) for k,v in value.items()),key=repr))
-    raise Refused('unsupported-apply-authority-field')
-
-
-@dataclass(frozen=True, eq=False)
-class DirectReceipt:
-    issuer: object
-    binding: tuple
-    session: str
-    address: str
-    expires: float
-
-
-class DirectReadiness:
-    """Single-use browser status roundtrip, never operation consent.
-
-    Only the optional authenticated DirectServer endpoints issue a challenge.
-    Refresh or process restart destroys pending browser authority.
-    """
-    def __init__(self, *, clock=time.monotonic, ttl=120):
-        if type(ttl) not in (int, float) or not 0 < ttl <= 300:
-            raise Refused('invalid-direct-readiness-lifetime')
-        self.clock, self.ttl = clock, ttl
-        self.lock = threading.Lock()
-        self.binding = self.pending = self.receipt = self.listener = self._issued_receipt = self._consumed = None
-        self.prepared=self.status=None
-
-    def attach_status(self,status):
-        from native_status import NativeStatus
-        if type(status) is not NativeStatus:raise Refused('qualified-native-status-required')
-        self.status=status
-        if self.prepared is not None:status.bind_apply(self.prepared)
-
-    def bind(self, operation, review):
-        if type(review) is not preview.Review or review.draft.direction != 'apply':
-            raise Refused('issued-apply-review-required')
-        with self.lock:
-            self.binding = (operation, review.draft.snapshot_id, review.draft.source_digest,
-                            review.draft.generation, tuple(review.draft.selected))
-            self.pending = self.receipt = None
-        return self.binding
-
-    def reset(self):
-        with self.lock:
-            self.binding = self.pending = self.receipt = self.listener = self._issued_receipt = self._consumed = None
-
-    def challenge(self, session, address, status, *, listener=None):
-        from direct_access import DirectServer
-        with self.lock:
-            if (type(listener) is not DirectServer or listener.socket.fileno()<0 or
-                    self.binding is None or type(status) is not dict or
-                    not {'available','actions_enabled','operation','services','recovery'} <= set(status) or
-                    status['available'] is not True or type(status['actions_enabled']) is not bool or
-                    (status.get('operation') or {}).get('worker',{}).get('id')!=self.binding[0] or
-                    (status.get('recovery') or {}).get('operation')!=self.binding[0] or
-                    any(type(status[k]) is dict and status[k].get('status') in ('busy','blocked','failed')
-                        for k in ('operation','services','recovery'))):
-                raise Refused('direct-status-unavailable')
-            self.listener=listener
-            challenge = secrets.token_urlsafe(32)
-            self.pending = (challenge, session, address, self.binding, self.clock() + self.ttl)
-            self.receipt = None
-            return dict(challenge=challenge, operation=self.binding[0], status=status)
-
-    def acknowledge(self, session, address, challenge):
-        with self.lock:
-            p = self.pending
-            if (p is None or p[1:4] != (session, address, self.binding) or
-                    self.clock() >= p[4] or not hmac.compare_digest(p[0], challenge)):
-                raise Refused('direct-readiness-response-refused')
-            self.pending = None
-            self.receipt = DirectReceipt(self, self.binding, session, address, p[4])
-            self._issued_receipt=self.receipt
-
-    def consume(self, binding):
-        with self.lock:
-            receipt = self.receipt
-            if (type(receipt) is not DirectReceipt or receipt is not self._issued_receipt or receipt.issuer is not self or
-                    receipt.binding != binding or self.binding != binding or self.clock() >= receipt.expires or
-                    self.listener is None or self.listener.socket.fileno()<0 or
-                    self.listener._BaseServer__is_shut_down.is_set()):
-                raise Refused('authenticated-direct-browser-roundtrip-required')
-            self.receipt = self.pending = self.binding = None
-            self._consumed=receipt
-            return receipt
-
-    def qualify(self,receipt):
-        with self.lock:
-            if (receipt is not self._consumed or self.listener is None or self.listener.socket.fileno()<0 or
-                    self.listener._BaseServer__is_shut_down.is_set() or self.clock()>=receipt.expires):
-                raise Refused('direct-browser-interface-no-longer-ready')
-
-
-@dataclass(frozen=True, eq=False)
-class PreparedApply:
-    issuer: object
-    review: preview.Review
-    command: str
-    operation: str
-    targets: tuple
-    preimages: tuple
-    advertisement: object
-    direct_binding: tuple
-
-    def check(self, *, fresh=True):
-        if self.issuer._prepared is not self or self.issuer._prepared_authority != _authority(self):
-            raise Refused('current-issued-apply-preparation-required')
-        if fresh:
-            self.issuer.preview._apply_fence(self.review)
-        return self
-
-
-class _ApplyGuard:
-    def __init__(self,worker,prepared,capability):
-        self.worker,self.prepared,self.capability=worker,prepared,capability
-        self.recovery,self.services=worker.recovery,worker.services
-    def check(self):
-        require_apply(self.capability,self.worker,self.prepared.operation)
-        self.prepared.check(fresh=False)
-        if self.capability.purpose!='worker':raise Refused('worker-effect-capability-required')
-        from native_disk import qualified_apply
-        qualified_apply(self.capability,self.worker)
-    def before_effect(self,*args):
-        self.check();return self.worker.before_effect(*args,prepared=self.prepared,capability=self.capability)
-    def before_dispatch(self,*args):
-        self.check();return self.worker.before_dispatch(*args,prepared=self.prepared,capability=self.capability)
-    def before_service_command(self,*args):
-        self.check();return self.worker.before_service_command(*args,capability=self.capability)
+def root_overlay_mount(raw,device):
+    """Recognize one kernel-reported whole overlay mounted at actual /."""
+    try:
+        roots=[]
+        for line in raw.splitlines():
+            fields=line.split();separator=fields.index('-')
+            if separator<6 or len(fields)!=separator+4:return False
+            major,minor=fields[2].split(':')
+            if not major.isdigit() or not minor.isdigit():return False
+            if fields[4]=='/':roots.append((fields[3],fields[separator+1],os.makedev(int(major),int(minor))))
+        return roots==[('/','overlay',device)]
+    except (ValueError,TypeError,OverflowError):return False
 
 
 class NativeApply:
-    """Browser-independent explicit worker over exact native participants.
+    def __init__(self, workflow):
+        self.w = workflow
+        self.reviewed = None
+        self.epoch = 0
+        self.strict = None
+        self.checkpoint = lambda phase: None
 
-    The caller supplies an existing qualified transport and bounded service
-    adapter; this module never constructs a live Supervisor or backup client.
-    """
-    def __init__(self, session, disk, recovery, services, operations, transport, direct):
-        if (type(session) is not preview.NativePreview or type(disk) is not NativeDisk or
-                type(recovery) is not RecoveryStore or type(services) is not ServiceStore or
-                type(operations) is not NativeOperationStore or
-                type(transport) not in (GitCLITransport, NetworkGitCLITransport) or
-                type(direct) is not DirectReadiness or recovery.disk is not disk or
-                recovery.binding != session.binding or disk.root != session.binding.root):
-            raise Refused('exact-native-apply-participants-required')
-        self.preview, self.disk, self.recovery = session, disk, recovery
-        self.services, self.operations, self.transport, self.direct = services, operations, transport, direct
-        self._prepared = None
-        self._warnings = {}
-        self._running = threading.Lock()
-        self._resources={}
+    def clear_review(self):
+        self.reviewed = None
+        self.epoch += 1
 
-    def _transaction(self,operation,purpose):
-        return apply_transaction(self.preview.binding,(self,self.disk,self.recovery,self.services,self.operations),operation,purpose)
+    def _binding(self, ctx):
+        w = self.w
+        paths = [w.git.root, w.git.git_dir, Path(ctx.config_dir), Path(ctx.addon_configs_dir)]
+        if (Path(ctx.config_dir).absolute() != w.git.root / 'homeassistant'
+                or Path(ctx.addon_configs_dir).absolute() != w.git.root / 'addon_configs'):
+            raise GitFailure('Native mounts differ from actual App targets; Apply unavailable')
+        identities = []
+        for path in paths:
+            with directory_at(path) as fd:
+                info = os.fstat(fd)
+                identities.append([str(path), info.st_dev, info.st_ino])
+        return identities
 
-    def _remote(self, review):
-        advertisement = self.transport.advertise()
-        source = self.preview._apply_fence(review).source
-        if advertisement.oid != source.remote_oid:
-            raise Refused('reviewed-remote-ref-changed')
-        # Transport qualification binds endpoint and exact destination; a remote
-        # tracking alias must name that same branch, never any advertised ref.
-        expected = source.remote_ref
-        if expected.startswith('refs/remotes/origin/'):
-            expected = 'refs/heads/' + expected[len('refs/remotes/origin/'):]
-        if advertisement.destination != expected:
-            raise Refused('reviewed-remote-destination-changed')
-        return advertisement
-
-    def _live(self, path):
-        state,routes=preview._live_file(self.preview.binding,path,self.preview.git._config())
-        return state,None,routes
-
-    def _spool(self, producer, size, record, *, capability=None):
-        require_apply(capability,self,self._spool_operation)
-        if capability.purpose not in ('prepare','worker'):raise Refused('allocating-apply-capability-required')
-        relative=b'data/native/apply/'+self._spool_operation.encode()+b'/'+uuid.uuid4().hex.encode()
-        self._admission.extend(((relative,size,'0'*64,'apply-spool'),),capability=capability)
-        # Acquire every private namespace component without following links.
-        parent=os.path.dirname(relative)
-        prefix=b''
-        for component in parent.split(b'/'):
-            with metadata._opened(self.preview.binding,prefix,'directory') as (fd,_):
-                try:os.mkdir(component,0o700,dir_fd=fd);os.fsync(fd)
-                except FileExistsError:pass
-                info=os.stat(component,dir_fd=fd,follow_symlinks=False)
-                if (not stat.S_ISDIR(info.st_mode) or
-                        prefix in (b'data/native',b'data/native/apply') and
-                        (info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o700)):
-                    raise Refused('unsafe-apply-spool-parent')
-            prefix=prefix+(b'/' if prefix else b'')+component
-        with metadata._opened(self.preview.binding,parent,'directory') as (fd,_):
-            child=os.open(os.path.basename(relative),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
-            identity=(os.fstat(child).st_dev,os.fstat(child).st_ino)
-            try:
-                with os.fdopen(child,'wb',closefd=False) as sink:
-                    class BoundedSink:
-                        def __init__(self):self.count=0
-                        def write(self,data):
-                            if len(data)>size-self.count:raise Refused('apply-source-growth-exceeds-qualified-demand')
-                            n=sink.write(data);self.count+=n;return n
-                        def fileno(self):return sink.fileno()
-                    producer(BoundedSink())
-                    sink.flush()
-                    if os.fstat(child).st_size>size:raise Refused('apply-source-growth-exceeds-qualified-demand')
-                    os.fchown(child,record.uid,record.gid);os.fchmod(child,record.mode);os.fsync(child)
-                os.fsync(fd)
-            except BaseException as error:
-                try:
-                    actual=os.stat(os.path.basename(relative),dir_fd=fd,follow_symlinks=False)
-                    if (actual.st_dev,actual.st_ino)!=identity:raise Refused('foreign-failed-apply-spool')
-                    os.unlink(os.path.basename(relative),dir_fd=fd);os.fsync(fd)
-                except BaseException as cleanup:
-                    error.cleanup_errors=tuple(getattr(error,'cleanup_errors',()))+('failed-apply-spool:'+type(cleanup).__name__,)
-                raise
-            finally:os.close(child)
-        source=self.recovery.source_file(relative)
-        self._spools.append(source)
-        self._admission.record_source(source,capability=capability)
-        return source
-
-    def _capture_live(self,path,*,capability=None):
-        expected,_,_=self._live(path)
-        if expected is None:return None,None
-        def copy(sink):
-            actual,_=preview._live_file(self.preview.binding,path,self.preview.git._config(),sink)
-            if actual!=expected:raise Refused('live-source-changed-during-capture')
-        return expected,self._spool(copy,expected.size,expected.record,capability=capability)
-
-    def _git_source(self,state,*,capability=None):
-        if state is None:return None
-        self.preview.git._object(state.oid,b'blob')
-        declared=self.preview.git._run(('cat-file','-s',state.oid))
-        if not declared.endswith(b'\n') or not declared[:-1].isdigit():raise Refused('invalid-approved-blob-size')
-        size=int(declared)
-        return self._spool(lambda sink:self.preview.git.copy_blob(state.oid,sink),size,state.record,capability=capability)
-
-    def _copy_source(self,source,sink):
-        if source is None:return
-        source.check()
-        self.recovery._emit(__import__('native_recovery').Payload(None,source.source,source.state),sink.fileno())
-
-    def _source_equal(self,a,b):
-        if a is None or b is None:return a is b
-        aa,bb=parse(a.state),parse(b.state)
-        return (aa['size'],aa['digest'])==(bb['size'],bb['digest'])
-
-    def _merge_sources(self,path,current,base,target,record,*,capability=None):
-        if self._source_equal(current,base) or self._source_equal(current,target):chosen=target
-        elif self._source_equal(target,base):chosen=current
-        else:
-            if current is None or base is None or target is None:raise Refused('apply-content-conflict')
-            if os.stat(self.preview.scratch_root).st_dev!=os.stat(self.disk.root).st_dev:
-                raise Refused('qualified-apply-scratch-volume-required')
-            sizes=[parse(s.state)['size'] for s in (current,base,target)]
-            # Each input byte can be a line. Fixed diff3 markers/labels are
-            # bounded per line, independent of content and without a size cap.
-            bound=sum(sizes)+96*(sum(sizes)+3)
-            self._admission.extend(tuple((b'data/native/merge/'+str(i).encode(),size,'0'*64,'apply-merge') for i,size in enumerate(sizes+[bound,0])),capability=capability)
-            with preview._Scratch(self.preview) as scratch:
-                for name,source in (('before',current),('base',base),('after',target)):
-                    with scratch.file(name) as sink:
-                        self._copy_source(source,sink);sink.flush();sink.seek(0)
-                        while True:
-                            chunk=sink.read(65536)
-                            if not chunk:break
-                            if b'\0' in chunk:raise Refused('apply-binary-concurrent-conflict')
-                code,error=self.preview._git_tool(scratch,['merge-file','--stdout','--diff3','-L','Live','-L','Base','-L','Git','before','base','after'],'merged')
-                if code!=0 or error:raise Refused('apply-content-conflict')
-                with scratch.read('merged') as result:
-                    size=os.fstat(result.fileno()).st_size
-                    if size>bound:raise Refused('merge-output-exceeded-qualified-demand')
-                    def copy(sink):
-                        while True:
-                            chunk=result.read(65536)
-                            if not chunk:break
-                            sink.write(chunk)
-                    return self._spool(copy,size,record,capability=capability)
-        if chosen is None:return None
-        return self._spool(lambda sink:self._copy_source(chosen,sink),parse(chosen.state)['size'],record,capability=capability)
-
-    @staticmethod
-    def _attributes(base, live, target):
-        def attrs(record):
-            return None if record is None else (record.kind, record.uid, record.gid, record.mode)
-        b, l, t = map(attrs, (base, live, target))
-        if l == t or l == b:
-            return target
-        if t == b:
-            return live
-        raise Refused('apply-metadata-conflict')
-
-    def _claimed(self):
-        return (self._prepared is not None and self._prepared.operation==getattr(self,'_spool_operation',None) and (self.operations.data_root/'native-operations/state.json').is_file() and
-                self._prepared.operation in self.operations.read(observe=True)['workers'])
-
-    def prepare(self,review,command_id):
-        # Remote step zero precedes retirement of even a previous local draft.
-        advertisement=self._remote(review)
-        operation=str(uuid.uuid4())
-        with self._transaction(operation,'prepare') as capability:
-            if getattr(self,'_draft_resources',False):
-                old=self._spool_operation
-                # A separate exact operation capability is required for old debt.
-                # Delegate under this same held descriptor, never reopen flock.
-                self._retire_previous(capability,old)
-            try:return self._prepare(review,command_id,operation,advertisement,capability)
-            except BaseException as error:
-                if getattr(self,'_draft_resources',False) and self._spool_operation==operation:
-                    try:self._cleanup_spools(operation,capability=capability)
-                    except BaseException as cleanup:error.cleanup_errors=tuple(getattr(error,'cleanup_errors',()))+('apply-preparation-cleanup-debt:'+type(cleanup).__name__,)
-                raise
-
-    def _retire_previous(self,capability,operation):
-        from native_disk import delegate_apply
-        with delegate_apply(capability,operation,'retire') as retirement:
-            self._cleanup_spools(operation,capability=retirement)
-
-    def _prepare(self, review, command_id, operation, advertisement, capability):
-        if str(uuid.UUID(command_id)) != command_id:
-            raise Refused('invalid-apply-command')
-        # Actual advertisement is the first observation. No recovery/service or
-        # backup participant is touched on unreachable/stale remote.
-        with self.preview.apply_context(review) as observed:
-            if review.draft.resolutions and all(dict(review.draft.resolutions).get(row.path)=="ha" for row in review.selected):
-                raise Refused("whole-file-choices-have-no-apply-effects")
-            if self.recovery._pointer() is not None:
-                raise Refused('retained-recovery-point-blocks-apply')
-            if ((self.operations.data_root/'native-operations/state.json').is_file() and
-                    self.operations.read(observe=True)['recovery'] is not None):
-                raise Refused('retained-apply-operation-debt-blocks-apply')
-            if (self.operations.data_root/'native-operations/state.json').is_file() and any((w.get('apply_result') or {}).get('no_effect') is True and not (w.get('apply_result') or {}).get('close_command') for w in self.operations.read(observe=True)['workers'].values()):raise Refused('unclosed-no-effect-operation-blocks-apply')
-            prior_service=self.services.discover()
-            if prior_service is not None and prior_service['phase']!='restored':
-                raise Refused('retained-service-lifecycle-blocks-apply')
-            self._admission=ApplyAdmission(self.disk,self.disk.snapshot(),operation=operation,capability=capability)
-            capsule=canonical(self.recovery.cleanup_draft_template(operation))
-            self._admission.extend(((self.recovery.directory+b'/authority.key',32,'0'*64,'apply-draft-key'),(self.recovery.directory+b'/lock',0,'0'*64,'apply-draft-lock'))+tuple((self.recovery.directory+b'/apply-draft-'+operation.encode()+b'.json',len(capsule),'0'*64,'apply-draft-authority') for _ in range(2)),publish=False,capability=capability)
-            self.recovery.register_cleanup_draft(self._admission,capability=capability)
-            self._draft_resources=True
-            self._spool_operation=operation
-            self._spools=[]
-            self._resources[operation]=dict(admission=self._admission,sources=self._spools)
-            targets, preimages = {}, {}
-            for row in review.selected:
-                live, raw = self._capture_live(row.path,capability=capability)
-                if live != row.before:
-                    raise Refused('reviewed-live-preimage-changed')
-                remote, base = self._git_source(row.after,capability=capability), self._git_source(row.base,capability=capability)
-                choice=dict(review.draft.resolutions).get(row.path)
-                if choice is not None:
-                    preimages[row.path]=(live,raw)
-                    if choice=="git":targets[row.path]=remote
-                    continue
-                record = self._attributes(row.base.record if row.base else None,
-                                          live.record if live else None, row.after.record if row.after else None)
-                targets[row.path] = self._merge_sources(row.path, raw, base, remote, record,capability=capability)
-                preimages[row.path] = (live, raw)
-            for parent in review.parents:
-                if review.draft.resolutions and all(dict(review.draft.resolutions).get(path)=="ha" for path in parent.dependents if path in review.draft.selected):continue
-                if parent.path not in review.draft.approved_parents or (parent.issues and not (parent.after is not None and set(parent.issues)<={"existence"} and any(q in dict(review.draft.resolutions) for q in parent.dependents))):
-                    raise Refused('explicit-reviewed-parent-required')
-                if parent.after is not None:
-                    r = parent.after
-                    targets[parent.path] = Directory(r.uid, r.gid, r.mode)
-            binding = self.direct.bind(operation, review)
-            prepared = PreparedApply(self, review, command_id, operation, tuple(sorted(targets.items())),
-                                     tuple(sorted(preimages.items())), advertisement, binding)
-            self._prepared = prepared
-            self._prepared_authority=_authority(prepared)
-            self.direct.prepared=prepared
-            if self.direct.status is not None:self.direct.status.bind_apply(prepared)
-            return prepared
-
-    def reset(self, reason='refresh'):
-        operation=getattr(self,'_spool_operation',str(uuid.UUID(int=0)))
-        with self._transaction(operation,'reset') as capability:
-            if getattr(self,'_draft_resources',False):self._cleanup_spools(operation,capability=capability)
-            self.preview.reset(reason);self.direct.reset();self._prepared=None;self._warnings.clear()
-
-    def _backup(self, prepared, options, inventory, *, bypass=False):
-        def integer(opts, name, default, minimum=1):
-            value = opts.get(name, default)
-            if type(value) is not int or value < minimum:
-                raise Refused('invalid-backup-policy')
-            return value
-        def boolean(opts, name, default):
-            value = opts.get(name, default)
-            if type(value) is not bool:
-                raise Refused('invalid-backup-policy')
-            return value
-        policy = (integer(options, 'backup_max_age_hours', 24), boolean(options, 'backup_require_location', True))
-        key = (prepared.command, prepared.operation, prepared.review.draft.snapshot_id,
-               prepared.review.draft.generation, policy)
-        status = backups.latest_system_backup_status(options, 24, integer, boolean, inventory)
-        if not status['available']:
-            raise Refused('backup-inventory-unavailable')
-        if not status['stale']:
-            self._warnings.pop(key, None)
-            return backups.backup_slug(status['backup'])
-        if status['refusal_reason'] not in ('missing', 'stale'):
-            raise Refused('invalid-backup-classification')
-        if bypass:
-            if self._warnings.pop(key, None) is not True:
-                raise Refused('matching-one-use-backup-warning-required')
-            return None
-        self._warnings[key] = True
-        raise Refused('backup-' + status['refusal_reason'] + ':explicit-recheck-or-bypass-required')
-
-    def _identity(self, prepared, recovery):
-        observed=self.preview._apply_fence(prepared.review)
-        source=observed.source
-        root=os.stat(self.preview.binding.root,follow_symlinks=False)
-        paths=[]
-        for path,target in prepared.targets:
-            paths.append(dict(path=encode_native_path(path),type='missing' if target is None else
-                ('file' if type(target) in (File,SourceFile) else 'directory'),
-                mode=None if target is None else (stat.S_IFREG if type(target) in (File,SourceFile) else stat.S_IFDIR)|target.mode,
-                content_digest=parse(target.state)['digest'] if type(target) is SourceFile else (hashlib.sha256(target.data).hexdigest() if type(target) is File else None),
-                metadata_digest=None if target is None else digest([target.uid,target.gid,target.mode])))
-        ref=dict(name=source.remote_ref,oid=source.remote_oid)
-        identity=dict(direction='apply',execution_policy='native-apply-v1',
-            scope=dict(revision=0,allowlist=sorted(encode_native_path(p) for p in source.scope),
-                       exclude_digest=self.preview.binding.policy.digest),
-            refs=dict(base=dict(name=source.base_ref or source.remote_ref,oid=source.base_oid or source.remote_oid),
-                      local=ref,remote=dict(name=self.transport.destination,oid=source.remote_oid)),
-            root=dict(path=encode_native_path(self.disk.root,absolute=True),device=root.st_dev,inode=root.st_ino,
-                      mount_digest=digest(_encode(self.preview.binding.mounts)),topology_digest=digest(_encode(self.preview.binding))),
-            paths=sorted(paths,key=lambda p:p['path']),
-            effect=dict(before=prepared.review.draft.source_digest,
-                        after=digest([paths,hashlib.sha256(recovery.manifest).hexdigest(),prepared.operation,self.operations.owner])))
-        if self.preview.discovery_store is not None:
-            effective,baseline,_=self.operations.discovery_policy(self.preview.binding.policy.digest)
-            if source.scope_revision!='discovery:'+str(effective['revision'])+':'+digest(effective):raise Refused('discovery-changed-during-identity')
-            identity['discovery']=effective
-            identity['scope']=baseline or dict(revision=0,allowlist=[],exclude_digest=self.preview.binding.policy.digest)
-        return identity
-
-    @staticmethod
-    def _service_identity(state):
-        return state['operation'],state['owner'],state['revision']
-
-    def _checkpoint(self, worker, phase, identity=None, result=None, *, capability=None):
-        state=self.operations.read()
-        self._qualify_operation_control(capability,state,worker=worker,identity=identity,result=result)
-        return self.operations.checkpoint(state['revision'],worker['id'],worker['epoch'],phase,
-            observation=None if identity is None else dict(available=True,identity=identity),
-            evidence=dict(identity['effect'],marker=worker['marker']) if phase=='completed' else None,apply_result=result,capability=capability)
-
-    def _qualify_operation_control(self,capability,state,**changes):
-        # Schema-independent envelope: serializing the complete existing state
-        # and all replacement values bounds a single atomic state publication.
-        raw=canonical(dict(state=state,changes=changes))
-        size=len(raw)+len(canonical(dict(revision=2**64-1,epoch=2**64-1)))
-        self._admission.extend(tuple((b'data/native-operations/late-'+str(i).encode(),size,'0'*64,'apply-exact-operation-control') for i in range(2)),capability=capability)
-
-    def _remaining(self):
-        remaining=self._deadline-time.monotonic()
-        if remaining<=0:raise Refused('apply-deadline-exceeded')
-        return remaining
-
-    def run(self,prepared,adapter,backup_inventory,**options):
-        with self._transaction(prepared.operation,'worker') as capability:
-            return self._run(prepared,adapter,backup_inventory,capability=capability,**options)
-
-    def _run(self, prepared, adapter, backup_inventory, *, options=None, bypass_backup=False, seconds=120,recovery_seconds=30,capability):
-        """Explicit accepted worker; refresh/auth/reconnect never calls this method."""
-        if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (seconds,recovery_seconds)):
-            raise Refused('finite-positive-apply-budgets-required')
-        if not self._running.acquire(False):
-            raise Refused('apply-worker-busy')
-        worker=service=None
-        installed=False
-        healthy=False
+    def _root_is_overlay(self,root):
         try:
-            if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (seconds,recovery_seconds)):
-                raise Refused('finite-positive-apply-budgets-required')
-            self._deadline=time.monotonic()+seconds
-            prepared.check(fresh=False)
-            if (self.operations.data_root/'native-operations/state.json').is_file():
-                previous=self.operations.read(observe=True)['workers'].get(prepared.operation)
-                if previous is not None:
-                    return copy.deepcopy(previous['apply_result']) if previous['apply_result'] is not None else dict(
-                        status='ERROR',operation=prepared.operation,error='explicit-recovery-required',recovery_retained=True)
-            prepared.check()
-            # First external observation for every explicit attempt.
-            if self._remote(prepared.review)!=prepared.advertisement:
-                raise Refused('reviewed-remote-route-or-ref-changed')
-            if (self.operations.data_root/'native-operations/state.json').is_file():
-                previous=self.operations.read(observe=True)['workers'].get(prepared.operation)
-                if previous is not None:
-                    return copy.deepcopy(previous['apply_result']) if previous['apply_result'] is not None else dict(
-                        status='ERROR',operation=prepared.operation,error='explicit-recovery-required',recovery_retained=True)
-            self._backup(prepared,options or {},backup_inventory,bypass=bypass_backup)
-            self._remaining()
-            with self.preview.apply_context(prepared.review,reviewed_live=False), self.operations.apply_authority(prepared,capability=capability):
-                if self.recovery._pointer() is not None:
-                    raise Refused('retained-recovery-point-blocks-apply')
-                with __import__('contextlib').nullcontext():
-                    authority=self.recovery.cleanup_draft_authority(prepared.operation)
-                    if self.recovery._cleanup_draft(prepared.operation)['phase']!='draft':raise Refused('retiring-draft-cannot-be-claimed')
-                    if authority['namespace']!=list(self._admission._directory_identity) or authority['key']!=self._admission._cleanup_key.hex():raise Refused('draft-authority-changed-before-claim')
-                    for source in self._spools:source.check()
-                    # Capture current selected inputs again before installing the
-                    # point. Compatible concurrent edits remain part of forward data.
-                    capture={}
-                    targets=self._current_targets(prepared,capability=capability,capture=capture)
-                    recovery=self.recovery.prepare(targets,operation_id=prepared.operation,owner_id=self.operations.owner,apply_authority=prepared,capability=capability,capture=capture)
-                    identity=self._identity(prepared,recovery)
-                    from native_disk import bind_apply_identity
-                    bind_apply_identity(capability,self.operations,identity)
-                    prior_service=self.services.discover()
-                    artifact=json.dumps(dict(resources=self._admission.authority(),prior_service=prior_service,command=prepared.command,operation=prepared.operation,
-                        recovery_generation=recovery.check()['generation'],service_operation=prepared.operation,
-                        service_owner=self.operations.owner,review=prepared.review.draft.snapshot_id),sort_keys=True).encode()
-                    initial_size=len(canonical(self.operations._initial_state()))
-                    self._admission.extend(((b'data/native-operations/lock',0,'0'*64,'apply-operation-lock'),
-                        (b'data/native-operations/state.json',initial_size,'0'*64,'apply-operation-bootstrap'),
-                        (b'data/native-operations/artifacts/bootstrap',0,'0'*64,'apply-operation-artifacts-directory')),capability=capability)
-                    current=self.operations.read()
-                    # Exact current state plus three bounded worker/checkpoint
-                    # generations and the full selected identity. No count ceiling.
-                    control=len(json.dumps(current,sort_keys=True).encode())+8*(len(json.dumps(identity).encode())+len(artifact)+4096)
-                    self._admission.extend(tuple((b'data/native-operations/control-'+str(i).encode(),control,'0'*64,'apply-operation-control') for i in range(2)),capability=capability)
-                    record=self.operations.preview(current['revision'],'apply',identity,artifact,capability=capability)
-                    record=self.operations.review(self.operations.read()['revision'],record['id'],
-                        {encode_native_path(p):'git' for p in prepared.review.draft.selected if p in dict(prepared.targets)},str(uuid.uuid4()),dict(available=True,identity=identity),capability=capability)
-                    _,worker=self.operations.claim(self.operations.read()['revision'],prepared.command,record['id'],
-                        record['approval']['binding'],dict(available=True,identity=identity),
-                        instance_id=record['instance_id'],generation=record['generation'],capability=capability)
-                    self.operations.recovery_pin(self.operations.read()['revision'],self.operations.read()['recovery'],record['id'],record['identity_digest'],capability=capability)
-                prior_service=self.services.discover()
-                replacement=None if prior_service is None else self._service_identity(prior_service)
-                service=self.services.prepare(adapter,operation_id=prepared.operation,owner_id=self.operations.owner,
-                                              admission=self._admission,seconds=self._remaining(),replace=replacement,capability=capability)
-                self.recovery.install(recovery,admission=self._admission,capability=capability)
-                installed=True
-                self._checkpoint(worker,'effect_started',identity,capability=capability)
-                while True:
-                    try:self._direct_receipt=self.direct.consume(prepared.direct_binding);break
-                    except Refused:
-                        if time.monotonic()>=self._deadline:raise Refused('authenticated-direct-browser-roundtrip-required')
-                        time.sleep(.01)
-                service=self.services.stop(*self._service_identity(service),adapter,seconds=self._remaining(),guard=_ApplyGuard(self,prepared,capability))
-                if service['phase']!='stopped':
-                    raise Refused('service-stop-incomplete')
-                self._remote(prepared.review)
-                self.recovery.execute(guard=_ApplyGuard(self,prepared,capability))
-                validation=adapter.validate_core(timeout=self._remaining())
-                self._remaining()
-                if type(validation) is not dict or validation!={'valid':True}:
-                    raise Refused('core-validation-failed')
-                service=self.services.restore(*self._service_identity(service),adapter,seconds=self._remaining())
-                self._remaining()
-                if service['phase']!='restored':
-                    raise Refused('service-readiness-failed')
-                residual=self._residual(prepared)
-                self._remaining()
-                result=dict(status='WARNING' if residual else 'SUCCESS',operation=prepared.operation,residual=residual,selected=[])
-                pending=dict(status='ERROR',operation=prepared.operation,error='healthy-apply-cleanup-pending',
-                             cleanup_debt=True,recovery_retained='unknown',healthy_status=result['status'],residual=residual,selected=[])
-                self._qualify_operation_control(capability,self.operations.read(),result=result,pending=pending)
-                self._checkpoint(worker,'completed',identity,pending,capability=capability)
-                healthy=True
-                # A retained point is closed only after durable healthy outcome.
-                self.recovery.retire(prepared,revision=self.recovery.discover()['journal']['revision'],capability=capability)
-                self._cleanup_spools(capability=capability)
-                self._remaining()
-                return self.operations.apply_cleanup_result(prepared,result,release=True,capability=capability)
-        except Exception as error:
-            recovery_errors=[]
-            recovery_deadline=time.monotonic()+recovery_seconds
-            def recovery_remaining():
-                left=recovery_deadline-time.monotonic()
-                if left<=0:raise Refused('apply-recovery-deadline-exceeded')
-                return left
-            if worker is not None:
-                if healthy:
-                    debt=dict(pending,error='healthy-apply-cleanup-debt')
-                    try:debt['recovery_retained']=self.recovery._pointer() is not None
-                    except Exception:pass
-                    try:return self.operations.apply_cleanup_result(prepared,debt,capability=capability)
-                    except Exception:return copy.deepcopy(self.operations.read()['workers'][prepared.operation]['apply_result'])
-                try:
-                    service=self.services.discover()
-                    if service is not None and (service['operation']!=prepared.operation or service['owner']!=self.operations.owner):service=None
-                    if service and any(e['start'] is not None for e in service['entries']):
-                        service=self.services.compensate(*self._service_identity(service),adapter,seconds=recovery_remaining())
-                        if service['phase']!='stopped':
-                            raise Refused('compensating-stop-incomplete')
-                    if installed:
-                        if service is None or service['phase']!='stopped':
-                            raise Refused('rollback-services-not-quiescent')
-                        self.recovery.rollback(operation_id=prepared.operation,owner_id=self.operations.owner,capability=capability)
-                except Exception as recovery_error:
-                    recovery_errors.append(type(recovery_error).__name__)
-                try:
-                    if service is not None:
-                        restored=self.services.restore(*self._service_identity(self.services.discover()),adapter,seconds=recovery_remaining())
-                        if restored['phase']!='restored':
-                            recovery_errors.append('service-restoration-incomplete:'+restored['phase'])
-                except Exception as service_error:
-                    recovery_errors.append(type(service_error).__name__)
-                try:
-                    with self.operations.apply_authority(prepared,capability=capability):
-                        phase=self.operations.read()['workers'][prepared.operation]['phase']
-                        self._checkpoint(worker,'failed' if phase=='accepted' else 'recovery_required',result=dict(status='ERROR',operation=prepared.operation,no_effect=phase=='accepted',
-                            error=str(error) if type(error) is Refused else type(error).__name__,recovery_errors=recovery_errors,recovery_retained=installed),capability=capability)
-                except Exception as journal_error:
-                    recovery_errors.append(type(journal_error).__name__)
-                durable=self.operations.read()['workers'][prepared.operation].get('apply_result')
-                return copy.deepcopy(durable) if durable is not None else dict(status='ERROR',operation=prepared.operation,error=str(error) if type(error) is Refused else type(error).__name__,
-                            recovery_errors=recovery_errors,recovery_retained=installed)
-            raise
-        finally:
-            self._running.release()
+            with open('/proc/self/mountinfo','rb') as source:raw=source.read(1024*1024+1)
+            if len(raw)>1024*1024 or not root_overlay_mount(raw.decode('utf8'),root[1]):return False
+            with directory_at('/') as fd:
+                info=os.fstat(fd)
+                return [info.st_dev,info.st_ino]==root[1:]
+        except (OSError,UnicodeError,ValueError,TypeError):return False
 
-    def _cleanup_spools(self,operation=None,*,capability=None):
-        operation=operation or self._spool_operation
-        require_apply(capability,self,operation,deleting=True)
-        state=self.operations.read(observe=True) if (self.operations.data_root/'native-operations/state.json').is_file() else None
-        worker=None if state is None else state['workers'].get(operation)
-        if worker is not None:
-            if capability.purpose not in ('worker','close'):raise Refused('claimed-operation-requires-reviewed-close')
-            if capability.purpose=='worker' and (worker['phase']!='completed' or not (worker.get('apply_result') or {}).get('cleanup_debt')):raise Refused('durable-terminal-retirement-required')
-            if capability.purpose=='close':
-                no_effect=worker['phase']=='accepted' or (worker.get('apply_result') or {}).get('no_effect') is True
-                if no_effect:
-                    self._no_effect_proof(state,operation,self.services.discover())
-                    approvals=getattr(self,'_abandon_issued',{}).values()
-                    if not any(a[1]==operation for a in approvals):raise Refused('explicit-no-effect-close-required')
-                else:
-                    receipt=parse(self.recovery._read(b'closed.json'))
-                    checked=self.recovery.closed_receipt(receipt['command'])
-                    if checked['operation']!=operation:raise Refused('closed-retirement-operation-changed')
-        self.recovery.begin_draft_retirement(operation,capability=capability)
-        resources=self._resources.get(operation)
-        if resources is None:
-            state=self.operations.read() if (self.operations.data_root/'native-operations/state.json').is_file() else None
-            worker=None if state is None else state['workers'].get(operation)
-            if worker is not None:authority=json.loads(self.operations.read_diff(worker['record_id']))['resources']
-            elif getattr(self,'_admission',None) is not None and self._admission.operation==operation:
-                self._admission.check();authority=self._admission.authority()
-            else:
-                try:authority=self.recovery.cleanup_draft_authority(operation)
-                except FileNotFoundError:
-                    if os.path.lexists(self.disk.root+b'/data/native/apply/'+operation.encode()):raise Refused('missing-durable-draft-authority')
-                    return
-            admission=ApplyAdmission.reopen_cleanup(self.disk,operation,authority,capability=capability)
-            if admission is None:
-                self.recovery.retire_cleanup_draft(operation,capability=capability)
-                return
-            sources=[]
-            for key,state in admission._receipts.items():
-                source=SourceFile(self.recovery,bytes.fromhex(key),canonical(state))
-                self.recovery._source_issued[id(source)]=(source,source.source,source.state)
-                sources.append(source)
-            resources=dict(admission=admission,sources=sources);self._resources[operation]=resources
-        admission,sources=resources['admission'],resources['sources']
-        while sources:
-            source=sources[0]
-            phase=admission.cleanup_intent(source,capability=capability)
-            if phase=='removed':sources.pop(0);continue
-            parent,_,name=source.source.rpartition(b'/')
-            with metadata._opened(self.preview.binding,parent,'directory') as (fd,_):
-                actual=self.recovery._observe(source.source)
-                if actual is not None:
-                    if actual!=parse(source.state):raise Refused('changed-cleanup-spool')
-                    os.unlink(name,dir_fd=fd)
-                os.fsync(fd)
-            admission.cleanup_ack(source,capability=capability)
-            sources.pop(0)
-        admission.cleanup(capability=capability)
-        self.recovery.retire_cleanup_draft(operation,capability=capability)
-        self._resources.pop(operation,None)
-        if operation==getattr(self,'_spool_operation',None):self._draft_resources=False
+    def _binding_matches(self,ctx,record,recovery=False):
+        actual=self._binding(ctx);saved=record.get('binding')
+        if actual==saved:return True
+        if not recovery or self.w.git.root!=Path('/') or Path(ctx.config_dir)!=Path('/homeassistant') or Path(ctx.addon_configs_dir)!=Path('/addon_configs'):return False
+        if not isinstance(saved,list) or len(saved)!=4 or len(actual)!=4 or actual[1:]!=saved[1:]:return False
+        old,new=saved[0],actual[0]
+        if (not isinstance(old,list) or len(old)!=3 or len(new)!=3 or old[0]!='/' or new[0]!='/'
+                or any(type(value) is not int or value<=0 for value in old[1:]+new[1:])):return False
+        lifecycle=record.get('lifecycle') or {}
+        token=record.get('worker_token') or lifecycle.get('worker_token')
+        other_process=isinstance(token,str) and len(token)==32 and all(c in '0123456789abcdef' for c in token) and token!=ctx.lifecycle_worker_token
+        original_boot=record.get('worker_boot_id') or lifecycle.get('boot_id');boot=ctx.host_boot_id()
+        if not valid_boot_id(original_boot) or not valid_boot_id(boot) or not self._root_is_overlay(new):return False
+        new_boot=original_boot!=boot
+        return bool(new_boot or other_process and old[2]==new[2])
 
-    def cleanup_drafts(self):
-        """Read-only discovery; this never restores Review or Apply consent."""
-        state=self.operations.read(observe=True) if (self.operations.data_root/'native-operations/state.json').is_file() else None
-        claimed=set() if state is None else set(state['workers'])
-        return [item for item in self.recovery.cleanup_drafts() if item['operation'] not in claimed]
-
-    def cleanup_draft(self,operation):
-        """Explicit cleanup-only action for an unclaimed durable draft."""
-        if str(uuid.UUID(operation))!=operation:raise Refused('invalid-cleanup-draft-operation')
-        with self._transaction(operation,'retire') as capability:
-            if (self.operations.data_root/'native-operations/state.json').is_file() and operation in self.operations.read()['workers']:raise Refused('claimed-operation-requires-reviewed-close')
-            try:
-                if self.recovery.retire_unallocated_cleanup_draft(operation,capability=capability):return
-            except FileNotFoundError:
-                if os.path.lexists(self.disk.root+b'/data/native/apply/'+operation.encode()):raise Refused('missing-durable-draft-authority')
-                return
-            self._cleanup_spools(operation,capability=capability)
-
-    def command_status(self,command_id):
-        """Reconnect diagnosis only; no consent, claim, effects or recovery."""
-        if str(uuid.UUID(command_id))!=command_id:raise Refused('invalid-apply-command')
-        state=self.operations.read(observe=True)
-        matches=[r for r in state['commands'].values() if r['command_id']==command_id]
-        if not matches:return None
-        worker=state['workers'][matches[-1]['operation_id']]
-        return copy.deepcopy(worker.get('apply_result')) or dict(status='ERROR',operation=worker['id'],error='explicit-recovery-required')
-
-    def _no_effect_proof(self,state,operation,service):
-        worker=state['workers'].get(operation)
-        if worker is None or not (worker['phase']=='accepted' or worker['phase'] in ('failed','recovery_required') and (worker.get('apply_result') or {}).get('no_effect') is True):raise Refused('no-effect-worker-proof-required')
-        record=state['records'][worker['record_id']]
-        expected={'record_id':record['id'],'identity_digest':record['identity_digest']}
-        if record['identity']['execution_policy']!='native-apply-v1' or state['active'] not in (None,operation) or state['recovery'] not in (None,expected):raise Refused('no-effect-operation-fence-changed')
-        intent=json.loads(self.operations.read_diff(record['id']))
-        if service is not None:
-            if service['operation']!=operation:
-                if service!=intent['prior_service'] or service['phase']!='restored':raise Refused('prior-service-participant-changed')
-            elif (service['owner']!=intent['service_owner'] or service['phase'] not in ('prepared','restored') or service['pending'] is not None or service.get('compensation') is not None or any(e['stop'] is not None or e['start'] is not None or e['uncertain'] is not None for e in service['entries'])):raise Refused('service-effects-prevent-abandonment')
-        return worker
-
-    def close_recovery(self,approval):
-        with self._transaction(approval.operation,'close') as capability:
-            return self._close_recovery(approval,capability=capability)
-
-    def _close_recovery(self,approval,*,capability):
-        if type(approval) is _NoEffectClose:
-            if getattr(self,'_abandon_issued',{}).get(id(approval))!=(approval,approval.operation,approval.command,approval.revision,approval.participant,approval.pin):raise Refused('issued-no-effect-close-required')
-            state=self.operations.read()
-            if state['revision']!=approval.revision:raise Refused('stale-no-effect-close')
-            service=self.services.discover()
-            self._no_effect_proof(state,approval.operation,service)
-            if self.recovery.discover() is not None or canonical(service)!=approval.participant or canonical(state['recovery'])!=approval.pin:raise Refused('no-effect-participants-changed')
-            if service is not None and service['operation']==approval.operation and service['phase']=='prepared':
-                self.services.abandon_prepared(*self._service_identity(service))
-            self.recovery.cleanup_no_effect(approval.operation,json.loads(self.operations.read_diff(state['workers'][approval.operation]['record_id']))['service_owner'],capability=capability)
-            self._cleanup_spools(approval.operation,capability=capability)
-            result=self.operations.apply_abandoned(self,approval,capability=capability)
-            self._abandon_issued.pop(id(approval),None)
-            return result
-        service=self.services.discover()
-        if service is not None and (service['phase']!='restored' or service['operation']!=approval.operation):
-            raise Refused('restore-original-services-before-reviewed-close')
-        self.recovery.close(approval,capability=capability)
-        return self._resolve_closed_recovery(approval.command,capability=capability)
-
-    def review_cleanup(self,operation_id,command_id):
-        with self._transaction(operation_id,'close') as capability:
-            return self._review_cleanup(operation_id,command_id,capability=capability)
-
-    def _review_cleanup(self,operation_id,command_id,*,capability):
-        state=self.operations.read();worker=state['workers'].get(operation_id)
-        service=self.services.discover()
-        if worker is None:raise Refused('current-command-worker-required')
-        point=self.recovery.discover()
-        if point is None and (worker['phase']=='accepted' or worker['phase'] in ('failed','recovery_required') and (worker.get('apply_result') or {}).get('no_effect') is True):
-            self._no_effect_proof(state,operation_id,service)
-            if str(uuid.UUID(command_id))!=command_id:raise Refused('invalid-close-command')
-            approval=_NoEffectClose(self,operation_id,command_id,state['revision'],canonical(service),canonical(state['recovery']))
-            if not hasattr(self,'_abandon_issued'):self._abandon_issued={}
-            self._abandon_issued[id(approval)]=(approval,operation_id,command_id,state['revision'],approval.participant,approval.pin)
-            return approval
-        if service is not None and (service['operation']!=operation_id or service['phase']!='restored'):raise Refused('restored-command-participants-required')
-        if point is None:return self.recovery.review_absent_close(self,operation_id=operation_id,command_id=command_id)
-        if point['manifest']['operation']!=operation_id:raise Refused('cleanup-recovery-operation-changed')
-        return self.recovery.review_close(operation_id=operation_id,owner_id=point['manifest']['owner'],
-            revision=point['journal']['revision'],command_id=command_id)
-
-    def resolve_closed_recovery(self,command_id):
-        # Completed close replay is observation, independent of mutable point
-        # receipts or the lease owned by a later unrelated operation.
-        if str(uuid.UUID(command_id))!=command_id:raise Refused('invalid-close-command')
-        state=self.operations.read(observe=True)
-        completed=next((w for w in state['workers'].values()
-            if w['phase'] in ('failed','completed') and
-            state['records'][w['record_id']]['identity']['execution_policy']=='native-apply-v1' and
-            (w.get('apply_result') or {}).get('close_command')==command_id),None)
-        if completed is not None:return copy.deepcopy(completed['apply_result'])
-        value=parse(self.recovery._read(b'closed.json'))
-        with self._transaction(value['operation'],'close') as capability:
-            return self._resolve_closed_recovery(command_id,capability=capability)
-
-    def _resolve_closed_recovery(self,command_id,*,capability):
-        """Explicitly finish a recorded close after a coordinator interruption."""
-        state=self.operations.read()
-        completed=next((w for w in state['workers'].values() if (w.get('apply_result') or {}).get('close_command')==command_id),None)
-        if completed is not None:return copy.deepcopy(completed['apply_result'])
-        receipt=self.recovery.resume_close(command_id,capability=capability)
-        worker=state['workers'].get(receipt['operation'])
-        if worker is not None and (worker.get('apply_result') or {}).get('close_command')==command_id:
-            return copy.deepcopy(worker['apply_result'])
-        self._cleanup_spools(receipt['operation'],capability=capability)
-        return self.operations.apply_closed(self,command_id,capability=capability)
-
-    def _current_targets(self, prepared,*,capability=None,capture=None):
-        capture={} if capture is None else capture
-        from native_metadata import ancestors
-        for path in sorted(set(p for p,_ in prepared.targets)|set(ancestors(p for p,_ in prepared.targets))):
-            capture[path]=self.recovery._observe(path)
-        result=dict(prepared.targets)
-        original_routes=dict(self.preview._observed.routes)
-        reviewed_parents={row.path for row in prepared.review.parents}
-        for path,state in capture.items():
-            original=original_routes.get(path)
-            if original is not None and state is not None and state['kind']=='directory':
-                actual=(state['dev'],state['ino'],stat.S_IFDIR,state['mode'],state['uid'],state['gid'])
-                if actual[:3]!=original[:3]:
-                    raise Refused('captured-ancestor-route-changed')
-        parent_paths={row.path for row in prepared.review.parents}
-        for row in prepared.review.parents:
-            if prepared.review.draft.resolutions and all(dict(prepared.review.draft.resolutions).get(path)=="ha" for path in row.dependents if path in prepared.review.draft.selected):continue
-            with preview._route(self.preview.binding,row.path,'directory',absent=True) as (fd,routes):
-                frozen=capture[row.path]
-                actual=None if frozen is None else metadata.Record(row.path,frozen['kind'],frozen['uid'],frozen['gid'],frozen['mode'],None)
-                for path,state in routes:
-                    expected=original_routes.get(path)
-                    if expected is not None and (state[:3]!=expected[:3] if path in parent_paths else state!=expected):raise Refused('reviewed-parent-route-changed')
-            if any(dict(prepared.review.draft.resolutions).get(path)=="git" for path in row.dependents) and actual!=row.before:
-                raise Refused("explicit-whole-file-choice-parent-changed")
-            # Required parent observation is not permission to add a new
-            # effect outside the exact prepared target closure.
-            if row.path not in result:continue
-            merged=self._attributes(row.before,actual,row.after)
-            result[row.path]=None if merged is None else Directory(merged.uid,merged.gid,merged.mode)
-        for row in prepared.review.selected:
-            if dict(prepared.review.draft.resolutions).get(row.path)=="ha":continue
-            state,raw=self._capture_live(row.path,capability=capability)
-            current=self.recovery._observe(row.path)
-            if raw is not None and any(parse(raw.state)[k]!=current[k] for k in ('uid','gid','mode','digest','size')):raise Refused('captured-source-policy-mismatch')
-            if capture[row.path]!=current:raise Refused('selected-capture-unstable')
-            old_state,old_raw=dict(prepared.preimages)[row.path]
-            target=result[row.path]
-            if row.path in dict(prepared.review.draft.resolutions):
-                original=original_routes.get(row.path)
-                captured=capture[row.path]
-                if original is not None and captured is not None and (captured["dev"],captured["ino"])!=original[:2]:raise Refused("explicit-whole-file-choice-route-changed")
-                if state!=old_state:raise Refused("explicit-whole-file-choice-live-changed")
+    def _capture(self, paths):
+        result = {}
+        total = 0
+        for path in paths:
+            raw = path_bytes(path)
+            if refusal(raw): raise GitFailure('Unsafe Apply target')
+            observed = _observe(self.w.git.root, raw)
+            if not observed[1]:
+                result[path] = None
                 continue
-            record=self._attributes(old_state.record if old_state else None,state.record if state else None,
-                                    row.after.record if row.after else None)
-            result[row.path]=self._merge_sources(row.path,raw,old_raw,target,record,capability=capability)
-        if capability is not None:self.recovery.qualify_capture(prepared,capture,result,capability=capability)
+            parent, _, leaf = raw.rpartition(b'/')
+            with directory_at(self.w.git.root, parent) as directory:
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > BLOB_LIMIT:
+                        raise GitFailure('Apply currently requires bounded nonlinked regular files')
+                    content = bytearray()
+                    while True:
+                        part = os.read(fd, 65536)
+                        if not part: break
+                        content.extend(part)
+                        if len(content) > BLOB_LIMIT: raise GitFailure('Apply raw file limit exceeded')
+                    final=os.fstat(fd)
+                    if (final.st_dev,final.st_ino,final.st_size,final.st_mtime_ns,final.st_ctime_ns)!=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns):raise GitFailure('Selected descriptor changed during raw capture')
+                    total += len(content)
+                    if total > TOTAL_CAPTURE_LIMIT:raise GitFailure('Apply aggregate raw snapshot limit exceeded')
+                    result[path] = dict(raw=bytes(content), uid=info.st_uid, gid=info.st_gid, mode=stat.S_IMODE(info.st_mode), identity=[info.st_dev,info.st_ino])
+                finally: os.close(fd)
+            if _observe(self.w.git.root, raw) != observed:
+                raise GitFailure('Apply input changed while observed')
         return result
 
-    def before_effect(self, store, manifest, journal, path,*,prepared,capability):
-        if store is not self.recovery or prepared is None:
-            raise Refused('issued-active-apply-guard-required')
-        prepared.check()
-        if time.monotonic()>=self._deadline:
-            raise Refused('apply-deadline-exceeded')
-        if self._remote(prepared.review)!=prepared.advertisement:
-            raise Refused('approved-git-changed-before-write')
-        if time.monotonic()>=self._deadline:raise Refused('apply-deadline-exceeded')
-        key=__import__('base64').b64encode(path).decode('ascii')
-        actual=store._observe(path)
-        if actual!=journal['current'][key]:
-            row=next((r for r in prepared.review.selected if r.path==path),None)
-            if row is None or key in journal['changed']:
-                raise Refused('affected-or-parent-live-state-changed')
-            if path in dict(prepared.review.draft.resolutions):raise Refused('explicit-whole-file-choice-live-changed')
-            captured=store._observe(path)
-            live,current=self._capture_live(path,capability=capability)
-            old_state,base=dict(prepared.preimages)[path]
-            target=dict(prepared.targets)[path]
-            record=self._attributes(old_state.record if old_state else None,live.record if live else None,
-                                    row.after.record if row.after else None)
-            merged=self._merge_sources(path,current,base,target,record,capability=capability)
-            store.amend(self,path,current,merged,self._admission,capability=capability,captured=captured)
+    def _parent_states(self, paths):
+        result={}
+        for path in paths:
+            try:
+                with directory_at(self.w.git.root,path_bytes(path)) as fd:info=os.fstat(fd)
+                result[path]=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
+            except FileNotFoundError:result[path]=None
+        return result
 
-    def before_service_command(self,store,entry,kind,*,capability):
-        require_apply(capability,self)
-        if store is not self.services or kind!='stop':raise Refused('issued-apply-service-guard-required')
-        self.direct.qualify(self._direct_receipt)
-        if time.monotonic()>=self._deadline:raise Refused('apply-deadline-exceeded')
+    def _attrs_only(self,value):
+        return None if value is None else {key:value[key] for key in ('uid','gid','mode')}
 
-    def before_dispatch(self,store,path,*,prepared,capability):
-        require_apply(capability,self,prepared.operation)
-        if store is not self.recovery:raise Refused('issued-apply-dispatch-required')
-        prepared.check()
-        if self._remote(prepared.review)!=prepared.advertisement:
-            raise Refused('approved-git-changed-before-syscall')
-        source=self.preview._apply_fence(prepared.review).source
-        entries=self.preview.git.tree_entries(source.remote_oid)
-        manifest=next((e for e in entries if e.path==metadata.MANIFEST_PATH),None)
-        if manifest is None:raise Refused('approved-metadata-manifest-missing')
-        class VerifySink:
-            def write(self,data):return len(data)
-        self.preview.git.copy_blob(manifest.oid,VerifySink())
-        row=next((r for r in prepared.review.selected if r.path==path),None)
-        if row is not None and row.after is not None:self.preview.git.copy_blob(row.after.oid,VerifySink())
-        if time.monotonic()>=self._deadline:raise Refused('apply-deadline-exceeded')
+    def _public_state(self, state):
+        return {path: None if value is None else dict(uid=value['uid'], gid=value['gid'], mode=value['mode'], sha256=hashlib.sha256(value['raw']).hexdigest()) for path,value in state.items()}
 
-    def _residual(self, prepared):
-        rows=[]
-        observed=self.preview._observe()
-        remote=self.preview._states(observed.remote,observed.remote_manifest,observed.source)
-        live=dict(observed.live)
-        for path in sorted(set(remote)|set(live)):
-            actual,target=live.get(path),remote.get(path)
-            if (not preview._same(actual,target) or actual is not None and target is not None and actual.record!=target.record):
-                rows.append(dict(path=encode_native_path(path),before=None if actual is None else
-                                 dict(oid=actual.oid,metadata=_encode(actual.record)),
-                                 after=None if target is None else dict(oid=target.oid,metadata=_encode(target.record))))
-        return rows
+    def _expect_file(self,path,expected):
+        if self._capture([path])[path]!=expected:raise GitFailure('Live target changed after wait; preserve unknown bytes/identity')
+
+    def _expect_parents(self,expected):
+        if self._parent_states(expected)!=expected:raise GitFailure('Parent state changed after wait; preserve unknown attributes/identity')
+
+    def _guard(self, ctx, record, recovery=False):
+        if record.get('phase') in {'before_live_write','rolling_back'} and 'reserve_bytes' in record:
+            result = self._admit_capacity(ctx,record,record['reserve_bytes'],recovery)
+        else: result = self._fresh_guard(ctx,record,recovery)
+        self._strict_check(record)
+        if (record.get('storage_tree') or {}).get('ready'):StorageTree(ctx,record).baseline()
+        if record.get('app_service'):self._app_guard(ctx,record,recovery)
+        return result
+
+    def _admit_capacity(self,ctx,record,sizes,recovery=False):
+        self._fresh_guard(ctx,record,recovery)
+        self._capacity(ctx,record,sizes)
+        # Capacity is a blocking observation, never an authority boundary.
+        # Its returned facts must be followed by fresh source/options/owner.
+        result=self._fresh_guard(ctx,record,recovery)
+        self._strict_check(record)
+        return result
+
+    def _strict_check(self,record):
+        if self.strict and self.strict['operation_id']==record['operation_id']:
+            self._expect_parents(self.strict['parents'])
+            if self._capture(record['paths'])!=self.strict['current']:raise GitFailure('Restore selected inputs changed after wait; new review required')
+            anchor=record.get('storage_anchor')
+            if anchor and not anchor.get('removed'):self._storage_anchor_readback(anchor)
+
+    def _remember_expected(self):
+        if not self.strict:return
+        record=self.strict['record'];ctx=self.strict['ctx']
+        record['output']=self._public_state(self.strict['current'])
+        record['output_ids']={path:None if value is None else value['identity'] for path,value in self.strict['current'].items()}
+        record['parent_output']=dict(self.strict['parents'])
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
+
+    def _advance_file(self,path,value):
+        if self.strict:
+            self.strict['current'][path]=value
+            self._remember_expected()
+
+    def _advance_parent(self,path,value):
+        if self.strict:
+            self.strict['parents'][path]=value
+            self._remember_expected()
+
+    def _fresh_guard(self, ctx, record, recovery=False):
+        operation = ctx.operation_store.native_apply_ownership(record['operation_id'], record['generation'], record.get('recovery_generation', record['generation']) if recovery else record['generation'])
+        if operation.get('phase') != ('recovery_required' if recovery else 'dispatching'):raise GitFailure('Apply dispatch phase changed')
+        if not self._binding_matches(ctx,record,recovery):
+            raise GitFailure('Apply mount binding changed; retain recovery evidence')
+        for key in ('created_parents','rollback_parents'):
+            if recovery and (record.get('storage_tree') or {}).get('ready'):continue
+            owned=record.get(key,{})
+            for path,value in self._parent_states(owned).items():
+                if path in record.get('removed_parents',[]):continue
+                if value is None or value['identity']!=owned[path]:raise GitFailure('Owned Apply parent identity changed')
+        self.w.save._source_fresh(ctx, record['prepared'])
+        if (self.w._read_file(self.w.data, b'selection.json') != record['scope'].encode()
+                or hashlib.sha256(self.w._index()).hexdigest() != record['index']):
+            raise GitFailure('Apply source/scope/index changed; retain recovery evidence')
+        if not self._binding_matches(ctx,record,recovery): raise GitFailure('Apply mounts changed after source check')
+        operation = ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+        evidence=operation.get('evidence') or {}
+        if evidence and (evidence.get('phase') != record['phase'] or any(evidence.get(key)!=record.get(key) for key in ('binding','paths','snapshot','ref') if key in evidence)):
+            raise GitFailure('Apply phase/evidence changed; obsolete worker refused')
+        if record.get('ref_owned'):
+            expected_ref='refs/ha-ops/native-apply/'+record['operation_id']
+            if record.get('ref')!=expected_ref:raise GitFailure('Recovery ref binding changed')
+            tracking='refs/remotes/origin/'+record['prepared']['branch']
+            refs=self.w.git._raw(('show-ref','--verify',tracking,expected_ref))
+            actual={row.split(b' ',1)[1].decode():row.split(b' ',1)[0].decode() for row in refs.splitlines() if b' ' in row}
+            if actual!={tracking:record['prepared']['source'],expected_ref:record['snapshot']}:raise GitFailure('Owned recovery/source ref changed')
+            if (self.w._prepared()!=record['prepared'] or self.w._read_file(self.w.data,b'selection.json').decode()!=record['scope'] or hashlib.sha256(self.w._index()).hexdigest()!=record['index'] or not self._binding_matches(ctx,record,recovery)):raise GitFailure('Apply binding changed during recovery-ref wait')
+        options=ctx.load_options()
+        self.w._check_configuration(record['prepared'],options)
+        if record.get('service_policy') != self._service_policy(options,record.get('policy_target')) or options.get('manifest_path','ha-ops.json')!=record.get('manifest_path'): raise GitFailure('Apply service policy changed')
+        if record.get('backup_policy') != backups.policy_identity(options,ctx.option_bool):raise GitFailure('Apply backup policy changed; new review required')
+        if ctx.addon_version()!=record.get('recovery_version' if recovery else 'version'):raise GitFailure('Apply worker version changed; old authority expired')
+        if not recovery:ctx.enforce_apply_limits(options,{'deletions':sum(row['deletion'] for row in record['attributes'])})
+        return ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+
+    def _policy_target(self,prepared,options):
+        path=path_bytes(options.get('manifest_path','ha-ops.json'))
+        if refusal(b'homeassistant/'+path):raise GitFailure('Unsafe source policy path')
+        row=self.w.git._raw(('ls-tree','-z',prepared['source'],'--',path.decode())).rstrip(b'\0')
+        if not row:
+            target=manifest_logic.default_homeassistant_manifest(options)['targets'][0]
+            if target.get('source')!='homeassistant':raise GitFailure('Default HA policy mapping differs from actual native root')
+            return None
+        header,sep,actual=row.partition(b'\t');fields=header.split()
+        if not sep or actual!=path or len(fields)!=3 or fields[0] not in (b'100644',b'100755') or fields[1]!=b'blob':raise GitFailure('Unqualified source policy object')
+        value=json.loads(self.w.git._raw(('cat-file','blob',fields[2].decode())))
+        targets=value.get('targets') if isinstance(value,dict) else None
+        if not isinstance(targets,list):raise GitFailure('Source policy target list unavailable')
+        candidates=[target for target in targets if isinstance(target,dict) and target.get('type')=='homeassistant']
+        if len(candidates)!=1 or candidates[0].get('source')!='homeassistant':raise GitFailure('Ambiguous/unqualified HA policy mapping; Apply disabled')
+        return candidates[0]
+
+    def _service_policy(self, options, target=None):
+        target=manifest_logic.default_homeassistant_manifest(options)['targets'][0] if target is None else target
+        if target.get('source')!='homeassistant':raise GitFailure('HA policy mapping changed')
+        effective=policies.homeassistant_lifecycle_policy(target,options)
+        return dict(effective,restart=effective['restart_core_after_apply'],reload_yaml=effective['reload_yaml_after_apply'],rollback_restart=effective['restart_core_after_rollback'],rollback_reload_yaml=effective['reload_yaml_after_rollback'])
+
+    def _phase(self, ctx, record, phase, recovery=False):
+        self._guard(ctx, record, recovery)
+        self._status_cache=None
+        record['phase'] = phase
+        journal=record.setdefault('journal',[])
+        if not journal or journal[-1]['phase']!=phase:journal.append(dict(at=datetime.now(timezone.utc).isoformat(),phase=phase))
+        record['journal']=journal[-80:]
+        ctx.operation_store.update_native_apply_operation(record['operation_id'], record['generation'], record, record.get('recovery_generation', record['generation']) if recovery else record['generation'])
+        self.checkpoint(phase)
+        self._guard(ctx, record, recovery)
+
+    def _check(self, patch, reverse=False):
+        if patch:
+            self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch,patch_io_limit=PATCH_LIMIT)
+
+    def _capacity(self, ctx, record, sizes):
+        # Both object/journal and every selected target filesystem need reserves.
+        for path in [self.w.data,self.w.git.git_dir] + [self.w.git.root / p.rsplit('/',1)[0] for p in record['paths']]:
+            while not path.exists():path=path.parent
+            with directory_at(path) as fd:
+                info = os.fstatvfs(fd)
+            if info.f_bavail * info.f_frsize < 8*1024*1024 + sizes*3 + len(record['parent_rows'])*max(info.f_frsize,4096)*3 or info.f_favail < (len(record['paths'])+len(record['parent_rows']))*3+32:
+                raise GitFailure('Insufficient blocks/inodes for Apply and recovery')
+
+    def review(self, ctx, selected):
+        self.clear_review()
+        epoch=self.epoch;version=ctx.addon_version()
+        if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(path,str) for path in selected) or len(set(selected))!=len(selected):
+            raise GitFailure('Choose a bounded nonempty file set')
+        storage=all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
+        app=bool(len(selected)==1 and path_bytes(selected[0]).startswith(b'addon_configs/'))
+        binding = self._binding(ctx)
+        prepared=self.w._prepared()
+        if not prepared:raise GitFailure('Prepare a native source before Apply')
+        configuration=ctx.load_options();policy_target=self._policy_target(prepared,configuration)
+        service_policy=self._service_policy(configuration,policy_target)
+        if not storage and not app and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
+        self.w.save._source_fresh(ctx,prepared)
+        scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
+        index_digest=hashlib.sha256(self.w._index()).hexdigest()
+        generation=ctx.read_state()['operation_generation']
+        preview = self.w.preview(ctx.load_options(), exact_paths=selected)
+        if preview['source']!=prepared['source']:raise GitFailure('Apply source changed during review')
+        rows = {row['path']:row for row in preview['patches']}
+        if any(path not in rows for path in selected): raise GitFailure('Apply selection no longer eligible')
+        # Stop-dependent/App-service paths require the outstanding real M27 lab.
+        for path in selected:
+            raw=path_bytes(path)
+            if not app and (not raw.startswith(b'homeassistant/') or b'.storage' in raw.split(b'/') and not storage):
+                raise GitFailure('Core-stop/App-service Apply is unqualified and disabled')
+            if not storage and not app and service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
+        tree=self.w._tree(prepared['source']);patches=[];patch_paths=[];attributes=[];parent_targets={};target_bytes=0
+        file_metadata_required=False
+        current=self._capture(selected)
+        for path in sorted(selected):
+            row=rows[path];target=row['metadata']['before']
+            if storage and path_bytes(path) in tree and tree[path_bytes(path)][0] not in (b'100644',b'100755'):raise GitFailure('Storage source must be a regular-file blob')
+            creation=current[path] is None and path.encode() in tree
+            if creation and target is None:raise GitFailure('Same-source creation metadata unavailable; Apply withheld')
+            file_metadata_required=file_metadata_required or creation
+            for parent in row['parents']:
+                parent_targets[parent['path']]=parent['before']
+            options=PATCH_DIFF_OPTIONS
+            patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_LIMIT))
+            if path.encode() in tree:
+                size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
+                target_bytes+=size
+                if size>BLOB_LIMIT or target_bytes>TOTAL_CAPTURE_LIMIT:raise GitFailure('Apply target byte budget exceeded')
+            patches.append(patch)
+            if patch:patch_paths.append(path)
+            if sum(map(len,patches))>PATCH_LIMIT:raise GitFailure(f'Aggregate raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+            desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
+            changes={key:dict(before=current[path][key],after=value) for key,value in desired.items() if current[path] is not None and current[path][key]!=value}
+            attributes.append(dict(path=path,current=self._attrs_only(current[path]),target=target,changes=changes,creation=creation,deletion=path.encode() not in tree))
+        parents=self._parent_states(parent_targets)
+        parent_rows=[]
+        for path,target in sorted(parent_targets.items()):
+            creation=parents[path] is None
+            if creation and target is None:raise GitFailure('Same-source required parent metadata unavailable; Apply withheld')
+            desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
+            changes={key:dict(before=parents[path][key],after=value) for key,value in desired.items() if parents[path] is not None and parents[path][key]!=value}
+            # Ancestors outside the private tree bind the operation but are never mutation targets.
+            if storage and path!='homeassistant/.storage' and not path.startswith('homeassistant/.storage/'):
+                if creation:raise GitFailure('Storage mount ancestor must already exist')
+                target=None;changes={}
+            parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation))
+        patch=b''.join(patches)
+        if len(patch)>PATCH_LIMIT: raise GitFailure(f'Raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+        if patch:
+            numstat=self.w.git._raw(('-C',str(self.w.git.root),'apply','--numstat','-z','--binary','-'),input_bytes=patch,patch_io_limit=PATCH_LIMIT)
+            if not numstat.endswith(b'\0'):raise GitFailure('Malformed Git patch path evidence')
+            actual=[]
+            for row in numstat[:-1].split(b'\0'):
+                fields=row.split(b'\t',2)
+                if len(fields)!=3 or any(value!=b'-' and not value.isdigit() for value in fields[:2]):raise GitFailure('Malformed Git patch path evidence')
+                actual.append(path_bytes(fields[2]).decode('utf8','strict'))
+            if sorted(actual)!=sorted(patch_paths):raise GitFailure('Git patch paths differ from exact selected paths')
+        self._check(patch)
+        status,slug,backup_policy=backups.read_only_admission(ctx,ctx.load_options())
+        self.w.save._source_fresh(ctx,prepared)
+        if (self._binding(ctx)!=binding or self.w._prepared()!=prepared or self.w._read_file(self.w.data,b'selection.json').decode()!=scope_raw or hashlib.sha256(self.w._index()).hexdigest()!=index_digest or ctx.read_state()['operation_generation']!=generation):raise GitFailure('Apply binding/source/scope/index/generation changed during review')
+        app_witness=app_service.witness(ctx,selected[0]) if app else None
+        app_target_sha256=None
+        if app:
+            if any(row['creation'] or row['deletion'] for row in attributes) or any(row['creation'] for row in parent_rows):raise GitFailure('App Apply requires one existing file and existing parents')
+            raw=current[selected[0]]['raw']
+            try:raw.decode('utf8')
+            except UnicodeError:raise GitFailure('App Apply currently requires a bounded UTF-8 text file')
+            if b'\0' in raw:raise GitFailure('App Apply currently requires a text file')
+            target_raw=self.w.git._raw(('cat-file','blob',tree[path_bytes(selected[0])][1].decode()),blob_io_limit=BLOB_LIMIT)
+            try:target_raw.decode('utf8')
+            except UnicodeError:raise GitFailure('App source must be UTF-8 text')
+            if b'\0' in target_raw:raise GitFailure('App source must be text')
+            app_target_sha256=hashlib.sha256(target_raw).hexdigest()
+            if self._capture(selected)!=current or self._parent_states(parents)!=parents:raise GitFailure('App Review input changed')
+            for row in parent_rows:row.update(target=None,changes={})
+        record=dict(app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+                    scope=scope_raw,index=index_digest,
+                    attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
+        payload = dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
+                    app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
+        if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
+            raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+        # Encoding and the version callback may yield to invalidation. Retain
+        # authority only after their work and the final local epoch witness.
+        current_version=ctx.addon_version()
+        if epoch!=self.epoch or version!=current_version:raise GitFailure('Apply review expired')
+        self.reviewed=record
+        return payload
+
+    def _mkdir_owned(self,ctx,record,path,recovery=False,expected_parents=None):
+        parent,_,leaf=path_bytes(path).rpartition(b'/')
+        self._guard(ctx,record,recovery)
+        with directory_at(self.w.git.root,parent) as fd:
+            self._guard(ctx,record,recovery)
+            if expected_parents is not None:self._expect_parents(expected_parents)
+            if record.get('storage') and not recovery:
+                self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
+            if recovery and record.get('rollback_disposition'):
+                self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(expected_parents or {}))
+            os.mkdir(leaf,0o700,dir_fd=fd)  # expected absence, no adoption
+            # Establish the actual successful creation identity BEFORE any wait.
+            value=self._parent_states([path])[path]
+        key='rollback_parents' if recovery else 'created_parents'
+        record.setdefault(key,{})[path]=value['identity']
+        if not recovery:record.setdefault('created_parent_states',{})[path]=self._attrs_only(value)
+        self._advance_parent(path,value)
+        self._guard(ctx,record,recovery)
+        self._expect_parents({path:value})
+        self._phase(ctx,record,record['phase'],recovery)
+        return value
+
+    def _create_apply_parents(self,ctx,record):
+        expected=dict(record['parent_manifest'])
+        for row in sorted(record['parent_rows'],key=lambda row:row['path'].count('/')):
+            if row['creation']:expected[row['path']]=self._mkdir_owned(ctx,record,row['path'],expected_parents=expected)
+
+    def _parent_attrs(self,ctx,record,path,attrs,recovery=False,expected=None):
+        self._guard(ctx,record,recovery)
+        if expected is None:expected=self._parent_states([path])[path]
+        with directory_at(self.w.git.root,path_bytes(path)) as fd:
+            def check():
+                if record.get('storage') and not recovery:
+                    self._core_boundary(ctx,record,'stopped',False,lambda:self._strict_check(record))
+                elif recovery and record.get('rollback_disposition'):
+                    self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents({path:expected}))
+                else:self._guard(ctx,record,recovery);self._expect_parents({path:expected})
+                info=os.fstat(fd)
+                if [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Parent descriptor identity changed')
+            check();os.fchown(fd,attrs['uid'],attrs['gid'])
+            info=os.fstat(fd);expected=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
+            self._advance_parent(path,expected)
+            check();os.fchmod(fd,attrs['mode'])
+            expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_parent(path,expected);check()
+            if expected['mode']!=attrs['mode']:raise GitFailure('Exact parent mode is unsupported by this filesystem/runtime')
+            return expected
+
+    def _install_apply_parents(self,ctx,record,parents):
+        for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
+            if record.get('storage') and self.strict and self.strict['parents'][row['path']] is None:continue
+            if not row['creation'] and not (record['parents_ack'] and row['changes']):continue
+            if row['creation']:
+                if self._parent_states([row['path']])[row['path']]['identity']!=record['created_parents'].get(row['path']):raise GitFailure('Unknown created parent identity')
+                attrs={key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')}
+            else:
+                attrs=self._attrs_only(parents[row['path']]);attrs.update({key:change['after'] for key,change in row['changes'].items()})
+            expected=(dict(record['created_parent_states'][row['path']],identity=record['created_parents'][row['path']]) if row['creation'] else parents[row['path']])
+            self._parent_attrs(ctx,record,row['path'],attrs,expected=expected)
+
+    def _reload_after_validation(self,ctx,record,recovery=False,check=None):
+        paths=record['paths']
+        if any(path.startswith('homeassistant/themes/') for path in paths):
+            if recovery:self._core_boundary(ctx,record,'running',True,check)
+            ctx.core_reload_themes();self._guard(ctx,record,recovery)
+        if record['service_policy']['rollback_reload_yaml' if recovery else 'reload_yaml'] and any(not path.startswith('homeassistant/themes/') and (path.endswith(('.yaml','.yml')) or path.split('/')[1] in policies.HOMEASSISTANT_EXPORT_DIRS) for path in paths):
+            if recovery:self._core_boundary(ctx,record,'running',True,check)
+            ctx.core_reload_yaml();self._guard(ctx,record,recovery)
+
+    def _expect_output(self,record):
+        captured=self._capture(record['paths'])
+        if (self._public_state(captured)!=record.get('output')
+                or {path:None if value is None else value['identity'] for path,value in captured.items()}!=record.get('output_ids')
+                or self._parent_states(record.get('parent_output',{}))!=record.get('parent_output')):
+            raise GitFailure('Selected output or parent changed after validation; recovery retained')
+
+    def _boundary_inputs(self,ctx,record,recovery=False):
+        """Local bytes bridge a completed Git guard across a Core observation.
+
+        Git qualifies ref/index semantics; these bounded descriptor reads only
+        detect authority drift during that observation, without another Git wait.
+        """
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        owner=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        if owner.get('phase')!=('recovery_required' if recovery else 'dispatching'):raise GitFailure('Apply phase changed at lifecycle boundary')
+        names=['config','packed-refs','refs/remotes/origin/'+record['prepared']['branch']]
+        if record.get('ref_owned'):names.append(record['ref'])
+        refs=tuple((name,self.w._read_file(self.w.git.git_dir,path_bytes(name),missing=True)) for name in names)
+        return (owner,self._binding(ctx),self.w._read_file(self.w.data,b'prepared.json',missing=True),
+                self.w._read_file(self.w.data,b'selection.json'),self.w._index_snapshot(),refs,
+                json.dumps(ctx.load_options(),sort_keys=True),ctx.addon_version(),ctx.host_boot_id())
+
+    def _core_boundary(self,ctx,record,expected,recovery=False,check=None,same_boot=False):
+        before=self._boundary_inputs(ctx,record,recovery)
+        self._guard(ctx,record,recovery)
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final lifecycle guard')
+        if check:check()
+        disposition=ctx.core_disposition()
+        # Jobs is the final remote observation; everything afterward is local authority and tree readback.
+        if record.get('storage') and getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)():raise GitFailure('A Core lifecycle job is in flight or unknown; storage effects are fenced')
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final Core observation')
+        if check:check()
+        if (record.get('storage_tree') or {}).get('ready'):StorageTree(ctx,record).baseline()
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final local readback')
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        if ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)!=before[0]:raise GitFailure('Apply owner changed after final selected readback')
+        if same_boot and before[-1]!=(record.get('lifecycle') or {}).get('boot_id'):raise GitFailure('Host boot changed at lifecycle boundary')
+        if (expected=='unavailable' and disposition=='running') or (expected!='unavailable' and disposition!=expected):
+            raise GitFailure('Core disposition changed at final lifecycle boundary; recovery retained')
+        # No subprocess or Supervisor wait follows this observation before the
+        # requested effect/publication. The atomic store still checks ownership.
+        return disposition
+
+    def _restart(self,ctx,record):
+        self._guard(ctx,record);self._expect_output(record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core readiness changed after validation; restart not sent')
+        self._guard(ctx,record);self._expect_output(record)
+        boot=ctx.host_boot_id()
+        if not valid_boot_id(boot):raise GitFailure('Host boot identity unavailable; restart not sent')
+        now=datetime.now(timezone.utc)
+        record['lifecycle']=dict(outcome='unknown',dispatch_at=now.isoformat(),deadline=now.timestamp()+300,boot_id=boot,
+                                 monotonic=time.monotonic(),worker_token=ctx.lifecycle_worker_token,configuration_verified=False,restart_count_verified=False)
+        # An intent is durable before the only request. Unknown never authorizes replay.
+        try:
+            self._phase(ctx,record,'restart_intent')
+            self._expect_output(record)
+            ctx.log('Reviewed configuration validated. Sending one Core restart; recovery is retained until readiness is verified.')
+            if ctx.host_boot_id()!=boot:raise GitFailure('Host boot changed before restart dispatch')
+            self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record),same_boot=True)
+        except Exception:
+            # This live worker knows it has not entered the request adapter.
+            # Failure to preserve that fact remains conservatively unknown.
+            try:self._record_lifecycle_outcome(ctx,record,'never_sent',None)
+            except Exception:pass
+            raise
+        try:ctx.core_restart()
+        except supervisor.CoreRestartReturnedError as error:
+            self._record_lifecycle_outcome(ctx,record,'returned_error',error.status)
+            raise
+        self._record_lifecycle_outcome(ctx,record,'returned_success',200)
+        self._guard(ctx,record);self._expect_output(record)
+        self._phase(ctx,record,'observing_core')
+        self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record))
+
+    def _record_lifecycle_outcome(self,ctx,record,outcome,status):
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['generation'])
+        evidence=operation.get('evidence') or {}
+        if evidence.get('phase')!=record['phase'] or evidence.get('lifecycle')!=record.get('lifecycle'):raise GitFailure('Lifecycle owner changed before recording returned response')
+        record['lifecycle'].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+
+    def _unsettled_restart(self,record):
+        return bool(record.get('lifecycle') and record['lifecycle'].get('outcome') not in {'returned_success','returned_error','never_sent'})
+
+    def _snapshot(self, ctx, record, current, parents):
+        g=self.w.git;entries=[];manifest={}
+        for number,(path,value) in enumerate(sorted(current.items())):
+            self._guard(ctx,record)
+            if value is None:
+                manifest[path]=None
+                continue
+            oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=value['raw'],blob_io_limit=BLOB_LIMIT).strip().decode()
+            self._guard(ctx,record)
+            key='file-'+str(number)
+            entries.append('100644 blob '+oid+'\t'+key+'\n')
+            manifest[path]=dict(blob=oid,uid=value['uid'],gid=value['gid'],mode=value['mode'],identity=value['identity'])
+        raw=json.dumps(manifest,sort_keys=True).encode()
+        oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=raw).strip().decode();self._guard(ctx,record)
+        entries.append('100644 blob '+oid+'\tmanifest.json\n')
+        parent_raw=json.dumps(parents,sort_keys=True).encode()
+        parent_oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=parent_raw).strip().decode();self._guard(ctx,record)
+        entries.append('100644 blob '+parent_oid+'\tparents.json\n')
+        tree=g._raw(('mktree',),input_bytes=''.join(entries).encode()).strip().decode();self._guard(ctx,record)
+        commit=g._raw(('-c','user.name=HA Ops','-c','user.email=ha-ops@localhost','commit-tree',tree,'-m','Native Apply recovery '+record['operation_id'])).strip().decode();self._guard(ctx,record)
+        ref='refs/ha-ops/native-apply/'+record['operation_id']
+        g._raw(('update-ref',ref,commit,'0'*40));self._guard(ctx,record)
+        if g._raw(('rev-parse',ref)).strip().decode()!=commit: raise GitFailure('Recovery ref ownership unverified')
+        self._guard(ctx,record)
+        if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents: raise GitFailure('Snapshot input changed')
+        if g._raw(('show',commit+':manifest.json')) != raw: raise GitFailure('Snapshot manifest readback mismatch')
+        self._guard(ctx,record)
+        if g._raw(('show',commit+':parents.json'))!=parent_raw:raise GitFailure('Parent snapshot readback mismatch')
+        self._guard(ctx,record)
+        for path,value in current.items():
+            if value is None:continue
+            if g._raw(('cat-file','blob',manifest[path]['blob']),blob_io_limit=BLOB_LIMIT)!=value['raw']:raise GitFailure('Snapshot raw blob readback mismatch')
+            self._guard(ctx,record)
+        record.update(snapshot=commit,ref=ref,manifest=manifest,parent_manifest=parents,ref_owned=True)
+        self._phase(ctx,record,'ready')
+
+    def execute(self, ctx, payload, command_id):
+        try:return self._execute(ctx,payload,command_id)
+        finally:self.strict=None
+
+    def _app_guard(self,ctx,record,recovery=False):
+        saved=record['app_service'];parents=record['app_parents']
+        self._expect_parents(parents)
+        lifecycle=record.get('app_lifecycle') or {}
+        if not lifecycle:return
+        stop=lifecycle.get('stop') or {};start=lifecycle.get('start') or {}
+        if stop.get('outcome')!='returned_success':
+            if recovery:raise GitFailure('App Stop outcome is not settled; preserve recovery')
+            return
+        if recovery and start.get('outcome') not in (None,'never_sent','returned_error','returned_success'):raise GitFailure('App Start outcome remains unknown; no rollback')
+        before=self._boundary_inputs(ctx,record,recovery)
+        observed=app_service.observe(ctx,saved,stopped=recovery or start.get('outcome')!='returned_success')
+        if not recovery and start.get('outcome')=='returned_success':
+            if start.get('container_id') not in (None,observed):raise GitFailure('Started App container changed during verification')
+            start['container_id']=observed
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('App authority changed during observation')
+        self._expect_parents(parents);self._strict_check(record)
+
+    def _app_readback(self,record):
+        current=self._capture(record['paths'])
+        if self._public_state(current)!=record['app_input'] or {p:v['identity'] if v else None for p,v in current.items()}!=record['app_ids']:raise GitFailure('App selected file changed; new Review required')
+        self._expect_parents(record['app_parents'])
+        return current
+
+    def _app_action(self,ctx,record,action):
+        lifecycle=record.setdefault('app_lifecycle',{})
+        if action in lifecycle:raise GitFailure('App lifecycle request already consumed')
+        lifecycle[action]={'outcome':'unknown'}
+        self._phase(ctx,record,'app_service_'+action+'_intent')
+        try:
+            self._guard(ctx,record)
+            if action=='stop':
+                before=self._boundary_inputs(ctx,record)
+                if app_service.witness(ctx,record['paths'][0])!=record['app_service']:raise GitFailure('App binding changed before Stop')
+                if self._boundary_inputs(ctx,record)!=before:raise GitFailure('App authority changed before Stop')
+                self._app_readback(record)
+        except Exception:
+            lifecycle[action]['outcome']='never_sent'
+            ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+            raise
+        status,value=supervisor.observe_supervisor('POST','/addons/'+record['app_service']['identity']['slug']+'/'+action,run_command=lambda command:ctx.run_command(command,timeout=185),max_time=180)
+        if status==200 and isinstance(value,dict) and value.get('result')=='ok':outcome='returned_success'
+        elif 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key']:outcome='returned_error'
+        else:raise GitFailure('App lifecycle outcome unknown; no automatic retry')
+        lifecycle[action].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+        if outcome!='returned_success':raise GitFailure('App lifecycle returned an error; retain recovery')
+
+    def _execute_app(self,ctx,record,review,payload):
+        current=self._app_readback(record);parents=dict(record['app_parents'])
+        self.strict=dict(operation_id=record['operation_id'],current=current,parents=parents,record=record,ctx=ctx)
+        record['reserve_bytes']=sum(len(v['raw']) for v in current.values())+record['target_bytes']
+        self._admit_capacity(ctx,record,record['reserve_bytes']);self._app_readback(record)
+        self._app_action(ctx,record,'stop');self._phase(ctx,record,'app_service_stopped')
+        self._snapshot(ctx,record,current,parents)
+        self._phase(ctx,record,'before_live_write');self._check(review['patch']);self._guard(ctx,record)
+        if review['patch']:self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT)
+        applied=self._capture(record['paths'])
+        if any(v is None or hashlib.sha256(v['raw']).hexdigest()!=record['app_target_sha256'] for v in applied.values()):raise GitFailure('App output differs from the exact reviewed source; preserve recovery')
+        self.strict['current']=applied;self._remember_expected()
+        for row in record['attributes']:
+            attrs=self._attrs_only(current[row['path']])
+            if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
+            self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=self.strict['current'][row['path']])
+        self._check(review['patch'],True);self._guard(ctx,record);self._remember_expected()
+        self._phase(ctx,record,'app_service_before_start')
+        self._app_action(ctx,record,'start');self._guard(ctx,record);self._expect_output(record)
+        self._app_complete(ctx,record,'Reviewed App file applied; App started with verified bind',False)
+        return dict(message='Reviewed App file applied; App started with verified bind',applied=True)
+
+    def _app_complete(self,ctx,record,message,recovery):
+        self._guard(ctx,record,recovery)
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        proof=dict(ok=True,message=message,app_lifecycle=record['app_lifecycle'],snapshot=record['snapshot'],recovery_ref=record['ref'])
+        ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
+        # Keep the exact recovery ref reachable; no extra index or automatic cleanup.
+
+    def _resolve_app(self,ctx,record):
+        self._app_guard(ctx,record,True)
+        current,before,parents,captured=self._recovery_inputs(ctx,record)
+        self.strict=dict(operation_id=record['operation_id'],current=captured,parents=parents,record=record,ctx=ctx)
+        try:
+            self._phase(ctx,record,'rolling_back',True)
+            for path,entry in record['manifest'].items():
+                if current[path]==before[path]:continue
+                raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                self._guard(ctx,record,True)
+                observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
+                record.setdefault('restored_files',{})[path]=observed['identity']
+                self._phase(ctx,record,'rolling_back',True)
+            self._guard(ctx,record,True)
+            if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('App rollback readback changed')
+            self._app_complete(ctx,record,'App file restored exactly; App remains stopped',True)
+            return dict(message='App file restored exactly; App remains stopped',rolled_back=True)
+        finally:self.strict=None
+
+    def _storage_readback(self,record):
+        current=self._capture(record['paths'])
+        if (self._public_state(current)!=record['storage_input'] or {p:None if v is None else v['identity'] for p,v in current.items()}!=record['storage_ids']
+                or self._parent_states(record['storage_parents'])!=record['storage_parents']):
+            raise GitFailure('Selected .storage input changed; requires new Review')
+        return current
+
+    def _storage_projection(self,record,current,patch):
+        with tempfile.TemporaryDirectory(prefix='storage-candidate-',dir=self.w.data) as directory:
+            scratch=Path(directory)
+            for path,value in current.items():
+                storage_file_policy(path, b'' if value is None else value['raw'][:16])
+                if value is None:continue
+                target=scratch/path;target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);target.write_bytes(value['raw'])
+            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent),patch_io_limit=PATCH_LIMIT)
+            candidate={};total=0
+            for path in record['paths']:
+                target=scratch/path
+                try:info=target.lstat()
+                except FileNotFoundError:candidate[path]=None;continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>BLOB_LIMIT:raise GitFailure('Invalid bounded Git candidate output')
+                raw=target.read_bytes();total+=len(raw)
+                if len(raw)>BLOB_LIMIT or total>TOTAL_CAPTURE_LIMIT:raise GitFailure('Git candidate byte budget exceeded')
+                storage_file_policy(path,raw[:16])
+                candidate[path]=hashlib.sha256(raw).hexdigest()
+            if (scratch/'.git').exists() or (scratch/'index').exists():raise GitFailure('Invalid Git candidate scratch')
+            return candidate
+
+    def _storage_projected_output(self,record,candidate):
+        current=self._capture(record['paths'])
+        actual={path:None if value is None else hashlib.sha256(value['raw']).hexdigest() for path,value in current.items()}
+        if actual!=candidate:raise GitFailure('Actual .storage outputs differ from reviewed Git candidate')
+        return current
+
+    def _storage_anchor_readback(self,expected):
+        with directory_at(self.w.git.root,b'homeassistant/.storage') as directory:
+            info=os.stat(expected['name'],dir_fd=directory,follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=0
+                    or [info.st_dev,info.st_ino]!=expected['identity'] or stat.S_IMODE(info.st_mode)!=0o600
+                    or [info.st_uid,info.st_gid]!=expected['owner']):raise GitFailure('Storage anchor changed; preserve recovery')
+
+    def _storage_anchor(self,ctx,record,remove=False):
+        # Git prunes empty directories on deletion. Keep the exchange root present
+        # through every interruption, including an all-selected deletion patch.
+        if not any(row['deletion'] for row in record['attributes']):return
+        name='.ha-ops-recovery-apply-'+record['operation_id']
+        if len(name)>128 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in record['operation_id']):raise GitFailure('Invalid storage anchor owner')
+        self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
+        with directory_at(self.w.git.root,b'homeassistant/.storage') as directory:
+            if remove:
+                expected=record.get('storage_anchor')
+                info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                if (not expected or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=0
+                        or [info.st_dev,info.st_ino]!=expected['identity'] or stat.S_IMODE(info.st_mode)!=0o600
+                        or [info.st_uid,info.st_gid]!=expected['owner']):raise GitFailure('Storage anchor changed; preserve recovery')
+                os.unlink(name,dir_fd=directory)
+                record['storage_anchor']['removed']=True
+            else:
+                fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+                try:
+                    info=os.fstat(fd)
+                    record['storage_anchor']=dict(name=name,identity=[info.st_dev,info.st_ino],owner=[info.st_uid,info.st_gid])
+                finally:os.close(fd)
+        self._phase(ctx,record,record['phase'])
+
+    def _storage_outcome(self,ctx,record,action,outcome,status=None):
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['generation'])
+        if (operation.get('evidence') or {}).get('storage_lifecycle')!=record.get('storage_lifecycle'):raise GitFailure('Storage lifecycle owner changed')
+        record['storage_lifecycle'][action].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+
+    def _storage_action(self,ctx,record,action,check):
+        if record['storage_lifecycle'].get(action):raise GitFailure('Storage lifecycle request is already consumed')
+        record['storage_lifecycle'][action]={'outcome':'unknown','dispatch_at':datetime.now(timezone.utc).isoformat()}
+        try:
+            self._phase(ctx,record,'storage_'+action+'_intent')
+            self._core_boundary(ctx,record,'running' if action=='stop' else 'stopped',check=check)
+        except Exception:
+            try:self._storage_outcome(ctx,record,action,'never_sent')
+            except Exception:pass
+            raise
+        try:(ctx.native_storage_stop if action=='stop' else ctx.native_storage_start)()
+        except supervisor.CoreLifecycleReturnedError as error:
+            self._storage_outcome(ctx,record,action,'returned_error',error.status);raise
+        self._storage_outcome(ctx,record,action,'returned_success',200)
+
+    def _execute_storage(self,ctx,record,review,payload):
+        current=self._storage_readback(record);self._guard(ctx,record)
+        candidate=self._storage_projection(record,current,review['patch']);self._guard(ctx,record)
+        self._storage_readback(record)
+        record['reserve_bytes']=sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes']
+        self._admit_capacity(ctx,record,record['reserve_bytes']);self._storage_readback(record)
+        boot=ctx.host_boot_id()
+        if not valid_boot_id(boot):raise GitFailure('Host boot identity required for storage lifecycle')
+        channel=getattr(ctx,'direct_channel',None)
+        if channel is None:raise GitFailure('Open the protected recovery browser before storage Apply')
+        channel.storage_ready()
+        record['storage_lifecycle']={'boot_id':boot,'worker_token':ctx.lifecycle_worker_token,'configuration_verified':False}
+        def prestop():
+            self._storage_readback(record)
+            if getattr(ctx,'direct_channel',None) is not channel:raise GitFailure('Protected recovery channel changed')
+            channel.storage_ready()
+            if ctx.host_boot_id()!=boot:raise GitFailure('Host boot changed before Stop')
+        self._storage_action(ctx,record,'stop',prestop)
+        self._phase(ctx,record,'storage_stopped')
+        self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record))
+        current=self._storage_readback(record);parents=self._parent_states(record['storage_parents'])
+        self._phase(ctx,record,'snapshotting')
+        StorageTree(ctx,record).capture(lambda phase:self._phase(ctx,record,phase),lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record)))
+        self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record))
+        self.strict=dict(operation_id=record['operation_id'],current=dict(current),parents=dict(parents),record=record,ctx=ctx)
+        record['parent_manifest']=dict(parents)
+        self._phase(ctx,record,'before_live_write');self._admit_capacity(ctx,record,record['reserve_bytes'])
+        self._create_apply_parents(ctx,record)
+        self._storage_anchor(ctx,record)
+        self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
+        self.strict['current']=self._storage_projected_output(record,candidate)
+        resulting_parents=self._parent_states(parents)
+        for path,value in resulting_parents.items():
+            expected=self.strict['parents'][path]
+            if value is None and expected is not None:
+                if path in {'homeassistant','homeassistant/.storage'} or not any(row['deletion'] and row['path'].startswith(path+'/') for row in record['attributes']):raise GitFailure('Unexpected missing storage parent after Git patch')
+                record.setdefault('removed_parents',[]).append(path)
+            elif value!=expected:raise GitFailure('Storage parent changed during Git patch')
+        self.strict['parents']=resulting_parents;self._remember_expected()
+        for row in record['attributes']:
+            if row['deletion']:continue
+            attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else self._attrs_only(current[row['path']]))
+            if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
+            self._attrs(row['path'],attrs,lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record)),expected=self.strict['current'][row['path']])
+        self._install_apply_parents(ctx,record,parents)
+        self._storage_anchor(ctx,record,True)
+        self._remember_expected();self._phase(ctx,record,'storage_validating')
+        self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
+        ctx.do_core_check();self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
+        self._phase(ctx,record,'storage_before_start')
+        self._storage_action(ctx,record,'start',lambda:self._expect_output(record))
+        self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record))
+        self._finish(ctx,record,'Reviewed .storage patch applied; Core started and ready')
+        return dict(message='Reviewed .storage patch applied; Core started and ready',applied=True)
+
+    def _storage_rollback_allowed(self,ctx,record):
+        lifecycle=record.get('storage_lifecycle') or {};start=lifecycle.get('start') or {}
+        if (lifecycle.get('stop') or {}).get('outcome')!='returned_success':raise GitFailure('Storage rollback requires a durably known completed Stop')
+        original=lifecycle.get('boot_id');boot=ctx.host_boot_id()
+        new_boot=valid_boot_id(original) and valid_boot_id(boot) and original!=boot
+        if start and start.get('outcome') not in {'never_sent','returned_success'} and not new_boot:raise GitFailure('Storage Start may still execute on this host boot; rollback remains fenced')
+        if getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)():raise GitFailure('A Core lifecycle job is in flight or unknown; storage recovery remains fenced')
+
+    def _storage_no_write(self,record):
+        return (record.get('storage') is True and not record.get('snapshot') and not record.get('ref_owned')
+                and not record.get('output') and not record.get('storage_exchange')
+                and record.get('phase') in {'storage_stop_intent','storage_stopped','snapshotting','storage_tree_create_intent','storage_tree_capturing'}
+                and not (record.get('storage_lifecycle') or {}).get('start'))
+
+    def storage_status(self,ctx,record):
+        lifecycle=record.get('storage_lifecycle') or {};stop=lifecycle.get('stop') or {};start=lifecycle.get('start') or {}
+        key=(record.get('operation_id'),ctx.read_state()['operation_generation'],record.get('phase'),stop.get('outcome'),start.get('outcome'))
+        cache=getattr(self,'_storage_status_cache',None)
+        if not cache or cache[0]!=key or time.monotonic()-cache[1]>3:
+            cache=(key,time.monotonic(),ctx.core_disposition(),getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)(),ctx.host_boot_id());self._storage_status_cache=cache
+        _,_,core,inflight,boot=cache;original=lifecycle.get('boot_id')
+        new_boot=valid_boot_id(original) and valid_boot_id(boot) and original!=boot
+        pending_start=bool(start and start.get('outcome') not in {'never_sent','returned_success'} and not new_boot)
+        if record.get('snapshot') or (record.get('storage_tree') or {}).get('ready'):safe=stop.get('outcome')=='returned_success' and core=='stopped' and not pending_start and not inflight
+        else:safe=self._storage_no_write(record) and ((stop.get('outcome')=='returned_success' and core=='stopped') or stop.get('outcome')=='never_sent' and core in {'running','stopped'}) and not inflight
+        reason=('Storage Start may still execute on this boot; recovery writes remain blocked.' if pending_start else 'Storage recovery requires a settled Stop/no-write record, a positively safe Core disposition and no known in-flight lifecycle job.')
+        return dict(core=core,rollback_blocked=not safe,reason='' if safe else reason,verify_available=False,reboot_available=False)
+
+    def _storage_pending(self,ctx,operation_id):
+        operation=ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
+        if operation.get('command_id')!=operation_id or not self._storage_no_write(evidence):return None
+        if evidence.get('ref_owned'):raise GitFailure('Ambiguous storage snapshot publication; preserve recovery')
+        record=dict(evidence,recovery_generation=ctx.read_state()['operation_generation'],recovery_version=ctx.addon_version())
+        self._guard(ctx,record,True)
+        ref='refs/ha-ops/native-apply/'+operation_id
+        if self.w.git._raw(('rev-parse','--verify','--quiet',ref),allowed_returncodes=(0,1)).strip():raise GitFailure('Unproven storage snapshot ref retained; no automatic adoption')
+        self._guard(ctx,record,True)
+        return record
+
+    def _execute(self, ctx, payload, command_id):
+        review=self.reviewed;self.clear_review()
+        if not review or set(payload)!={'review_id','metadata_ack','backup_ack','parents_ack'} or payload['review_id']!=review['nonce'] or type(payload['metadata_ack']) is not bool or type(payload['backup_ack']) is not bool or type(payload['parents_ack']) is not bool:
+            raise GitFailure('Apply review expired; review again')
+        if review['version']!=ctx.addon_version() or review['generation']!=ctx.read_state()['operation_generation']:
+            raise GitFailure('Apply review generation changed')
+        if review['file_metadata_required'] and not payload['metadata_ack'] or review['parent_required'] and not payload['parents_ack']:raise GitFailure('Required creation file/parent metadata must be explicitly approved')
+        restore=review.get('write_policy')=='restore'
+        record={key:value for key,value in review.items() if key not in ('patch','nonce','targets','review_current','review_parents')}
+        if restore:self.strict=dict(operation_id=command_id,current=dict(review['review_current']),parents=dict(review['review_parents']))
+        record.update(worker_token=ctx.lifecycle_worker_token,worker_boot_id=ctx.host_boot_id(),started_at=datetime.now(timezone.utc).isoformat(),operation_id=command_id,phase='admission',metadata_ack=payload['metadata_ack'],parents_ack=payload['parents_ack'],created_parents={},restored_files={})
+        if restore:self.strict.update(record=record,ctx=ctx)
+        self._guard(ctx,record)
+        ctx.enforce_apply_limits(ctx.load_options(),{'deletions':sum(row['deletion'] for row in record['attributes'])})
+        self._guard(ctx,record)
+        status,slug,policy=backups.read_only_admission(ctx,ctx.load_options());self._guard(ctx,record)
+        if policy!=review['backup_policy'] or status=='unavailable' or status in {'missing','stale'} and not (review['backup_status'] in {'missing','stale'} and payload['backup_ack']):
+            raise GitFailure('Fresh backup unavailable; explicit new review/backup acknowledgement required')
+        record['backup_policy']=policy
+        if record.get('app_service'):return self._execute_app(ctx,record,review,payload)
+        if record.get('storage'):return self._execute_storage(ctx,record,review,payload)
+        if record['service_policy']['restart']:
+            if ctx.core_disposition()!='running':raise GitFailure('Core must be positively ready before reviewed restart Apply')
+            self._guard(ctx,record)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
+        current=self._capture(record['paths']);self._guard(ctx,record)
+        parents=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
+        for row in record['attributes']:
+            if (current[row['path']] is None)!=row['creation']:raise GitFailure('Apply existence precondition changed')
+        if payload['parents_ack']:
+            for row in record['parent_rows']:
+                if (parents[row['path']] is None)!=row['creation'] or any(parents[row['path']][key]!=change['before'] for key,change in row['changes'].items()):raise GitFailure('Approved parent oldvalues changed')
+        if payload['metadata_ack']:
+            for row in record['attributes']:
+                if any(current[row['path']][key]!=change['before'] for key,change in row['changes'].items()):
+                    raise GitFailure('Approved attribute oldvalues changed')
+        record['reserve_bytes']=sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes']
+        self._admit_capacity(ctx,record,record['reserve_bytes'])
+        self._phase(ctx,record,'snapshotting')
+        self._snapshot(ctx,record,current,parents)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
+        if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents: raise GitFailure('Prewrite snapshot input changed; recovery retained')
+        self._phase(ctx,record,'before_live_write')
+        self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
+        if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents:raise GitFailure('Prewrite snapshot became stale after wait')
+        if restore:return self._execute_restore(ctx,record,review)
+        self._create_apply_parents(ctx,record)
+        if not restore:self._check(review['patch'])
+        self._guard(ctx,record)
+        self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
+        if self._capture(record['paths'])!=current:raise GitFailure('Selected prewrite bytes changed after applicability wait')
+        self._expect_parents({path:value for path,value in parents.items() if value is not None})
+        if record['service_policy']['restart']:
+            def prewrite_readback():
+                if self._capture(record['paths'])!=current:raise GitFailure('Selected input changed after readiness observation')
+                self._expect_parents({path:value for path,value in parents.items() if value is not None})
+            self._core_boundary(ctx,record,'running',check=prewrite_readback)
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
+        applied_inputs=self._capture(record['paths'])
+        self._guard(ctx,record)
+        for row in record['attributes']:
+            self._guard(ctx,record)
+            original=current[row['path']]
+            if row['deletion']:continue
+            attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:original[key] for key in ('uid','gid','mode')})
+            if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
+            self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=applied_inputs[row['path']])
+            self._guard(ctx,record)
+        self._install_apply_parents(ctx,record,parents)
+        self._check(review['patch'],True);self._guard(ctx,record)
+        output=self._capture(record['paths'])
+        record['output']=self._public_state(output)
+        record['output_ids']={path:None if value is None else value['identity'] for path,value in output.items()}
+        record['parent_output']=self._parent_states(parents)
+        self._phase(ctx,record,'validating')
+        ctx.do_core_check();self._guard(ctx,record)
+        if record['service_policy']['restart']:
+            self._expect_output(record)
+        if record['service_policy']['restart']:
+            self._restart(ctx,record)
+        else:self._reload_after_validation(ctx,record)
+        if record['service_policy']['restart']:self._expect_output(record)
+        self._check(review['patch'],True);self._guard(ctx,record)
+        after=self._capture(record['paths']);self._guard(ctx,record)
+        if payload['metadata_ack']:
+            for row in record['attributes']:
+                expected=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:change['after'] for key,change in row['changes'].items()})
+                if any(after[row['path']] is None or after[row['path']][key]!=value for key,value in expected.items()):raise GitFailure('Approved metadata changed during validation')
+        parent_after=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
+        if record['parents_ack']:
+            for row in record['parent_rows']:
+                expected=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:change['after'] for key,change in row['changes'].items()})
+                if any(parent_after[row['path']] is None or parent_after[row['path']][key]!=value for key,value in expected.items()):raise GitFailure('Approved parent metadata changed during validation')
+        self._finish(ctx,record,'Apply validated')
+        return dict(message='Apply validated',applied=True)
+
+    def _raw_install_intent(self,ctx,record,path,value,identity,recovery):
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        record.setdefault('pending_installs',{})[path]=dict(operation_id=record['operation_id'],phase=record['phase'],state=value,identity=identity)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+
+    def _install_raw(self,ctx,record,path,raw,attrs,parents,expected,recovery=False):
+        """One owned raw installer for Restore and explicit rollback."""
+        if recovery and record.get('storage'):return self._install_storage_raw(ctx,record,path,raw,attrs,parents,expected)
+        parent,_,leaf=path_bytes(path).rpartition(b'/')
+        def guard():
+            if recovery and record.get('rollback_disposition'):
+                self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(parents))
+            else:self._guard(ctx,record,recovery);self._expect_parents(parents)
+        if raw is None and expected is None:
+            guard();self._expect_file(path,None)
+            return None
+        with directory_at(self.w.git.root,parent) as directory:
+            if raw is None:
+                guard();self._expect_file(path,expected)
+                if expected is not None:os.unlink(leaf,dir_fd=directory)
+                self._advance_file(path,None)
+                return None
+            name=('.ha-ops-apply-'+secrets.token_hex(12)).encode();temporary_identity=None
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+            try:
+                with os.fdopen(fd,'wb') as output:
+                    info=os.fstat(output.fileno());temporary_identity=[info.st_dev,info.st_ino]
+                    output.write(raw);output.flush()
+                    if recovery and record.get('app_service'):
+                        os.fchown(output.fileno(),attrs['uid'],attrs['gid']);os.fchmod(output.fileno(),attrs['mode'])
+                        info=os.fstat(output.fileno())
+                        if (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))!=(attrs['uid'],attrs['gid'],attrs['mode']):raise GitFailure('Exact private App rollback metadata unsupported')
+                    os.fsync(output.fileno())
+                if recovery and record.get('app_service'):
+                    state=dict(uid=attrs['uid'],gid=attrs['gid'],mode=attrs['mode'],sha256=hashlib.sha256(raw).hexdigest())
+                    self._raw_install_intent(ctx,record,path,state,temporary_identity,True)
+                guard();self._expect_file(path,expected)
+                info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or [info.st_dev,info.st_ino]!=temporary_identity:raise GitFailure('Owned temporary file replaced; preserve unknown entry')
+                if recovery and record.get('app_service'):
+                    private_path=(parent+b'/'+name).decode('utf8');private=self._capture([private_path])[private_path]
+                    if private is None or private['identity']!=temporary_identity or private['raw']!=raw or self._attrs_only(private)!=self._attrs_only(attrs):raise GitFailure('Prepared App rollback file changed; preserve recovery')
+                os.rename(name,leaf,src_dir_fd=directory,dst_dir_fd=directory)
+                installed=self._capture([path])[path]
+                if installed is None or installed['identity']!=temporary_identity or installed['raw']!=raw:raise GitFailure('Installed raw file changed before attributes')
+                self._advance_file(path,installed)
+            finally:
+                try:
+                    info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                    if temporary_identity==[info.st_dev,info.st_ino]:os.unlink(name,dir_fd=directory)
+                except FileNotFoundError:pass
+        self._attrs(path,attrs,guard,expected=installed)
+        guard()
+        observed=self._capture([path])[path]
+        if observed is None or observed['raw']!=raw or self._attrs_only(observed)!=self._attrs_only(attrs):raise GitFailure('Raw installed file readback mismatch')
+        return observed
+
+    def _install_storage_raw(self,ctx,record,path,raw,attrs,parents,expected):
+        if record['paths']!=['homeassistant/.storage/lovelace'] or path!=record['paths'][0] or raw is None or expected is None:
+            raise GitFailure('Exact existing storage rollback target required')
+        parent,_,leaf=path_bytes(path).rpartition(b'/')
+        def original():self._expect_parents(parents);self._expect_file(path,expected)
+        self._core_boundary(ctx,record,'stopped',True,original)
+        with directory_at(self.w.git.root,parent) as directory:
+            name=('.ha-ops-apply-'+secrets.token_hex(12)).encode();identity=None
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+            try:
+                with os.fdopen(fd,'wb') as output:
+                    info=os.fstat(output.fileno());identity=[info.st_dev,info.st_ino]
+                    output.write(raw);output.flush()
+                    os.fchown(output.fileno(),attrs['uid'],attrs['gid']);os.fchmod(output.fileno(),attrs['mode'])
+                    info=os.fstat(output.fileno())
+                    if (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))!=(attrs['uid'],attrs['gid'],attrs['mode']):raise GitFailure('Exact private raw metadata is unsupported')
+                    os.fsync(output.fileno())
+                state=dict(uid=attrs['uid'],gid=attrs['gid'],mode=attrs['mode'],sha256=hashlib.sha256(raw).hexdigest())
+                self._raw_install_intent(ctx,record,path,state,identity,True)
+                private_path=(parent+b'/'+name).decode('utf8')
+                def prepared():
+                    nonlocal identity
+                    original()
+                    try:private=self._capture([private_path])[private_path]
+                    except Exception:identity=None;raise
+                    if private is None or private['identity']!=identity or private['raw']!=raw or self._attrs_only(private)!=self._attrs_only(attrs):
+                        identity=None;raise GitFailure('Private raw replacement changed; preserve unknown entry')
+                # Every Git/Supervisor wait precedes the last stopped observation;
+                # exact private/input/parent checks bracket it before rename.
+                self._core_boundary(ctx,record,'stopped',True,prepared)
+                os.rename(name,leaf,src_dir_fd=directory,dst_dir_fd=directory)
+                installed=self._capture([path])[path]
+                if installed is None or installed['identity']!=identity or installed['raw']!=raw or self._attrs_only(installed)!=self._attrs_only(attrs):raise GitFailure('Installed prepared storage output changed')
+            finally:
+                try:
+                    info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                    if identity==[info.st_dev,info.st_ino]:os.unlink(name,dir_fd=directory)
+                except FileNotFoundError:pass
+        def final():self._expect_parents(parents);self._expect_file(path,installed)
+        self._core_boundary(ctx,record,'stopped',True,final)
+        return installed
+
+    def _record_restore_output(self,ctx,record):
+        self._remember_expected()
+        self._phase(ctx,record,record['phase'])
+
+    def _execute_restore(self,ctx,record,review):
+        self._record_restore_output(ctx,record)
+        for row in sorted(record['parent_rows'],key=lambda row:row['path'].count('/')):
+            if row['creation'] and row['target']:
+                self._mkdir_owned(ctx,record,row['path'],expected_parents=self.strict['parents'])
+                self._record_restore_output(ctx,record)
+        for path,target in review['targets'].items():
+            self._guard(ctx,record)
+            self._install_raw(ctx,record,path,None if target is None else target['raw'],target,self.strict['parents'],self.strict['current'][path])
+            self._record_restore_output(ctx,record)
+        for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
+            if row['target'] and (row['creation'] or row['changes']):
+                attrs={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
+                self._parent_attrs(ctx,record,row['path'],attrs,expected=self.strict['parents'][row['path']])
+                self._record_restore_output(ctx,record)
+        self._phase(ctx,record,'validating')
+        ctx.do_core_check();self._guard(ctx,record)
+        self._reload_after_validation(ctx,record)
+        self._guard(ctx,record)
+        for path,target in review['targets'].items():
+            actual=self.strict['current'][path]
+            if (target is None)!=(actual is None) or target is not None and (actual['raw']!=target['raw'] or self._attrs_only(actual)!=self._attrs_only(target)):raise GitFailure('Exact Restore postcondition failed')
+        for row in record['parent_rows']:
+            if row['target']:
+                target={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
+                if self._attrs_only(self.strict['parents'][row['path']])!=target:raise GitFailure('Exact Restore parent postcondition failed')
+        self._finish(ctx,record,'Exact Restore validated')
+        return dict(message='Exact Restore validated',applied=True,write_policy='restore',target_commit=review['target_commit'])
+
+    def _attrs(self,path,value,guard=lambda:None,expected=None):
+        parent,_,leaf=path_bytes(path).rpartition(b'/')
+        if expected is None:expected=self._capture([path])[path]
+        with directory_at(self.w.git.root,parent) as directory:
+            fd=os.open(leaf,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            try:
+                def check():
+                    guard();self._expect_file(path,expected)
+                    info=os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Unsafe/changed attribute descriptor')
+                check();os.fchown(fd,value['uid'],value['gid'])
+                info=os.fstat(fd);expected=dict(expected,uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode))
+                self._advance_file(path,expected)
+                check();os.fchmod(fd,value['mode'])
+                expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_file(path,expected);check()
+                if expected['mode']!=value['mode']:raise GitFailure('Exact file mode is unsupported by this filesystem/runtime')
+            finally:os.close(fd)
+
+    def _recovery(self,ctx,operation_id):
+        operation=ctx.read_state().get('active_operation') or {};record=operation.get('evidence') or {}
+        if operation.get('command_id')==operation_id and record.get('operation_id')==operation_id and record.get('storage_tree'):
+            record=dict(record,recovery_generation=ctx.read_state()['operation_generation'],recovery_version=ctx.addon_version())
+            self._guard(ctx,record,True)
+            if not record['storage_tree'].get('ready'):raise GitFailure('Private storage capture interrupted before ready; no live write authorized. Preserve partial checkpoint for inspection')
+            StorageTree(ctx,record).baseline()
+            self._guard(ctx,record,True)
+            return record
+        if operation.get('command_id')!=operation_id or record.get('operation_id')!=operation_id or not record.get('snapshot') or record.get('ref_owned') is not True or record.get('ref')!='refs/ha-ops/native-apply/'+operation_id:
+            raise GitFailure('No proven Apply recovery resource; keep fence')
+        if record.get('storage') and record.get('paths')!=['homeassistant/.storage/lovelace']:raise GitFailure('Historical storage recovery requires the exact legacy target')
+        record=dict(record,recovery_generation=ctx.read_state()['operation_generation'],recovery_version=ctx.addon_version())
+        self._guard(ctx,record,True)
+        if self.w.git._raw(('rev-parse',record['ref'])).strip().decode()!=record['snapshot']:
+            raise GitFailure('Recovery ref changed; keep fence')
+        self._guard(ctx,record,True)
+        manifest=json.loads(self.w.git._raw(('show',record['snapshot']+':manifest.json')))
+        if manifest!=record['manifest'] or set(manifest)!=set(record['paths']):raise GitFailure('Recovery manifest changed')
+        parent_manifest=json.loads(self.w.git._raw(('show',record['snapshot']+':parents.json')))
+        if parent_manifest!=record.get('parent_manifest') or set(parent_manifest)!={row['path'] for row in record['parent_rows']}:raise GitFailure('Recovery parent manifest changed')
+        self._guard(ctx,record,True)
+        return record
+
+    def _rollback_before(self,ctx,record):
+        before={}
+        for path,entry in record['manifest'].items():
+            if entry is None:
+                before[path]=None
+                continue
+            raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT);self._guard(ctx,record,True)
+            before[path]=dict(uid=entry['uid'],gid=entry['gid'],mode=entry['mode'],sha256=hashlib.sha256(raw).hexdigest())
+        return before
+
+    def _recovery_inputs(self,ctx,record):
+        captured=self._capture(record['paths']);current=self._public_state(captured);before=self._rollback_before(ctx,record)
+        for path,value in current.items():
+            identity=None if captured[path] is None else captured[path]['identity']
+            entry=record['manifest'][path]
+            before_id=None if entry is None else entry['identity']
+            restored=record.get('restored_files',{}).get(path,before_id)
+            known_before=value==before[path] and identity==restored
+            known_after=value==record.get('output',{}).get(path) and identity==record.get('output_ids',{}).get(path)
+            pending=record.get('pending_installs',{}).get(path) or {}
+            known_pending=((record.get('storage') is True or bool(record.get('app_service'))) and record.get('phase')=='rolling_back' and pending.get('operation_id')==record['operation_id'] and pending.get('phase')==record.get('phase')
+                           and isinstance(before[path],dict) and pending.get('state')==before[path] and value==pending['state'] and identity==pending.get('identity'))
+            if not known_after and not known_pending and not (known_before and (record.get('phase')=='rolling_back' or not record.get('output'))):
+                raise GitFailure('Unknown changed output/identity; recovery remains fenced')
+        parents=self._parent_states(record['parent_manifest'])
+        for path,original in record['parent_manifest'].items():
+            value=parents[path]
+            if original is None:
+                if value is not None:
+                    if value['identity']!=record.get('created_parents',{}).get(path):raise GitFailure('Unowned new parent; preserve recovery fence')
+                    expected=record.get('parent_output',{}).get(path)
+                    allowed=[record.get('created_parent_states',{}).get(path)]
+                    if expected:allowed.append(self._attrs_only(expected))
+                    if self._attrs_only(value) not in allowed:raise GitFailure('Unknown changed created parent attributes')
+                    allowed_names={candidate[len(path)+1:].split('/',1)[0] for candidate in record['paths']+list(record['parent_manifest']) if candidate.startswith(path+'/')}
+                    with directory_at(self.w.git.root,path_bytes(path)) as fd:
+                        with os.scandir(fd) as children:
+                            for child in children:
+                                if child.name not in allowed_names:raise GitFailure('Unknown child in operation-created parent; preserve it')
+                    self._guard(ctx,record,True)
+            elif value is None:
+                if record.get('parent_output',{}).get(path,'unknown') is not None:raise GitFailure('Unknown missing parent')
+            else:
+                allowed_ids=[original['identity'],record.get('rollback_parents',{}).get(path)]
+                if value['identity'] not in allowed_ids:raise GitFailure('Unknown replaced parent')
+                output=record.get('parent_output',{}).get(path)
+                allowed_attrs=[self._attrs_only(original)]
+                if output:allowed_attrs.append(self._attrs_only(output))
+                if self._attrs_only(value) not in allowed_attrs:raise GitFailure('Unknown changed parent attributes')
+        self._guard(ctx,record,True)
+        return current,before,parents,captured
+
+    def _unstarted(self,ctx,operation_id):
+        operation=ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
+        if evidence.get('storage_lifecycle') or evidence.get('app_lifecycle'):return None
+        if (operation.get('command')!='native_apply' or operation.get('command_id')!=operation_id
+                or evidence and (evidence.get('phase') not in {'admission','snapshotting'} or evidence.get('snapshot') or evidence.get('ref_owned'))):return None
+        generation=operation.get('accepted_generation');worker=ctx.read_state()['operation_generation']
+        ctx.operation_store.native_apply_ownership(operation_id,generation,worker)
+        if operation.get('phase')!='recovery_required':raise GitFailure('Apply recovery phase changed')
+        binding=self._binding(ctx);prepared=self.w._prepared()
+        if evidence and (evidence.get('binding')!=binding or evidence.get('prepared')!=prepared):raise GitFailure('Unstarted Apply binding changed')
+        self.w._verify_index(prepared);self.w.save._source_fresh(ctx,prepared)
+        ref='refs/ha-ops/native-apply/'+operation_id
+        if self.w.git._raw(('rev-parse','--verify','--quiet',ref),allowed_returncodes=(0,1)).strip():raise GitFailure('Unproven recovery ref retained; no adoption or cleanup')
+        ctx.operation_store.native_apply_ownership(operation_id,generation,worker)
+        if self._binding(ctx)!=binding or self.w._prepared()!=prepared:raise GitFailure('Unstarted Apply binding changed during inspection')
+        return generation,worker
+
+    def relevant_logs(self,ctx,operation_id):
+        operation=ctx.read_state().get('active_operation') or {};record=operation.get('evidence') or {}
+        if operation.get('command')!='native_apply' or operation.get('command_id')!=operation_id or record.get('operation_id')!=operation_id:
+            raise GitFailure('Current Apply operation required for relevant logs')
+        generation=ctx.read_state()['operation_generation'];started=record.get('started_at')
+        if not isinstance(started,str):raise GitFailure('Operation interval unavailable; historical logs withheld')
+        start=datetime.fromisoformat(started)
+        if start.tzinfo is None:raise GitFailure('Operation interval timezone unavailable')
+        status,raw=ctx.observe_supervisor('GET','/supervisor/logs?lines=500&format=timestamp&no_colors=1')
+        after=ctx.read_state();active=after.get('active_operation') or {}
+        if after['operation_generation']!=generation or active.get('command_id')!=operation_id or active.get('evidence',{}).get('started_at')!=started:
+            raise GitFailure('Operation changed while reading logs; stale reply discarded')
+        if status!=200 or not isinstance(raw,str):raise GitFailure('Timestamped relevant Supervisor logs unavailable')
+        return filter_operation_logs(raw,start,datetime.now(timezone.utc))
+
+    def _reboot_remaining(self,record):
+        import math
+        lifecycle=record.get('lifecycle') or {}
+        try:
+            dispatch=datetime.fromisoformat(lifecycle['dispatch_at'])
+            deadline=lifecycle['deadline'];origin=lifecycle['monotonic']
+            if (dispatch.tzinfo is None or type(deadline) not in (int,float) or type(origin) not in (int,float)
+                    or not math.isfinite(deadline) or not math.isfinite(origin) or abs(deadline-dispatch.timestamp()-300)>.001):return 300
+            # Monotonic time is host-wide on Linux and survives an App restart.
+            elapsed=min(time.time()-dispatch.timestamp(),time.monotonic()-origin)
+            if not math.isfinite(elapsed) or elapsed<0:return 300
+            return max(0,300-int(elapsed))
+        except (KeyError,ValueError,TypeError,OverflowError):return 300
+
+    def recovery_status(self,ctx,record):
+        lifecycle=record.get('lifecycle')
+        if not lifecycle:return {}
+        remaining=self._reboot_remaining(record)
+        # Cached observations affect display only. Admission always observes afresh.
+        cache=getattr(self,'_status_cache',None)
+        key=(record['operation_id'],ctx.read_state()['operation_generation'])
+        if not cache or cache[0]!=key or time.monotonic()-cache[1]>3:
+            disposition=ctx.core_disposition();boot=ctx.host_boot_id();capability=ctx.host_reboot_available()
+            cache=(key,time.monotonic(),disposition,boot,capability);self._status_cache=cache
+        _,_,disposition,boot,capability=cache
+        new_boot=bool(valid_boot_id(boot) and valid_boot_id(lifecycle.get('boot_id')) and boot!=lifecycle['boot_id'])
+        return dict(remaining=remaining,core=disposition,new_boot=new_boot,
+                    reboot_available=self._unsettled_restart(record) and valid_boot_id(boot) and valid_boot_id(lifecycle.get('boot_id')) and not new_boot and remaining==0 and disposition!='running' and capability and not record.get('reboot'),
+                    verify_available=self._unsettled_restart(record) and disposition=='running' and (not record.get('reboot') or record['reboot'].get('outcome') in {'returned_error','never_sent'} or new_boot),rollback_blocked=self._unsettled_restart(record) and not new_boot,
+                    reboot=record.get('reboot'),unknown_restart=lifecycle.get('outcome')=='unknown')
+
+    def _lifecycle_recovery_guard(self,ctx,record):
+        if record.get('app_service'):raise GitFailure('App lifecycle requires explicit stopped App recovery')
+        if record.get('storage'):raise GitFailure('Storage lifecycle cannot use YAML Verify or reboot recovery')
+        self._guard(ctx,record,True)
+        if not self._unsettled_restart(record):raise GitFailure('This recovery has no uncertain Core restart intent')
+
+    def reboot(self,ctx,operation_id,confirmed):
+        if confirmed is not True:raise GitFailure('Explicit host reboot confirmation required')
+        record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
+        if record.get('reboot'):raise GitFailure('Host reboot attempt is already consumed; never replay')
+        status=self.recovery_status(ctx,record)
+        if status['remaining'] or status['new_boot']:raise GitFailure('Original five-minute deadline not elapsed or host already rebooted')
+        if not ctx.host_reboot_available():raise GitFailure('Host reboot capability unavailable')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()=='running':raise GitFailure('Core is ready; host reboot is unavailable')
+        self._lifecycle_recovery_guard(ctx,record)
+        # Recheck the durable record immediately before consuming this one attempt.
+        current=(ctx.read_state().get('active_operation') or {}).get('evidence') or {}
+        if current.get('reboot'):raise GitFailure('Host reboot attempt is already consumed')
+        boot=ctx.host_boot_id()
+        if not valid_boot_id(boot) or boot!=record['lifecycle'].get('boot_id'):raise GitFailure('Host boot unavailable or changed; do not dispatch another reboot')
+        self._lifecycle_recovery_guard(ctx,record)
+        record['reboot']=dict(outcome='unknown',dispatch_at=datetime.now(timezone.utc).isoformat(),force=False)
+        try:
+            self._phase(ctx,record,'host_reboot_intent',True)
+            self._core_boundary(ctx,record,'unavailable',True,same_boot=True)
+        except Exception:
+            try:self._record_reboot_outcome(ctx,record,'never_sent')
+            except Exception:pass
+            raise
+        try:ctx.host_reboot()
+        except supervisor.HostRebootReturnedError as error:
+            self._record_reboot_outcome(ctx,record,'returned_error',error.status)
+            raise
+        self._record_reboot_outcome(ctx,record,'returned_success',200)
+        self._lifecycle_recovery_guard(ctx,record)
+        self._phase(ctx,record,'host_reboot_requested',True)
+        return dict(message='One non-forced host reboot requested. Reconnect only reads this recovery; no request repeats.')
+
+    def _record_reboot_outcome(self,ctx,record,outcome,status=None):
+        worker=record.get('recovery_generation',record['generation'])
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        evidence=operation.get('evidence') or {}
+        if evidence.get('phase')!=record['phase'] or evidence.get('reboot')!=record.get('reboot'):raise GitFailure('Reboot owner changed before recording response')
+        record['reboot'].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+
+    def verify(self,ctx,operation_id):
+        record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
+        reboot=record.get('reboot') or {}
+        if reboot and reboot.get('outcome') not in {'returned_error','never_sent'}:
+            boot=ctx.host_boot_id();original=record['lifecycle'].get('boot_id')
+            if not valid_boot_id(boot) or not valid_boot_id(original) or boot==original:raise GitFailure('A consumed host reboot may still execute; Verify requires a positively new host boot')
+            self._lifecycle_recovery_guard(ctx,record)
+        if ctx.lifecycle_remote_inflight():raise GitFailure('A Core lifecycle job is positively in flight; retain recovery')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core must be RUNNING to verify current configuration')
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        ctx.do_core_check()
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        if ctx.lifecycle_remote_inflight():raise GitFailure('A Core lifecycle job is in flight; retain recovery')
+        self._lifecycle_recovery_guard(ctx,record)
+        if ctx.core_disposition()!='running':raise GitFailure('Core readiness changed during Verify Apply')
+        self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        boot=ctx.host_boot_id()
+        late_possible=not bool(valid_boot_id(boot) and valid_boot_id(record['lifecycle'].get('boot_id')) and boot!=record['lifecycle']['boot_id'])
+        record['lifecycle'].update(configuration_verified=True,restart_count_verified=False,late_effect_possible=late_possible)
+        message='Current configuration verified. Restart outcome/count remains unknown.'
+        message+=(' A late same-boot restart cannot be ruled out.' if late_possible else ' A verified new host boot ended the original host request.')
+        self._finish(ctx,record,message,True)
+        return dict(message=message,configuration_verified=True,restart_count_verified=False)
+
+    def inspect(self,ctx,operation_id):
+        self.clear_review()
+        pending=self._storage_pending(ctx,operation_id)
+        if pending is not None:
+            status=self.storage_status(ctx,pending)
+            return dict(message='Storage lifecycle inspected; no live-write intent recorded. Explicit Roll Back closes this no-write operation without starting Core. Any partial private checkpoint is retained for inspection.',operation_id=operation_id,rollback_available=not status['rollback_blocked'],reason=status['reason'])
+        if self._unstarted(ctx,operation_id):return dict(message='Apply interrupted before live write intent; unchanged prepared index verified',rollback_available=True,unstarted=True)
+        record=self._recovery(ctx,operation_id)
+        if record.get('app_service'):
+            self._app_guard(ctx,record,True)
+            self._recovery_inputs(ctx,record)
+            return dict(message='Verified App recovery inspected without effects; Roll Back leaves the App stopped',operation_id=operation_id,rollback_available=True)
+        if record.get('storage_tree'):
+            status=self.storage_status(ctx,record);available=not status['rollback_blocked'];reason=status['reason']
+            try:outcome,live,stage=StorageTree(ctx,record).observation()
+            except (GitFailure,OSError,ValueError) as error:available=False;reason='Private storage readback refused; checkpoint retained';outcome='unknown'
+            return dict(message='Roll Back rewinds ALL .storage changes since the stopped checkpoint, including credentials and integration settings. Core remains stopped. Private copies can be included in whole-config backups.',operation_id=operation_id,rollback_available=available,reason=reason,recovery_status=status,storage_tree_outcome=outcome,storage_entries=record['storage_tree']['entries'],storage_bytes=record['storage_tree']['bytes'])
+        try:
+            current,before,parents,captured=self._recovery_inputs(ctx,record);available=True;reason=''
+        except GitFailure as error:
+            current=self._public_state(self._capture(record['paths']));available=False;reason=str(error)
+        status=self.recovery_status(ctx,record)
+        if record.get('storage'):
+            try:
+                self._storage_rollback_allowed(ctx,record)
+                if ctx.core_disposition()!='stopped':raise GitFailure('Storage rollback requires positively stopped Core')
+            except (GitFailure,RuntimeError) as error:available=False;reason=str(error)
+        if status.get('rollback_blocked'):available=False;reason='Original restart may still execute on this host boot. Verify current configuration when Core is ready, or wait and explicitly reboot HA.'
+        return dict(recovery_status=status,message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
+
+    def resolve(self,ctx,operation_id,rollback):
+        self.clear_review()
+        pending=self._storage_pending(ctx,operation_id)
+        if pending is not None:
+            outcome=(pending.get('storage_lifecycle',{}).get('stop') or {}).get('outcome')
+            if not rollback or outcome not in {'returned_success','never_sent'} or not self._storage_no_write(pending):raise GitFailure('Uncertain storage lifecycle cannot be abandoned')
+            disposition='stopped' if outcome=='returned_success' else ctx.core_disposition()
+            if disposition not in {'running','stopped'}:raise GitFailure('Core disposition is unknown; no-write closure withheld')
+            packed=self.w._read_file(self.w.git.git_dir,b'packed-refs',missing=True)
+            def no_ref():
+                if (self.w._read_file(self.w.git.git_dir,('refs/ha-ops/native-apply/'+operation_id).encode(),missing=True) is not None
+                        or self.w._read_file(self.w.git.git_dir,b'packed-refs',missing=True)!=packed):raise GitFailure('Storage snapshot authority changed')
+            self._core_boundary(ctx,pending,disposition,True,no_ref)
+            message=('No files written; Core remains stopped. Start Core and review again.' if outcome=='returned_success' else 'No Stop command sent; no files written. Core is observed '+disposition+'. Review again.')
+            proof=dict(ok=True,message=message,rolled_back=False,storage_lifecycle=pending.get('storage_lifecycle'))
+            if pending.get('storage_tree'):
+                message+=' Partial private checkpoint resources are retained for explicit inspection; no cleanup was attempted.'
+                proof.update(message=message,private_checkpoint=dict(name=pending['storage_tree'].get('name'),identity=pending['storage_tree'].get('identity'),cleanup='retained'))
+            ctx.operation_store.complete_native_apply_operation(operation_id,pending['generation'],proof,pending['recovery_generation'])
+            return dict(message=message,rolled_back=False)
+        unstarted=self._unstarted(ctx,operation_id)
+        if unstarted:
+            generation,worker=unstarted
+            ctx.operation_store.complete_native_apply_operation(operation_id,generation,dict(ok=True,message='Apply abandoned before live write intent; no effects repeated'),worker)
+            return dict(message='Unstarted Apply safely abandoned',rolled_back=False)
+        record=self._recovery(ctx,operation_id)
+        if record.get('app_service'):
+            if not rollback:raise GitFailure('App lifecycle cannot be left as is')
+            return self._resolve_app(ctx,record)
+        if record.get('storage_tree'):
+            if not rollback:raise GitFailure('Storage lifecycle cannot be left as is')
+            return self._resolve_storage_tree(ctx,record)
+        if record.get('storage'):
+            if not rollback:raise GitFailure('Storage lifecycle cannot be left as is')
+            self._storage_rollback_allowed(ctx,record)
+        if self._unsettled_restart(record):
+            if not rollback:raise GitFailure('Uncertain restart cannot be left as is; use Verify Apply or guarded Roll Back')
+            boot=ctx.host_boot_id();original=record['lifecycle'].get('boot_id')
+            if not valid_boot_id(boot) or not valid_boot_id(original) or boot==original:raise GitFailure('Restart may still execute on this host boot; retain recovery until a verified new boot')
+        current,before,parents,captured=self._recovery_inputs(ctx,record)
+        if rollback:
+            disposition=ctx.core_disposition();self._guard(ctx,record,True)
+            if record.get('storage') and disposition!='stopped':raise GitFailure('Storage rollback requires positively stopped Core')
+            if disposition not in {'running','stopped'}:raise GitFailure('Core disposition unknown; rollback withheld before file effects')
+            record['rollback_disposition']=disposition
+            self._phase(ctx,record,'rolling_back',True)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed before rollback')
+            self._guard(ctx,record,True)
+            # Recreate only recorded preexisting parents; every mkdir requires
+            # absence and is durably associated with this recovery worker.
+            for path,original in sorted(record['parent_manifest'].items(),key=lambda item:item[0].count('/')):
+                if original is not None and parents[path] is None:parents[path]=self._mkdir_owned(ctx,record,path,True,expected_parents=parents)
+            for path,entry in record['manifest'].items():
+                if current[path]==before[path]:continue
+                self._guard(ctx,record,True)
+                raw=None if entry is None else self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
+                captured[path]=observed
+                record.setdefault('restored_files',{})[path]=None if observed is None else observed['identity']
+                self._phase(ctx,record,'rolling_back',True)
+            for path,original in sorted(record['parent_manifest'].items(),key=lambda item:-item[0].count('/')):
+                self._guard(ctx,record,True)
+                self._expect_parents(parents)
+                current_parent=self._parent_states([path])[path]
+                if original is None and current_parent is not None:
+                    if current_parent['identity']!=record.get('created_parents',{}).get(path):raise GitFailure('Unowned created directory')
+                    parent,_,leaf=path_bytes(path).rpartition(b'/')
+                    with directory_at(self.w.git.root,parent) as directory:
+                        self._guard(ctx,record,True)
+                        self._expect_parents(parents)
+                        self._core_boundary(ctx,record,disposition,True,lambda:self._expect_parents(parents))
+                        os.rmdir(leaf,dir_fd=directory)  # never remove unknown/nonempty children
+                    parents[path]=None
+                    record.setdefault('removed_parents',[]).append(path)
+                    self._phase(ctx,record,'rolling_back',True)
+                elif original is not None and self._attrs_only(current_parent)!=self._attrs_only(original):
+                    parents[path]=self._parent_attrs(ctx,record,path,original,True,expected=current_parent)
+            ctx.do_core_check();self._guard(ctx,record,True)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed during rollback; no lifecycle compensation is attempted')
+            self._guard(ctx,record,True)
+            if disposition=='running':
+                def restored_readback():
+                    if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('Rollback output changed before reload')
+                    self._expect_parents(parents)
+                self._reload_after_validation(ctx,record,True,restored_readback)
+            if ctx.core_disposition()!=disposition:raise GitFailure('Core disposition changed after rollback; retain recovery')
+            self._guard(ctx,record,True)
+            if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('Rollback output changed during validation/reload; retain evidence')
+            after_parents=self._parent_states(record['parent_manifest'])
+            if any(self._attrs_only(after_parents[path])!=self._attrs_only(value) for path,value in record['parent_manifest'].items()):raise GitFailure('Rollback parent readback mismatch')
+        self._guard(ctx,record,True)
+        self._finish(ctx,record,'Rolled back' if rollback else 'Unexpected Apply result explicitly left as is',True)
+        return dict(message='Rolled back' if rollback else 'Left as is',rolled_back=rollback)
+
+    def _storage_terminal(self,ctx,record,proof,worker):
+        original=proof['message']
+        proof=dict(proof,message=original+'. Private checkpoint cleanup pending; protected copies may remain.',private_checkpoint=dict(name=record['storage_tree']['name'],identity=record['storage_tree']['identity'],cleanup='pending'))
+        ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
+        try:
+            StorageTree(ctx,record).cleanup()
+            settled=dict(proof,message=original,private_checkpoint=dict(proof['private_checkpoint'],cleanup='removed'))
+        except Exception:
+            settled=dict(proof,message=original+'. Private checkpoint cleanup incomplete; protected copies retained for explicit inspection.',private_checkpoint=dict(proof['private_checkpoint'],cleanup='retained'))
+        ctx.operation_store.update_command(record['operation_id'],'terminal',settled)
+        return settled
+
+    def _resolve_storage_tree(self,ctx,record):
+        self.strict=None
+        tree=StorageTree(ctx,record);authority={}
+        def stopped():
+            self._storage_rollback_allowed(ctx,record)
+            self._core_boundary(ctx,record,'stopped',True)
+            authority['value']=self._boundary_inputs(ctx,record,True)
+        def local_guard():
+            if self._boundary_inputs(ctx,record,True)!=authority.get('value'):raise GitFailure('Storage recovery authority changed during final local tree readback')
+        stopped()
+        restored=tree.restore(lambda phase:self._phase(ctx,record,phase,True),stopped,self.checkpoint,local_guard)
+        def readback():
+            if tree.observation()[0]!='after' or tree.inventory(tree.config/'.storage')!=restored:raise GitFailure('Whole storage rollback changed before completion')
+        self._core_boundary(ctx,record,'stopped',True,readback)
+        self.checkpoint('storage_tree_before_terminal')
+        self._core_boundary(ctx,record,'stopped',True,readback)
+        proof=dict(ok=True,message='Whole .storage restored exactly; Core remains stopped',rolled_back=True,storage_tree_receipt=dict(seal=restored['seal'],entries=restored['entries'],bytes=restored['bytes'],live_identity=restored['ids']['.'],core='stopped'),storage_tree_seal=record['storage_tree']['seal'],storage_lifecycle=record['storage_lifecycle'],journal=record.get('journal',[]))
+        proof=self._storage_terminal(ctx,record,proof,record['recovery_generation'])
+        return dict(message=proof['message'],rolled_back=True)
+
+    def _finish(self,ctx,record,message,recovery=False):
+        if record.get('storage_tree'):
+            self._core_boundary(ctx,record,'running',False,lambda:self._expect_output(record))
+            StorageTree(ctx,record).baseline()
+            record['storage_lifecycle']['configuration_verified']=True
+            proof=dict(ok=True,message=message,journal=record.get('journal',[]),storage_tree_seal=record['storage_tree']['seal'],storage_lifecycle=record['storage_lifecycle'])
+            self._storage_terminal(ctx,record,proof,record['generation'])
+            return
+        self._guard(ctx,record,recovery)
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        if (not recovery and record['service_policy']['restart'] or recovery and record.get('lifecycle',{}).get('configuration_verified') and record.get('phase')!='rolling_back'):self._expect_output(record)
+        if recovery and record.get('phase')=='rolling_back':
+            current,before,parents,captured=self._recovery_inputs(ctx,record)
+            self._guard(ctx,record,True)
+            if current!=before or self._capture(record['paths'])!=captured:raise GitFailure('Rollback changed before terminal publication')
+            if any(self._attrs_only(parents[path])!=self._attrs_only(value) for path,value in record['parent_manifest'].items()):raise GitFailure('Rollback parent changed before completion')
+            if ctx.core_disposition()!=record.get('rollback_disposition'):raise GitFailure('Core disposition changed before rollback completion')
+            self._guard(ctx,record,True)
+            if self._capture(record['paths'])!=captured or self._parent_states(parents)!=parents:raise GitFailure('Rollback outputs changed after final observation')
+        if recovery and record.get('phase')=='rolling_back':
+            def rollback_readback():
+                if self._capture(record['paths'])!=captured or self._parent_states(parents)!=parents:raise GitFailure('Rollback changed at final disposition boundary')
+            self._core_boundary(ctx,record,record['rollback_disposition'],True,rollback_readback)
+        elif not recovery and record.get('storage'):
+            self._core_boundary(ctx,record,'running',False,lambda:self._expect_output(record))
+            record['storage_lifecycle']['configuration_verified']=True
+        elif not recovery and record['service_policy']['restart'] or recovery and record.get('lifecycle',{}).get('configuration_verified'):
+            self._core_boundary(ctx,record,'running',recovery,lambda:self._expect_output(record))
+            record['lifecycle']['configuration_verified']=True
+            if not recovery:
+                record['journal'].append(dict(at=datetime.now(timezone.utc).isoformat(),phase='core_ready'))
+        proof=dict(ok=True,message=message,snapshot=record['snapshot'],recovery_ref=record['ref'],journal=record.get('journal',[]))
+        if record.get('storage_lifecycle'):proof['storage_lifecycle']=dict(record['storage_lifecycle'])
+        if record.get('lifecycle'):proof['lifecycle']=dict(record['lifecycle'])
+        if record.get('reboot'):proof['reboot']=dict(record['reboot'])
+        ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
+        # Terminal proof is durable before retiring its sole reachable resource.
+        # Failure here retains an owned ref; startup never cleans it by prefix.
+        try:
+            state=ctx.read_state();terminal=(state.get('command_records') or {}).get(record['operation_id']) or {}
+            if (state.get('operation_generation')==worker and not state.get('active_operation')
+                    and ctx.operation_store.readiness_snapshot()['status']=='repaired'
+                    and terminal.get('status')=='terminal' and terminal.get('result')==proof
+                    and self._binding_matches(ctx,record,recovery)):
+                self.w.git._raw(('update-ref','-d',record['ref'],record['snapshot']))
+        except Exception:
+            pass  # Completed resolution remains durable; retained ref is safe.
+
+
+def filter_operation_logs(raw,start,end):
+    """Only aware interval timestamps and their bounded continuations are shown."""
+    import re,unicodedata
+    raw=re.sub(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)','',raw)
+    raw=''.join(c for c in raw if c in '\n\t' or unicodedata.category(c) not in {'Cc','Cf'})
+    def bounded(value,limit):return value.encode('utf8')[:limit].decode('utf8','ignore')
+    pattern=re.compile(r'^\[?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:?\d\d))\]?\s*(.*)$')
+    physical_lines=raw.splitlines()
+    rows=[];accepted=None;reliable=False;truncated=len(raw.encode())>65536 or len(physical_lines)>500
+    for line in physical_lines[-500:]:
+        match=pattern.match(line)
+        if match:
+            reliable=True;accepted=None
+            try:stamp=datetime.fromisoformat(match[1].replace('Z','+00:00'))
+            except ValueError:continue
+            if stamp.tzinfo is not None and start<=stamp<=end:
+                accepted=[stamp.isoformat(),bounded(match[2],2048)];rows.append(accepted)
+                truncated=truncated or len(match[2].encode())>2048
+        elif accepted is not None and line[:1].isspace():
+            joined=accepted[1]+'\n'+line
+            accepted[1]=bounded(joined,4096);truncated=truncated or len(joined.encode())>4096
+        else:accepted=None
+    if not reliable:raise GitFailure('Reliable timestamps unavailable; unrelated historical logs withheld')
+    counts={};result=[];size=0
+    for timestamp,message in rows[-200:]:
+        key=timestamp+' '+message;counts[key]=counts.get(key,0)+1
+        text=timestamp+' '+message;size+=len(text.encode())
+        if size>65536:truncated=True;break
+        result.append(dict(id=hashlib.sha256((key+'#'+str(counts[key])).encode()).hexdigest(),text=text))
+    return dict(lines=result,warning='Bounded log window may contain gaps or truncation.' if truncated or len(rows)>200 else '',
+                interval='Interval-relevant Supervisor entries; these do not establish request attribution.')

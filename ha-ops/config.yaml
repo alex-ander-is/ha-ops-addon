@@ -8,26 +8,24 @@ startup: services
 boot: auto
 ingress: true
 ingress_port: 8099
-ports:
-  8100/tcp: 8100
-ports_description:
-  8100/tcp: Direct HA Ops browser access (trusted LAN)
 panel_icon: mdi:source-branch-refresh
 hassio_api: true
 homeassistant_api: true
 docker_api: true
 hassio_role: manager
 services:
-  - mqtt:want
+  - mqtt:need
 watchdog: http://[HOST]:[PORT:8099]/health
+ports:
+  8100/tcp: null
 map:
+  - ssl:ro
   - homeassistant_config:rw
   - addon_config:rw
   - all_addon_configs:rw
   - backup:rw
-  - ssl:ro
 options:
-  direct_https: false
+  direct_enabled: false
   direct_origin: ""
   direct_certfile: "fullchain.pem"
   direct_keyfile: "privkey.pem"
@@ -56,8 +54,8 @@ options:
   start_core_after_storage_rollback: true
   restart_after_apply: false
 schema:
-  direct_https: bool
-  direct_origin: str?
+  direct_enabled: bool
+  direct_origin: str
   direct_certfile: str
   direct_keyfile: str
   repo_url: str

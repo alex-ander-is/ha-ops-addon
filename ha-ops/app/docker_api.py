@@ -15,6 +15,12 @@ class DockerAPIError(RuntimeError):
     pass
 
 
+class DockerNotFound(DockerAPIError):
+    def __init__(self,payload):
+        self.detail=payload.get('message') if isinstance(payload,dict) else None
+        super().__init__('Docker object was not found.')
+
+
 class _UnixSocketHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path, timeout=5):
         super().__init__("localhost", timeout=timeout)
@@ -118,6 +124,10 @@ class DockerAPI:
             raw = response.read(self.max_body + 1)
             if len(raw) > self.max_body:
                 raise DockerAPIError("Docker response is too large.")
+            if response.status == 404:
+                try:missing=json.loads(raw.decode('utf8'))
+                except (ValueError,UnicodeError):raise DockerAPIError('Docker absence response malformed.') from None
+                raise DockerNotFound(missing)
             if response.status < 200 or response.status >= 300:
                 raise DockerAPIError(f"Docker API returned HTTP {response.status}.")
             try:
@@ -136,6 +146,17 @@ class DockerAPI:
 
     def version(self):
         return self._version or self.negotiate()
+
+    def inspect_container(self, name):
+        import re
+        if not isinstance(name,str) or not re.fullmatch(r'(?:app_|addon_)[A-Za-z0-9_-]{1,100}',name):
+            raise DockerAPIError('Exact App container name required.')
+        version=self.version()
+        try:return self._request('GET',f'/v{format_api_version(version)}/containers/{name}/json')
+        except DockerNotFound as error:
+            if error.detail=='No such container: '+name:return None
+            raise DockerAPIError('Docker container absence is not proven.') from None
+        except Exception:raise DockerAPIError('Optional Docker inspection unavailable; explicitly granted Docker access is required.') from None
 
     def disk_usage(self):
         version = self.version()
