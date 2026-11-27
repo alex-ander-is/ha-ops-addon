@@ -2117,3 +2117,219 @@ def test_review_invalidated_during_encoding_never_restores_server_authority(appl
     assert not _apply(ctx,{'review_id':nonces[0]})['ok']
     assert path.read_bytes()==before and w._index()==index and not calls
     assert ctx.read_state()['active_operation'] is None
+
+
+@pytest.fixture
+def app_service_fixture(apply_fixture,monkeypatch):
+    from types import SimpleNamespace
+    import supervisor
+    ctx,w,root,remote,calls=apply_fixture;source=remote.parent/'source'
+    relative='addon_configs/local_probe/selected.txt'
+    (root/relative).parent.mkdir();(source/relative).parent.mkdir(parents=True)
+    (root/relative).write_bytes(b'before\n');(source/relative).write_bytes(b'after\n')
+    (root/relative).chmod(0o640)
+    git(source,'add','.');git(source,'commit','-m','App fixture');git(source,'push',str(remote),'main');w.prepare(ctx.load_options());w.confirm({'include':['homeassistant','addon_configs/local_probe'],'exclude':[]})
+    state={'state':'started','id':'b'*64,'jobs':[]};ctx.host_boot_id=lambda:'11111111-1111-4111-8111-111111111111'
+    ctx.get_installed_addons=lambda:[{'slug':'local_self'},{'slug':'local_probe'}]
+    def call(method,path,payload=None,timeout=None):
+        assert method=='GET'
+        if path=='/addons/self/info':return {'data':{'slug':'local_self'}}
+        if path=='/addons/local_probe/info':return {'data':{'slug':'local_probe','version':'1.0','repository':'local','state':state['state']}}
+        if path=='/jobs/info':return {'data':{'jobs':state['jobs']}}
+        raise AssertionError(path)
+    ctx.call_supervisor=call
+    def inspect(name):
+        if name=='app_local_self':return {'Name':'/'+name,'Id':'a'*64,'Mounts':[{'Type':'bind','Source':'/host/configs','Destination':'/addon_configs','RW':True}]}
+        if name=='app_local_probe' and state['state']!='stopped':return {'Name':'/'+name,'Id':state['id'],'Mounts':[{'Type':'bind','Source':'/host/configs/local_probe','Destination':'/custom','RW':False}], 'Config':{'Env':['SECRET=never journal']}}
+        return None
+    ctx.docker_api=SimpleNamespace(inspect_container=inspect)
+    def observe(method,path,**kwargs):
+        assert method=='POST'
+        action=path.rsplit('/',1)[-1];calls.append(action)
+        state['state']='stopped' if action=='stop' else 'started'
+        if action=='start':state['id']='c'*64
+        return 200,{'result':'ok'}
+    monkeypatch.setattr(supervisor,'observe_supervisor',observe)
+    return ctx,w,root,remote,calls,state,relative
+
+
+def test_app_service_changed_container_id_real_git_public_apply(app_service_fixture):
+    import json
+    ctx,w,root,remote,calls,state,path=app_service_fixture;index=w._index_snapshot()
+    review=_creation_review(ctx,[path]);assert review['app_service']=='local_probe' and not review['service_policy']
+    result=_apply(ctx,review);assert result['ok'],result
+    assert calls==['stop','start'] and (root/path).read_bytes()==b'after\n' and state['id']=='c'*64
+    assert (root/path).stat().st_mode&0o7777==0o640 and w._index_snapshot()==index
+    assert 'SECRET' not in json.dumps(ctx.read_state())
+
+
+def test_app_service_before_start_inspect_exact_stopped_rollback(app_service_fixture):
+    ctx,w,root,remote,calls,state,path=app_service_fixture;index=w._index_snapshot()
+    def pause(phase):
+        if phase=='app_service_before_start':raise RuntimeError('controlled App interruption')
+    w.apply.checkpoint=pause
+    result=_apply(ctx,_creation_review(ctx,[path]));assert not result['ok'],result
+    operation=ctx.read_state()['active_operation'];assert operation['evidence']['phase']=='app_service_before_start',result
+    w.apply.checkpoint=lambda phase:None
+    result=command(ctx,'native_inspect_apply',{'operation_id':operation['command_id']});assert result['ok'] and calls==['stop'],result
+    result=command(ctx,'native_rollback_apply',{'operation_id':operation['command_id']});assert result['ok'],result
+    assert calls==['stop'] and state['state']=='stopped' and (root/path).read_bytes()==b'before\n' and w._index_snapshot()==index
+
+
+@pytest.mark.parametrize('damage',['wrong_source','shadow','duplicate','denied','self','replaced'])
+def test_app_service_review_binding_refusals_before_lifecycle(app_service_fixture,damage):
+    ctx,w,root,remote,calls,state,path=app_service_fixture;original=ctx.docker_api.inspect_container
+    def inspect(name):
+        row=original(name)
+        if damage=='denied':raise RuntimeError('optional access unavailable')
+        if name=='app_local_probe' and row:
+            if damage=='wrong_source':row['Mounts'][0]['Source']='/wrong'
+            elif damage=='shadow':row['Mounts'].append({'Type':'bind','Source':'/other','Destination':'/custom/selected.txt','RW':True})
+            elif damage=='replaced':row['Name']='/other'
+        if damage=='duplicate' and name=='addon_local_probe':
+            row=original('app_local_probe');row['Name']='/'+name
+        return row
+    ctx.docker_api.inspect_container=inspect
+    if damage=='self':ctx.get_installed_addons=lambda:[{'slug':'local_self'}]
+    result=command(ctx,'native_review_apply',{'selected':[path]});assert not result['ok'] and not calls,result
+    assert (root/path).read_bytes()==b'before\n'
+
+
+def test_app_service_review_inode_drift_refuses_stop(app_service_fixture):
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    review=_creation_review(ctx,[path]);target=root/path;other=target.with_name('replacement');other.write_bytes(target.read_bytes());other.chmod(0o640);os.replace(other,target)
+    result=_apply(ctx,review);assert not result['ok'] and not calls,result
+
+
+@pytest.mark.parametrize('action',['stop','start'])
+def test_app_service_unknown_lifecycle_never_replays_or_rolls_back(app_service_fixture,monkeypatch,action):
+    import supervisor
+    ctx,w,root,remote,calls,state,path=app_service_fixture;original=supervisor.observe_supervisor
+    def observe(method,url,**kw):
+        if url.endswith('/'+action):calls.append(action);raise RuntimeError('unknown transport')
+        return original(method,url,**kw)
+    monkeypatch.setattr(supervisor,'observe_supervisor',observe)
+    result=_apply(ctx,_creation_review(ctx,[path]));assert not result['ok'],result
+    op=ctx.read_state()['active_operation'];before=list(calls)
+    command(ctx,'native_inspect_apply',{'operation_id':op['command_id']});command(ctx,'native_rollback_apply',{'operation_id':op['command_id']})
+    assert calls==before and calls.count(action)==1
+
+
+def test_app_service_stopped_jobs_or_foreign_container_fences_patch(app_service_fixture):
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    def checkpoint(phase):
+        if phase=='app_service_stopped':state['jobs']=[{'name':'addon_start','done':False}]
+    w.apply.checkpoint=checkpoint
+    result=_apply(ctx,_creation_review(ctx,[path]));assert not result['ok'] and calls==['stop'],result
+    assert (root/path).read_bytes()==b'before\n'
+
+
+@pytest.mark.parametrize('payload',[{'result':'error'}, {'result':'error','error_key':''},{'result':'error','error_key':None}])
+def test_app_service_ambiguous_start_error_keeps_unknown_debt(app_service_fixture,monkeypatch,payload):
+    import supervisor
+    ctx,w,root,remote,calls,state,path=app_service_fixture;original=supervisor.observe_supervisor
+    def observe(method,url,**kw):
+        if url.endswith('/start'):calls.append('start');return 502,payload
+        return original(method,url,**kw)
+    monkeypatch.setattr(supervisor,'observe_supervisor',observe)
+    assert not _apply(ctx,_creation_review(ctx,[path]))['ok']
+    op=ctx.read_state()['active_operation'];assert op['evidence']['app_lifecycle']['start']['outcome']=='unknown'
+    assert not command(ctx,'native_rollback_apply',{'operation_id':op['command_id']})['ok'] and calls==['stop','start']
+
+
+@pytest.mark.parametrize('message,absent',[('No such container: app_local_probe',True),('proxy unavailable',False)])
+def test_app_service_docker_absence_requires_exact_named_container(message,absent):
+    import json
+    from docker_api import DockerAPI, DockerAPIError
+    class Response:
+        status=404
+        def read(self,limit):return json.dumps({'message':message}).encode()
+    class Connection:
+        def __init__(self,*a,**kw):pass
+        def request(self,method,path,**kw):assert method=='GET' and path=='/v1.41/containers/app_local_probe/json'
+        def getresponse(self):return Response()
+        def close(self):pass
+    api=DockerAPI(connection_factory=Connection);api._version=(1,41)
+    if absent:assert api.inspect_container('app_local_probe') is None
+    else:
+        with pytest.raises(DockerAPIError):api.inspect_container('app_local_probe')
+
+
+def test_app_service_post_start_replacement_cannot_be_reported_success(app_service_fixture,monkeypatch):
+    import native_app_service
+    ctx,w,root,remote,calls,state,path=app_service_fixture;original=native_app_service.observe;changed=[]
+    def observe(ctx,saved,stopped):
+        result=original(ctx,saved,stopped)
+        if not stopped and state['id']=='c'*64 and not changed:
+            changed.append(True);state['id']='d'*64
+        return result
+    monkeypatch.setattr(native_app_service,'observe',observe)
+    result=_apply(ctx,_creation_review(ctx,[path]));assert not result['ok'] and changed and calls==['stop','start'],result
+    assert ctx.read_state()['active_operation'] and (root/path).read_bytes()==b'after\n'
+
+
+def test_app_service_r1_unavailable_boot_cannot_authorize(app_service_fixture):
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    ctx.host_boot_id=lambda:None
+    review=command(ctx,'native_review_apply',{'selected':[path]})
+    if not review['ok']:return
+    result=_apply(ctx,review['native_result'])
+    print('NO_BOOT',result,'CALLS',calls)
+    assert not result['ok'] and not calls,result
+
+
+def test_app_service_r1_rollback_interruption_after_rename_is_resumable(app_service_fixture,monkeypatch):
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    def pause(phase):
+        if phase=="app_service_before_start":raise RuntimeError("pause before Start")
+    w.apply.checkpoint=pause
+    assert not _apply(ctx,_creation_review(ctx,[path]))["ok"]
+    oid=ctx.read_state()["active_operation"]["command_id"];w.apply.checkpoint=lambda phase:None
+    original=os.rename;crashed=[]
+    def rename(src,dst,*a,**kw):
+        result=original(src,dst,*a,**kw)
+        if isinstance(src,bytes) and src.startswith(b".ha-ops-apply-") and not crashed:
+            crashed.append(True);raise SystemExit("crash immediately after raw install effect")
+        return result
+    with monkeypatch.context() as m:
+        m.setattr(os,"rename",rename)
+        with pytest.raises(SystemExit):command(ctx,"native_rollback_apply",{"operation_id":oid})
+    assert crashed and (root/path).read_bytes()==b"before\n"
+    ctx.repair_startup_state()
+    result=command(ctx,"native_rollback_apply",{"operation_id":oid})
+    assert result["ok"],result
+    assert (root/path).read_bytes()==b"before\n" and (root/path).stat().st_mode&0o7777==0o640 and calls==["stop"]
+
+
+def test_app_service_r1_explicit_rollback_after_new_generation_restores_exact_mode(app_service_fixture):
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    def pause(phase):
+        if phase=="app_service_before_start":raise RuntimeError("pause before Start")
+    w.apply.checkpoint=pause
+    assert not _apply(ctx,_creation_review(ctx,[path]))["ok"]
+    oid=ctx.read_state()["active_operation"]["command_id"];w.apply.checkpoint=lambda phase:None
+    ctx.write_state({"operation_generation":ctx.read_state()["operation_generation"]+1})
+    inspected=command(ctx,"native_inspect_apply",{"operation_id":oid})
+    assert inspected["ok"],inspected
+    result=command(ctx,"native_rollback_apply",{"operation_id":oid})
+    assert result["ok"],(result,(root/path).read_bytes(),oct((root/path).stat().st_mode&0o7777))
+    assert (root/path).read_bytes()==b"before\n" and (root/path).stat().st_mode&0o7777==0o640
+
+
+def test_app_service_r1_compatible_unreviewed_output_after_git_is_not_adopted(app_service_fixture):
+    from test_native_workflow import git
+    ctx,w,root,remote,calls,state,path=app_service_fixture
+    common=b"".join(("# common %s\n"%n).encode() for n in range(40))
+    (root/path).write_bytes(b"before\n"+common)
+    source=remote.parent/"source";(source/path).write_bytes(b"after\n"+common)
+    git(source,"add",".");git(source,"commit","-m","larger selected fixture");git(source,"push",str(remote),"main");w.prepare(ctx.load_options())
+    target=root/path;original=w.git._raw;changed=[]
+    def raw(args,*a,**kw):
+        result=original(args,*a,**kw)
+        if args==("-C",str(root),"apply","--binary","-"):
+            target.write_bytes(target.read_bytes()+b"unreviewed=true\n");changed.append(True)
+        return result
+    w.git._raw=raw
+    result=_apply(ctx,_creation_review(ctx,[path]))
+    assert changed
+    assert not result["ok"] and calls==["stop"],(result,calls,target.read_bytes())

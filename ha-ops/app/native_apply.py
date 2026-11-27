@@ -14,6 +14,7 @@ import backups
 import policies
 import supervisor
 import manifest as manifest_logic
+import native_app_service as app_service
 from native_git import GitFailure, PATCH_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import directory_at, path_bytes, refusal
 from native_preview import _observe
@@ -154,6 +155,7 @@ class NativeApply:
         else: result = self._fresh_guard(ctx,record,recovery)
         self._strict_check(record)
         if (record.get('storage_tree') or {}).get('ready'):StorageTree(ctx,record).baseline()
+        if record.get('app_service'):self._app_guard(ctx,record,recovery)
         return result
 
     def _admit_capacity(self,ctx,record,sizes,recovery=False):
@@ -178,7 +180,7 @@ class NativeApply:
         record['output']=self._public_state(self.strict['current'])
         record['output_ids']={path:None if value is None else value['identity'] for path,value in self.strict['current'].items()}
         record['parent_output']=dict(self.strict['parents'])
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
 
     def _advance_file(self,path,value):
         if self.strict:
@@ -279,12 +281,13 @@ class NativeApply:
         if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(path,str) for path in selected) or len(set(selected))!=len(selected):
             raise GitFailure('Choose a bounded nonempty file set')
         storage=all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
+        app=bool(len(selected)==1 and path_bytes(selected[0]).startswith(b'addon_configs/'))
         binding = self._binding(ctx)
         prepared=self.w._prepared()
         if not prepared:raise GitFailure('Prepare a native source before Apply')
         configuration=ctx.load_options();policy_target=self._policy_target(prepared,configuration)
         service_policy=self._service_policy(configuration,policy_target)
-        if not storage and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
+        if not storage and not app and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
         self.w.save._source_fresh(ctx,prepared)
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
@@ -296,9 +299,9 @@ class NativeApply:
         # Stop-dependent/App-service paths require the outstanding real M27 lab.
         for path in selected:
             raw=path_bytes(path)
-            if not raw.startswith(b'homeassistant/') or b'.storage' in raw.split(b'/') and not storage:
+            if not app and (not raw.startswith(b'homeassistant/') or b'.storage' in raw.split(b'/') and not storage):
                 raise GitFailure('Core-stop/App-service Apply is unqualified and disabled')
-            if not storage and service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
+            if not storage and not app and service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
         tree=self.w._tree(prepared['source']);patches=[];patch_paths=[];attributes=[];parent_targets={};target_bytes=0
         file_metadata_required=False
         current=self._capture(selected)
@@ -349,11 +352,26 @@ class NativeApply:
         status,slug,backup_policy=backups.read_only_admission(ctx,ctx.load_options())
         self.w.save._source_fresh(ctx,prepared)
         if (self._binding(ctx)!=binding or self.w._prepared()!=prepared or self.w._read_file(self.w.data,b'selection.json').decode()!=scope_raw or hashlib.sha256(self.w._index()).hexdigest()!=index_digest or ctx.read_state()['operation_generation']!=generation):raise GitFailure('Apply binding/source/scope/index/generation changed during review')
-        record=dict(storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+        app_witness=app_service.witness(ctx,selected[0]) if app else None
+        app_target_sha256=None
+        if app:
+            if any(row['creation'] or row['deletion'] for row in attributes) or any(row['creation'] for row in parent_rows):raise GitFailure('App Apply requires one existing file and existing parents')
+            raw=current[selected[0]]['raw']
+            try:raw.decode('utf8')
+            except UnicodeError:raise GitFailure('App Apply currently requires a bounded UTF-8 text file')
+            if b'\0' in raw:raise GitFailure('App Apply currently requires a text file')
+            target_raw=self.w.git._raw(('cat-file','blob',tree[path_bytes(selected[0])][1].decode()),blob_io_limit=BLOB_LIMIT)
+            try:target_raw.decode('utf8')
+            except UnicodeError:raise GitFailure('App source must be UTF-8 text')
+            if b'\0' in target_raw:raise GitFailure('App source must be text')
+            app_target_sha256=hashlib.sha256(target_raw).hexdigest()
+            if self._capture(selected)!=current or self._parent_states(parents)!=parents:raise GitFailure('App Review input changed')
+            for row in parent_rows:row.update(target=None,changes={})
+        record=dict(app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
         payload = dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
-                    storage=storage,service_policy=service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
+                    app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
         if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
             raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
         # Encoding and the version callback may yield to invalidation. Retain
@@ -556,6 +574,102 @@ class NativeApply:
         try:return self._execute(ctx,payload,command_id)
         finally:self.strict=None
 
+    def _app_guard(self,ctx,record,recovery=False):
+        saved=record['app_service'];parents=record['app_parents']
+        self._expect_parents(parents)
+        lifecycle=record.get('app_lifecycle') or {}
+        if not lifecycle:return
+        stop=lifecycle.get('stop') or {};start=lifecycle.get('start') or {}
+        if stop.get('outcome')!='returned_success':
+            if recovery:raise GitFailure('App Stop outcome is not settled; preserve recovery')
+            return
+        if recovery and start.get('outcome') not in (None,'never_sent','returned_error','returned_success'):raise GitFailure('App Start outcome remains unknown; no rollback')
+        before=self._boundary_inputs(ctx,record,recovery)
+        observed=app_service.observe(ctx,saved,stopped=recovery or start.get('outcome')!='returned_success')
+        if not recovery and start.get('outcome')=='returned_success':
+            if start.get('container_id') not in (None,observed):raise GitFailure('Started App container changed during verification')
+            start['container_id']=observed
+        if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('App authority changed during observation')
+        self._expect_parents(parents);self._strict_check(record)
+
+    def _app_readback(self,record):
+        current=self._capture(record['paths'])
+        if self._public_state(current)!=record['app_input'] or {p:v['identity'] if v else None for p,v in current.items()}!=record['app_ids']:raise GitFailure('App selected file changed; new Review required')
+        self._expect_parents(record['app_parents'])
+        return current
+
+    def _app_action(self,ctx,record,action):
+        lifecycle=record.setdefault('app_lifecycle',{})
+        if action in lifecycle:raise GitFailure('App lifecycle request already consumed')
+        lifecycle[action]={'outcome':'unknown'}
+        self._phase(ctx,record,'app_service_'+action+'_intent')
+        try:
+            self._guard(ctx,record)
+            if action=='stop':
+                before=self._boundary_inputs(ctx,record)
+                if app_service.witness(ctx,record['paths'][0])!=record['app_service']:raise GitFailure('App binding changed before Stop')
+                if self._boundary_inputs(ctx,record)!=before:raise GitFailure('App authority changed before Stop')
+                self._app_readback(record)
+        except Exception:
+            lifecycle[action]['outcome']='never_sent'
+            ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+            raise
+        status,value=supervisor.observe_supervisor('POST','/addons/'+record['app_service']['identity']['slug']+'/'+action,run_command=lambda command:ctx.run_command(command,timeout=185),max_time=180)
+        if status==200 and isinstance(value,dict) and value.get('result')=='ok':outcome='returned_success'
+        elif 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key']:outcome='returned_error'
+        else:raise GitFailure('App lifecycle outcome unknown; no automatic retry')
+        lifecycle[action].update(outcome=outcome,http_status=status)
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+        if outcome!='returned_success':raise GitFailure('App lifecycle returned an error; retain recovery')
+
+    def _execute_app(self,ctx,record,review,payload):
+        current=self._app_readback(record);parents=dict(record['app_parents'])
+        self.strict=dict(operation_id=record['operation_id'],current=current,parents=parents,record=record,ctx=ctx)
+        record['reserve_bytes']=sum(len(v['raw']) for v in current.values())+record['target_bytes']
+        self._admit_capacity(ctx,record,record['reserve_bytes']);self._app_readback(record)
+        self._app_action(ctx,record,'stop');self._phase(ctx,record,'app_service_stopped')
+        self._snapshot(ctx,record,current,parents)
+        self._phase(ctx,record,'before_live_write');self._check(review['patch']);self._guard(ctx,record)
+        if review['patch']:self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT)
+        applied=self._capture(record['paths'])
+        if any(v is None or hashlib.sha256(v['raw']).hexdigest()!=record['app_target_sha256'] for v in applied.values()):raise GitFailure('App output differs from the exact reviewed source; preserve recovery')
+        self.strict['current']=applied;self._remember_expected()
+        for row in record['attributes']:
+            attrs=self._attrs_only(current[row['path']])
+            if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
+            self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=self.strict['current'][row['path']])
+        self._check(review['patch'],True);self._guard(ctx,record);self._remember_expected()
+        self._phase(ctx,record,'app_service_before_start')
+        self._app_action(ctx,record,'start');self._guard(ctx,record);self._expect_output(record)
+        self._app_complete(ctx,record,'Reviewed App file applied; App started with verified bind',False)
+        return dict(message='Reviewed App file applied; App started with verified bind',applied=True)
+
+    def _app_complete(self,ctx,record,message,recovery):
+        self._guard(ctx,record,recovery)
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        proof=dict(ok=True,message=message,app_lifecycle=record['app_lifecycle'],snapshot=record['snapshot'],recovery_ref=record['ref'])
+        ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
+        # Keep the exact recovery ref reachable; no extra index or automatic cleanup.
+
+    def _resolve_app(self,ctx,record):
+        self._app_guard(ctx,record,True)
+        current,before,parents,captured=self._recovery_inputs(ctx,record)
+        self.strict=dict(operation_id=record['operation_id'],current=captured,parents=parents,record=record,ctx=ctx)
+        try:
+            self._phase(ctx,record,'rolling_back',True)
+            for path,entry in record['manifest'].items():
+                if current[path]==before[path]:continue
+                raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                self._guard(ctx,record,True)
+                observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
+                record.setdefault('restored_files',{})[path]=observed['identity']
+                self._phase(ctx,record,'rolling_back',True)
+            self._guard(ctx,record,True)
+            if self._public_state(self._capture(record['paths']))!=before:raise GitFailure('App rollback readback changed')
+            self._app_complete(ctx,record,'App file restored exactly; App remains stopped',True)
+            return dict(message='App file restored exactly; App remains stopped',rolled_back=True)
+        finally:self.strict=None
+
     def _storage_readback(self,record):
         current=self._capture(record['paths'])
         if (self._public_state(current)!=record['storage_input'] or {p:None if v is None else v['identity'] for p,v in current.items()}!=record['storage_ids']
@@ -756,6 +870,7 @@ class NativeApply:
         if policy!=review['backup_policy'] or status=='unavailable' or status in {'missing','stale'} and not (review['backup_status'] in {'missing','stale'} and payload['backup_ack']):
             raise GitFailure('Fresh backup unavailable; explicit new review/backup acknowledgement required')
         record['backup_policy']=policy
+        if record.get('app_service'):return self._execute_app(ctx,record,review,payload)
         if record.get('storage'):return self._execute_storage(ctx,record,review,payload)
         if record['service_policy']['restart']:
             if ctx.core_disposition()!='running':raise GitFailure('Core must be positively ready before reviewed restart Apply')
@@ -861,10 +976,21 @@ class NativeApply:
             try:
                 with os.fdopen(fd,'wb') as output:
                     info=os.fstat(output.fileno());temporary_identity=[info.st_dev,info.st_ino]
-                    output.write(raw);output.flush();os.fsync(output.fileno())
+                    output.write(raw);output.flush()
+                    if recovery and record.get('app_service'):
+                        os.fchown(output.fileno(),attrs['uid'],attrs['gid']);os.fchmod(output.fileno(),attrs['mode'])
+                        info=os.fstat(output.fileno())
+                        if (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))!=(attrs['uid'],attrs['gid'],attrs['mode']):raise GitFailure('Exact private App rollback metadata unsupported')
+                    os.fsync(output.fileno())
+                if recovery and record.get('app_service'):
+                    state=dict(uid=attrs['uid'],gid=attrs['gid'],mode=attrs['mode'],sha256=hashlib.sha256(raw).hexdigest())
+                    self._raw_install_intent(ctx,record,path,state,temporary_identity,True)
                 guard();self._expect_file(path,expected)
                 info=os.stat(name,dir_fd=directory,follow_symlinks=False)
                 if not stat.S_ISREG(info.st_mode) or [info.st_dev,info.st_ino]!=temporary_identity:raise GitFailure('Owned temporary file replaced; preserve unknown entry')
+                if recovery and record.get('app_service'):
+                    private_path=(parent+b'/'+name).decode('utf8');private=self._capture([private_path])[private_path]
+                    if private is None or private['identity']!=temporary_identity or private['raw']!=raw or self._attrs_only(private)!=self._attrs_only(attrs):raise GitFailure('Prepared App rollback file changed; preserve recovery')
                 os.rename(name,leaf,src_dir_fd=directory,dst_dir_fd=directory)
                 installed=self._capture([path])[path]
                 if installed is None or installed['identity']!=temporary_identity or installed['raw']!=raw:raise GitFailure('Installed raw file changed before attributes')
@@ -1017,7 +1143,7 @@ class NativeApply:
             known_before=value==before[path] and identity==restored
             known_after=value==record.get('output',{}).get(path) and identity==record.get('output_ids',{}).get(path)
             pending=record.get('pending_installs',{}).get(path) or {}
-            known_pending=(record.get('storage') is True and record.get('phase')=='rolling_back' and pending.get('operation_id')==record['operation_id'] and pending.get('phase')==record.get('phase')
+            known_pending=((record.get('storage') is True or bool(record.get('app_service'))) and record.get('phase')=='rolling_back' and pending.get('operation_id')==record['operation_id'] and pending.get('phase')==record.get('phase')
                            and isinstance(before[path],dict) and pending.get('state')==before[path] and value==pending['state'] and identity==pending.get('identity'))
             if not known_after and not known_pending and not (known_before and (record.get('phase')=='rolling_back' or not record.get('output'))):
                 raise GitFailure('Unknown changed output/identity; recovery remains fenced')
@@ -1051,7 +1177,7 @@ class NativeApply:
 
     def _unstarted(self,ctx,operation_id):
         operation=ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
-        if evidence.get('storage_lifecycle'):return None
+        if evidence.get('storage_lifecycle') or evidence.get('app_lifecycle'):return None
         if (operation.get('command')!='native_apply' or operation.get('command_id')!=operation_id
                 or evidence and (evidence.get('phase') not in {'admission','snapshotting'} or evidence.get('snapshot') or evidence.get('ref_owned'))):return None
         generation=operation.get('accepted_generation');worker=ctx.read_state()['operation_generation']
@@ -1113,6 +1239,7 @@ class NativeApply:
                     reboot=record.get('reboot'),unknown_restart=lifecycle.get('outcome')=='unknown')
 
     def _lifecycle_recovery_guard(self,ctx,record):
+        if record.get('app_service'):raise GitFailure('App lifecycle requires explicit stopped App recovery')
         if record.get('storage'):raise GitFailure('Storage lifecycle cannot use YAML Verify or reboot recovery')
         self._guard(ctx,record,True)
         if not self._unsettled_restart(record):raise GitFailure('This recovery has no uncertain Core restart intent')
@@ -1191,6 +1318,10 @@ class NativeApply:
             return dict(message='Storage lifecycle inspected; no live-write intent recorded. Explicit Roll Back closes this no-write operation without starting Core. Any partial private checkpoint is retained for inspection.',operation_id=operation_id,rollback_available=not status['rollback_blocked'],reason=status['reason'])
         if self._unstarted(ctx,operation_id):return dict(message='Apply interrupted before live write intent; unchanged prepared index verified',rollback_available=True,unstarted=True)
         record=self._recovery(ctx,operation_id)
+        if record.get('app_service'):
+            self._app_guard(ctx,record,True)
+            self._recovery_inputs(ctx,record)
+            return dict(message='Verified App recovery inspected without effects; Roll Back leaves the App stopped',operation_id=operation_id,rollback_available=True)
         if record.get('storage_tree'):
             status=self.storage_status(ctx,record);available=not status['rollback_blocked'];reason=status['reason']
             try:outcome,live,stage=StorageTree(ctx,record).observation()
@@ -1235,6 +1366,9 @@ class NativeApply:
             ctx.operation_store.complete_native_apply_operation(operation_id,generation,dict(ok=True,message='Apply abandoned before live write intent; no effects repeated'),worker)
             return dict(message='Unstarted Apply safely abandoned',rolled_back=False)
         record=self._recovery(ctx,operation_id)
+        if record.get('app_service'):
+            if not rollback:raise GitFailure('App lifecycle cannot be left as is')
+            return self._resolve_app(ctx,record)
         if record.get('storage_tree'):
             if not rollback:raise GitFailure('Storage lifecycle cannot be left as is')
             return self._resolve_storage_tree(ctx,record)
