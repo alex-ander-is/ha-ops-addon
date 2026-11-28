@@ -74,7 +74,7 @@ class NativeSave:
             result[path] = [observed, content_hash]
         return result
 
-    def _build(self, options, selected, subject, generation, version):
+    def _build(self, options, selected, subject, generation, version, display=None):
         w, g = self.workflow, self.workflow.git
         if (not isinstance(selected, list) or len(selected) > 2000 or any(not isinstance(p, str) for p in selected)
                 or len(set(selected)) != len(selected)):
@@ -84,7 +84,9 @@ class NativeSave:
             raise GitFailure('A single bounded commit subject is required')
         prepared = w._prepared()
         live_before = self._live(selected)
-        preview = w.preview(options, exact_paths=selected)
+        evidence = {}
+        preview = (w.preview(options, exact_paths=selected, direction='save', evidence=evidence)
+                   if display is not None else w.preview(options, exact_paths=selected))
         source = preview['source']
         tree = w._tree(source)
         rows = {row['path']: row for row in preview['patches']}
@@ -188,14 +190,19 @@ class NativeSave:
         signature = digest(json.dumps(bound, sort_keys=True, default=lambda v: v.decode() if isinstance(v, bytes) else v).encode())
         if self._live(selected) != live:
             raise GitFailure('Selected input changed during Save review')
+        if display is not None:
+            w.check_display_review(display, selected, rows, evidence['digests'])
+            if w.display_binding(options, generation, version) != display['binding']:
+                raise GitFailure('Preview is stale; run a fresh Preview.')
         return dict(public=public, signature=signature, selected=selected, subject=subject.strip(),
                     scope=scope_raw, permissions=(preserved, included), expected=expected, source_tree=tree,
                     prepared=prepared, live=live, generation=generation, version=version)
 
-    def review(self, options, selected, subject, generation, version):
+    def review(self, options, selected, subject, generation, version, display=None):
         self.clear_review()
         epoch = self.epoch
-        record = self._build(options, selected, subject, generation, version)
+        args = (options, selected, subject, generation, version)
+        record = self._build(*args, display=display) if display is not None else self._build(*args)
         if self.epoch != epoch:
             raise GitFailure("Save review expired during inspection")
         record['nonce'] = secrets.token_urlsafe(32)

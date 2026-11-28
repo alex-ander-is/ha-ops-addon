@@ -61,10 +61,14 @@ def test_exact_raw_restore_validation_failure_and_explicit_rollback(history_fixt
 
 
 def test_exact_restore_success_and_one_use_review(history_fixture):
+    from web import native_live_write_warnings
     ctx,w,root,source,commit=history_fixture
     review=restore_review(ctx,commit)
+    assert native_live_write_warnings(ctx.read_state()) == []
     result=confirm(ctx,review);assert result['ok'],result
     assert (root/'homeassistant/configuration.yaml').read_bytes()==b'historical\r\nraw\x00bytes\n'
+    warning, = native_live_write_warnings(ctx.read_state())
+    assert warning['policy'] == 'restore' and not warning['active']
     assert not confirm(ctx,review)['ok']
 
 

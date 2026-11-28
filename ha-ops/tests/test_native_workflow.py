@@ -72,6 +72,81 @@ def test_real_preview_union_policy_metadata_and_no_writes(workflow):
     assert adapter.snapshot()['confirmed']
 
 
+def test_tracked_tree_pages_immediate_entries_with_real_disclosure(workflow):
+    adapter, root, _ = workflow
+    target = root / 'homeassistant'
+    (target / 'custom_templates').mkdir()
+    (target / 'custom_templates' / 'helpers.jinja').write_text('Fixture')
+    (target / 'empty').mkdir()
+    (target / 'link').symlink_to(target / 'custom_templates', target_is_directory=True)
+
+    roots = adapter.tree(None, 0, 50)
+    assert [(row['path'], row['hasChildren']) for row in roots['items']] == [('homeassistant', True)]
+    page = adapter.tree('homeassistant', 0, 3)
+    assert len(page['items']) == 3
+    assert page['size'] == adapter.tree('homeassistant', 1, 3)['size']
+    rows = {row['name']: row for row in adapter.tree('homeassistant', 0, 50)['items']}
+    assert rows['custom_templates']['hasChildren'] and rows['custom_templates']['selectable']
+    assert not rows['empty']['hasChildren']
+    assert not rows['link']['hasChildren'] and not rows['link']['selectable']
+    assert 'helpers.jinja' not in rows
+    (file,) = adapter.tree('homeassistant/custom_templates', 0, 50)['items']
+    assert (file['name'], file['kind'], file['hasChildren'], file['selectable']) == ('helpers.jinja', 'file', False, False)
+    assert adapter.tree('homeassistant/empty', 0, 50) == {'items': [], 'size': 0}
+    (target / 'empty' / 'new-folder').mkdir()
+    assert next(row for row in adapter.tree('homeassistant', 0, 50)['items'] if row['name'] == 'empty')['hasChildren']
+    assert adapter.tree('homeassistant/empty', 0, 50)['items'][0]['name'] == 'new-folder'
+
+
+def test_tracked_tree_browses_wide_directories_beyond_apply_path_cap(workflow):
+    adapter, root, _ = workflow
+    target = root / 'homeassistant' / 'www'
+    target.mkdir()
+    for index in range(2001):
+        (target / f'item-{index:04}.yaml').touch()
+    (target / 'zz-directory').mkdir()
+    (target / 'zz-directory' / 'grandchild.yaml').touch()
+
+    first = adapter.tree('homeassistant/www', 0, 50)
+    middle = adapter.tree('homeassistant/www', 21, 50)
+    last = adapter.tree('homeassistant/www', 40, 50)
+    assert first['size'] == middle['size'] == last['size'] == 2002
+    assert [row['name'] for row in first['items']] == [f'item-{index:04}.yaml' for index in range(50)]
+    assert [row['name'] for row in middle['items']] == [f'item-{index:04}.yaml' for index in range(1050, 1100)]
+    assert [row['name'] for row in last['items']] == ['item-2000.yaml', 'zz-directory']
+    assert last['items'][-1]['hasChildren']
+    assert adapter.tree('homeassistant/www', 10**30, 50) == {'items': [], 'size': 2002}
+
+
+def test_directional_preview_summary_delivers_only_bound_file_detail(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include': ['homeassistant'], 'exclude': []})
+    path = 'homeassistant/configuration.yaml'
+    before = fingerprint(root), fingerprint(adapter.data)
+    save = adapter.preview_summary({}, 1, '3.0.2', 'save')
+    apply = adapter.preview_summary({}, 1, '3.0.2', 'apply')
+    assert save['intent'] == 'save' and apply['intent'] == 'apply'
+    assert all(set(row) == {'path', 'kind'} for row in apply['patches'])
+    assert 'metadata' not in apply and '<script>' not in json.dumps(apply)
+    save_file = adapter.preview_file({}, 1, '3.0.2', save['ticket'], 'save', path)['file']
+    apply_file = adapter.preview_file({}, 1, '3.0.2', apply['ticket'], 'apply', path)['file']
+    assert '+new <script>' in save_file['patch'] and '-new <script>' in apply_file['patch']
+    assert apply_file['metadata']['before'] == save_file['metadata']['after']
+    assert apply_file['metadata']['after'] == save_file['metadata']['before']
+    assert {row['path']: row['kind'] for row in apply['patches']}['homeassistant/new.yaml'] == 'deleted'
+    assert (fingerprint(root), fingerprint(adapter.data)) == before
+    with pytest.raises(GitFailure, match='stale'):
+        adapter.preview_file({}, 1, '3.0.2', save['ticket'], 'apply', path)
+    with pytest.raises(GitFailure, match='stale'):
+        adapter.preview_file({}, 1, '3.0.2', apply['ticket'], 'apply', 'homeassistant/ignored.tmp')
+    with pytest.raises(GitFailure, match='stale'):
+        adapter.preview_file({}, 2, '3.0.2', apply['ticket'], 'apply', path)
+    (root / path).write_text('no longer the reviewed live bytes\n')
+    with pytest.raises(GitFailure, match='stale'):
+        adapter.preview_file({}, 1, '3.0.2', apply['ticket'], 'apply', path)
+
+
 def test_refresh_refuses_staged_or_unknown_index(workflow):
     adapter, root, _ = workflow
     adapter.prepare({})

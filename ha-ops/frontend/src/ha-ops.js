@@ -1,9 +1,14 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html, nothing, render as renderLit } from "lit";
+import { live } from "lit/directives/live.js";
+import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
 import "@vaadin/checkbox";
 import "@vaadin/confirm-dialog";
 import "@vaadin/details";
+import "@vaadin/grid/vaadin-grid.js";
+import "@vaadin/grid/vaadin-grid-column.js";
+import "@vaadin/grid/vaadin-grid-tree-toggle.js";
 import "@vaadin/progress-bar";
 import "@vaadin/select";
 import "@vaadin/text-field";
@@ -326,7 +331,7 @@ class HaOpsStatusBadge extends LitElement {
 customElements.define("ha-ops-status-badge", HaOpsStatusBadge);
 
 class HaOpsLog extends LitElement {
-  static properties = { lines: { type: Array }, status: { type: String }, operation:{type:Object}, journal:{type:Array}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
+  static properties = { lines: { type: Array }, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
   static styles = css`
     :host { display: contents; }
     vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
@@ -337,12 +342,55 @@ class HaOpsLog extends LitElement {
     super();
     this.lines = [];
     this.status = "idle"; this.supervisorLines=[];this.logNotice="";this.logsEnabled=false;this.logLoading=false;this.logEpoch=0;this.seenLogIds=new Set();
+    this.logEntries = [];
+    this.seenEntries = new Set();
+    this.historicalWarnings = new Set();
+  }
+
+  appendEntry(entry) {
+    if (this.seenEntries.has(entry.key)) return;
+    this.seenEntries.add(entry.key);
+    this.logEntries.push(entry);
+  }
+
+  willUpdate() {
+    const warnings = this.writeWarnings || [];
+    if (!this.writeBaselineSeen && Array.isArray(this.writeWarnings)) {
+      this.historicalWarnings = new Set(warnings.filter(row => !row.active).map(row => row.operation_id));
+      this.writeBaselineSeen = true;
+    }
+
+    const owner = this.operation?.operation_id || this.applyOutcome?.command_id;
+    const events = (this.journal || []).map(row => ({
+      key: JSON.stringify(['phase', owner, row.at, row.phase]),
+      at: row.at,
+      text: `${row.at} Apply: ${row.phase.replaceAll('_',' ')}`,
+    }));
+    for (const row of warnings) {
+      if (!this.historicalWarnings.has(row.operation_id)) {
+        events.push({key: JSON.stringify(['write', row.operation_id]), at: row.at, warning: row});
+      }
+    }
+    events.sort((left, right) => left.at.localeCompare(right.at));
+    for (const entry of events) this.appendEntry(entry);
+    const outcome = this.applyOutcome;
+    if (outcome?.message) this.appendEntry({
+      key: JSON.stringify(['outcome', outcome.command_id, outcome.message]), text: outcome.message,
+    });
+    for (const [index, line] of this.lines.entries()) {
+      if (line) this.appendEntry({key: JSON.stringify(['plain', this.lineContext, index, line]), text: line});
+    }
+  }
+
+  writeWarning(row) {
+    const action = row.policy === 'restore' ? 'restore the selected files in' : 'apply the reviewed changes to';
+    return html`<span data-testid="native-live-write-warning" data-operation-id=${row.operation_id}>${row.at} HA Ops is about to ${action} your live Home Assistant configuration. These changes may interrupt access. If you lose access, see <a href="https://www.home-assistant.io/docs/locked_out/" target="_blank" rel="noopener noreferrer">I’m locked out!</a></span>`;
   }
   render() {
-    return html`<p><a href="https://www.home-assistant.io/docs/locked_out/" target="_blank" rel="noopener noreferrer">Home Assistant OS access help</a></p>
-      ${this.operation ? html`<vaadin-button data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
+    return html`${this.operation ? html`<vaadin-button data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
       ${this.logNotice ? html`<p role="status">${this.logNotice}</p>`:nothing}
-      <pre data-testid="operation-log" aria-label="Operation log">${[...this.lines,...(this.journal || []).map(row=>`${row.at} Apply: ${row.phase.replaceAll('_',' ')}`),...this.supervisorLines].join("\n")}</pre>`;
+      <pre data-testid="operation-log" aria-label="Operation log">${this.logEntries.map((entry, index) =>
+        html`${index ? '\n' : ''}${entry.warning ? this.writeWarning(entry.warning) : entry.text}`)}</pre>`;
   }
   stopRelevantLogs() {
     this.logsEnabled=false;this.logEpoch++;clearTimeout(this.logTimer);this.logController?.abort();this.logController=null;this.logLoading=false;
@@ -363,9 +411,20 @@ class HaOpsLog extends LitElement {
       if(epoch!==this.logEpoch || id!==this.operation?.operation_id || !this.logsEnabled || !['connected','http'].includes(this.connection))return;
       if([401,403].includes(response.status)){this.stopRelevantLogs();this.logNotice='Supervisor log refresh stopped. Reopen protected authorization before loading logs again.';return;}
       if(!response.ok || !value.ok)throw Error('Relevant timestamped Supervisor logs are unavailable.');
-      for(const row of value.lines || [])if(!this.seenLogIds.has(row.id)){this.seenLogIds.add(row.id);this.supervisorLines=[...this.supervisorLines,String(row.text)];}
-      this.supervisorLines=this.supervisorLines.slice(-500);
-      while(this.supervisorLines.join('\n').length>65536)this.supervisorLines.shift();
+      for (const row of value.lines || []) {
+        if (this.seenLogIds.has(row.id)) continue;
+        this.seenLogIds.add(row.id);
+        this.appendEntry({key: JSON.stringify(['supervisor', id, row.id]), text: String(row.text), supervisor: true});
+      }
+      const supervisor = this.logEntries.filter(entry => entry.supervisor).slice(-500);
+      while (supervisor.map(entry => entry.text).join('\n').length > 65536) supervisor.shift();
+      const visibleEntries = new Set(supervisor);
+      this.logEntries = this.logEntries.filter(entry => {
+        if (!entry.supervisor || visibleEntries.has(entry)) return true;
+        this.seenEntries.delete(entry.key);
+        return false;
+      });
+      this.supervisorLines = supervisor.map(entry => entry.text);
       if(this.seenLogIds.size>2000){this.seenLogIds=new Set((value.lines || []).map(row=>row.id));this.logNotice='Bounded display history; earlier entries may be omitted.';}
       else this.logNotice=[value.interval,value.warning].filter(Boolean).join(' ');
     }catch(error){if(epoch===this.logEpoch && this.logsEnabled)this.logNotice='Relevant timestamped Supervisor logs are unavailable; local progress is preserved.';}
@@ -665,7 +724,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, folders: { state: true }, expanded: { state: true }, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -673,7 +732,16 @@ class HaOpsNativePreview extends LitElement {
       --vaadin-border-color: var(--ha-border, #d7dce0); --vaadin-border-color-secondary: var(--ha-border, #d7dce0);
     }
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
-    .file-row { border-top:1px solid var(--ha-border, #d7dce0); padding-block:16px; }
+    :host([mode="changes"]:not([shown])) { display:none; }
+    .file-row { border-top:1px solid var(--ha-border, #d7dce0); display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; align-items:start; padding-block:4px; }
+    .file-row > vaadin-checkbox { margin-top:5px; }
+    .file-row vaadin-details { min-width:0; }
+    .file-row vaadin-details-summary { overflow-wrap:anywhere; }
+    .file-kind { color:var(--ha-muted, #56616b); padding-inline-start:6px; }
+    .file-detail.unwrap pre { white-space:pre; overflow-wrap:normal; }
+    vaadin-grid { height:min(480px,55vh); }
+    vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
+    .tree-icon { padding-inline-end:5px; }
     .intraline .added { background:color-mix(in srgb, var(--ha-success, #43a047) 25%, transparent); text-decoration:underline; }
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
@@ -681,12 +749,36 @@ class HaOpsNativePreview extends LitElement {
     vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
     vaadin-button[disabled]::part(label) { color:#7b838b; } .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
   `;
-  constructor() { super(); this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.folders = {}; this.expanded = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.scopeAck = false; this.saveConfirmOpen = false; this.saveMessage = ""; }
+  constructor() {
+    super();
+    this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.scopeAck = false; this.saveConfirmOpen = false; this.saveMessage = "";
+    this.mode = 'changes';
+    this.scopeDirty = false;
+    this.treeErrors = new Map();
+    this.treeEpoch = 0;
+    this.treeQueue = Promise.resolve();
+  }
   get result() { return this._result; }
   set result(value) {
     const previous = this._result;
     this._result = value;
-    if (previous !== value) { this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.requestUpdate?.('result', previous); }
+    if (previous !== value) {
+      this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
+      for (const state of this.fileDetails?.values() || []) state.request?.controller?.abort();
+      this.selectedFiles = new Set();
+      this.openFiles = new Set();
+      this.fileDetails = new Map();
+      this.unwrappedFiles = new Set();
+      this.detailQueue = Promise.resolve();
+      this.requestUpdate?.('result', previous);
+    }
+  }
+  invalidateReview() {
+    this.displayEpoch++;
+    this.applyReview = null;
+    this.applyConfirmOpen = false;
+    this.saveReview = null;
+    this.saveConfirmOpen = false;
   }
   invalidateResult() { this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.displayEpoch++; }
   connectedCallback() { super.connectedCallback?.(); this.invalidateResult();this.recoveryTimer=setInterval(()=>{this.recoveryTick=performance.now();if(this.config?.apply_operation?.lifecycle)this.refreshRecoveryStatus();},1000); }
@@ -703,7 +795,7 @@ class HaOpsNativePreview extends LitElement {
   recoveryDeadline(operation) {
     const date=new Date(operation?.lifecycle?.deadline*1000);return Number.isFinite(date.getTime()) ? date.toISOString() : 'unavailable';
   }
-  disconnectedCallback() { this.recoveryAction=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult(); super.disconnectedCallback?.(); }
+  disconnectedCallback() { this.recoveryAction=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
     const exists = this.result?.patches?.some(file => file.path === path);
@@ -721,10 +813,23 @@ class HaOpsNativePreview extends LitElement {
     return `before ${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
   }
   fileRows() {
-    return (this.result?.patches || []).map(file => html`<section class="file-row" data-file-path=${file.path}>
-      <vaadin-checkbox .label=${`Select file: ${file.path}`} .checked=${this.selectedFiles.has(file.path)} ?disabled=${this.fileChoiceBlocked()}
-        @change=${event => this.toggleFile(file.path, event.target.checked, event.target)}></vaadin-checkbox>
-      <p><code>${file.path}</code>: ${file.patch ? 'Raw Git patch available.' : 'No content changes; inspect metadata observations.'}</p>
+    return (this.result?.patches || []).map(({path, kind}) => {
+      const detail = this.fileDetails.get(path);
+      return html`<section class="file-row" data-file-path=${path}>
+        <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked()}
+          @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
+        <vaadin-details .opened=${live(this.openFiles.has(path))} @opened-changed=${event => this.expandFile(path, event.detail.value)}>
+          <vaadin-details-summary slot="summary"><code>${path}</code> <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span></vaadin-details-summary>
+          ${detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
+            <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : this.openFiles.has(path) ? html`<p role="status">Loading diff…</p>` : nothing}
+        </vaadin-details>
+      </section>`;
+    });
+  }
+  fileDetailTemplate(file) {
+    const unwrap = this.unwrappedFiles.has(file.path);
+    return html`<div class=${unwrap ? 'file-detail unwrap' : 'file-detail'}>
+      <vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button>
       <p>${this.metadataText(file.metadata)}</p>
       <vaadin-details><vaadin-details-summary slot="summary">Associated parent metadata (observation only)</vaadin-details-summary>
         ${(file.parents || []).map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}
@@ -732,10 +837,89 @@ class HaOpsNativePreview extends LitElement {
       <p class="muted">${file.intraline?.reason || 'Intraline display unavailable; inspect raw Git patch.'}</p>
       ${file.intraline?.status === 'available' ? html`<p class="fragment-key">Git fragments: <ins>added</ins>, <del>removed</del>. Background and decoration also mark whitespace changes.</p>
         <pre class="intraline" aria-label="Git intraline fragments">${file.intraline.hunks.map(hunk => html`<span class="hunk-label">${hunk.label}</span>${hunk.runs.map(run => run.kind === 'added' ? html`<ins class="added" aria-label="Added text">${run.text}</ins>` : run.kind === 'removed' ? html`<del class="removed" aria-label="Removed text">${run.text}</del>` : run.text)}`)}</pre>` : nothing}
-      <vaadin-details class="raw-file-patch"><vaadin-details-summary slot="summary">Raw Git patch: ${file.path}</vaadin-details-summary><pre>${file.patch || 'No content patch.'}</pre></vaadin-details>
-    </section>`);
+      <vaadin-details class="raw-file-patch"><vaadin-details-summary slot="summary">Raw Git patch: ${file.path}</vaadin-details-summary><pre class=${unwrap ? 'unwrap' : ''}>${file.patch || 'No content patch.'}</pre></vaadin-details>
+    </div>`;
+  }
+  expandFile(path, open) {
+    if (!this.result || this.openFiles.has(path) === open) return;
+    const paths = new Set(this.openFiles);
+    if (open) paths.add(path); else paths.delete(path);
+    this.openFiles = paths;
+    if (open) this.loadFile(path);
+    else this.cancelFile(path);
+  }
+  expandAllFiles(open) {
+    const paths = this.result.patches.map(row => row.path);
+    this.openFiles = new Set(open ? paths : []);
+    if (open) for (const path of paths) this.loadFile(path);
+    else for (const path of paths) this.cancelFile(path);
+  }
+  selectAllFiles(selected) {
+    if (this.fileChoiceBlocked()) return;
+    this.selectedFiles = new Set(selected ? this.result.patches.map(row => row.path) : []);
+    this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
+  }
+  wrapFile(path, wrapped) {
+    const paths = new Set(this.unwrappedFiles);
+    if (wrapped) paths.delete(path); else paths.add(path);
+    this.unwrappedFiles = paths;
+  }
+  cancelFile(path) {
+    const request = this.fileDetails.get(path)?.request;
+    if (!request) return;
+    request.controller?.abort();
+    const details = new Map(this.fileDetails);
+    details.delete(path);
+    this.fileDetails = details;
+  }
+  async readNativeJson(url, controller, unavailable) {
+    const {signal} = controller;
+    let rejectRead;
+    const aborted = new Promise((_, reject) => {rejectRead = () => reject(Error(unavailable));});
+    signal.addEventListener('abort', rejectRead, {once:true});
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const reading = (async () => {
+        const response = await fetch(url, {cache:'no-store', signal});
+        const value = await response.json();
+        if (!response.ok || !value.ok) throw Error(value.message || unavailable);
+        return value;
+      })();
+      return await Promise.race([reading, aborted]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', rejectRead);
+    }
+  }
+  loadFile(path, retry = false) {
+    const display = this.result;
+    const old = this.fileDetails.get(path);
+    if (!display?.ticket || old && (!retry || !old.error)) return;
+    const request = {};
+    this.fileDetails = new Map(this.fileDetails).set(path, {request});
+    const current = () => this.result === display && this.fileDetails.get(path)?.request === request;
+    this.detailQueue = this.detailQueue.then(async () => {
+      if (!current() || !this.openFiles.has(path)) return;
+      request.controller = new AbortController();
+      const url = new URL('native-preview-file', baseUrl());
+      url.search = new URLSearchParams({ticket:display.ticket, direction:display.intent, path});
+      let detail;
+      try {
+        const value = await this.readNativeJson(url, request.controller, 'Diff request timed out. Retry this file.');
+        if (value.ticket !== display.ticket || value.intent !== display.intent || value.file?.path !== path) {
+          throw Error('The diff no longer matches this Preview. Run a fresh Preview.');
+        }
+        detail = {file:value.file};
+      } catch (error) {
+        detail = {error:error.message};
+      }
+      if (current()) this.fileDetails = new Map(this.fileDetails).set(path, detail);
+    });
   }
   updated(changed) {
+    if (this.mode === 'changes') this.toggleAttribute?.('shown', Boolean(this.result || this.error || this.pending || this.config?.apply_operation || this.config?.save_operation || this.applyMessage || this.saveMessage || this.rollbackReceipt));
+    if (this.mode === 'structure' && changed.has('treeErrors')) this.renderRoot.querySelector('vaadin-grid')?.requestContentUpdate();
+    if (changed.has('scopeDirty') && this.scopeDirty) this.invalidateResult();
     if (changed.has('rollbackReceipt')) this.showRollbackReceipt();
     if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateResult();
     if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.saveConfirmOpen = false; this.applyConfirmOpen = false; }
@@ -749,22 +933,55 @@ class HaOpsNativePreview extends LitElement {
       const readinessKey = JSON.stringify([this.config.confirmed, this.config.prepared, this.config.error]);
       if (readinessKey !== this.readinessKey) { this.readinessKey = readinessKey; this.invalidateResult(); }
       const key = JSON.stringify(this.config.selection);
-      if (key !== this.selectionKey) { this.selectionKey = key; this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.dirty = false; this.invalidateResult(); }
+      if (key !== this.selectionKey) { this.selectionKey = key; this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.setDraftDirty(false); this.invalidateResult(); }
       if (this.source !== this.config.source) { this.source = this.config.source; this.invalidateResult(); }
-      if (!this.folders.root && !this.blocked && !this.loadingFolders) this.loadFolders();
     }
     if (changed.has('connection') && !['connected','http'].includes(this.connection)) { this.invalidateResult(); this.confirmOpen = false; }
   }
-  async loadFolders(path) {
-    this.loadingFolders = true;
+  provideTree = (params, callback) => {
+    const epoch = this.treeEpoch;
+    this.treeQueue = this.treeQueue.then(() => {
+      if (epoch === this.treeEpoch) return this.loadTreePage(params, callback, epoch);
+    });
+  };
+  async loadTreePage({parentItem, page, pageSize}, callback, epoch) {
+    const path = parentItem?.path || '';
+    let items, size, message;
+    const controller = new AbortController();
+    this.treeRead = controller;
     try {
-      const url = new URL('native-folders', baseUrl());
+      const url = new URL('native-tree', baseUrl());
       if (path) url.searchParams.set('path', path);
-      const response = await fetch(url); const value = await response.json();
-      if (!response.ok || !value.ok) throw new Error(value.message);
-      this.folders = {...this.folders, [path || 'root']:value.folders};
-    } catch (error) { this.error = error.message; }
-    finally { this.loadingFolders = false; }
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('page_size', String(pageSize));
+      const value = await this.readNativeJson(url, controller, 'Folder request timed out. Refresh the tree to retry.');
+      if (!Array.isArray(value.items) || !Number.isInteger(value.size)) throw Error('Cannot load this folder.');
+      ({items, size} = value);
+    } catch (error) {
+      items = [];
+      size = page * pageSize;
+      message = error.message;
+    } finally {
+      if (this.treeRead === controller) this.treeRead = null;
+    }
+    if (epoch !== this.treeEpoch) return;
+    if (message) this.treeErrors = new Map(this.treeErrors).set(path, message);
+    callback(items, size);
+  }
+  refreshTree() {
+    this.resetTreeReads();
+    this.treeErrors = new Map();
+    this.renderRoot.querySelector('vaadin-grid')?.clearCache();
+  }
+  resetTreeReads() {
+    this.treeEpoch++;
+    this.treeRead?.abort();
+    this.treeRead = null;
+    this.treeQueue = Promise.resolve();
+  }
+  setDraftDirty(dirty) {
+    this.dirty = dirty;
+    this.draftChanged?.(dirty);
   }
   folderSelected(path, draft = this.draft) {
     let selected = false, specificity = -1;
@@ -786,16 +1003,16 @@ class HaOpsNativePreview extends LitElement {
     const draft = {include:this.draft.include.filter(outside), exclude:this.draft.exclude.filter(outside)};
     if (this.folderSelected(path, draft) !== checked) draft[checked ? 'include' : 'exclude'].push(path);
     draft.include.sort(); draft.exclude.sort();
-    this.draft = draft; this.dirty = true; this.invalidateResult();
+    this.draft = draft; this.setDraftDirty(true); this.invalidateResult();
   }
-  async act(command) {
+  async act(command, payload = {}) {
     if (this.pending || this.blocked) return;
     this.pending = true; this.invalidateResult(); this.error = ''; this.confirmOpen = false;
     const displayEpoch = this.displayEpoch;
     try {
-      const value = await this.runCommand(command, command === 'native_confirm_selection' ? {include:this.draft.include,exclude:this.draft.exclude} : {});
+      const value = await this.runCommand(command, command === 'native_confirm_selection' ? {include:this.draft.include,exclude:this.draft.exclude} : payload);
       if (value?.native_result && command === 'native_preview' && displayEpoch === this.displayEpoch && ['connected','http'].includes(this.connection)) this.result = value.native_result;
-      if (command === 'native_confirm_selection') this.dirty = false;
+      if (command === 'native_confirm_selection') this.setDraftDirty(false);
     } catch (error) { this.error = error.message; }
     finally { this.pending = false; }
   }
@@ -821,7 +1038,8 @@ class HaOpsNativePreview extends LitElement {
     this.pending = true; this.saveReview = null; this.saveMessage = ''; this.error = '';
     this.parentsAck = false; this.scopeAck = false;
     try {
-      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles],subject:this.saveSubject});
+      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles],subject:this.saveSubject,
+        ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) {
         this.saveReview = value?.native_result?.review_id ? value.native_result : null;
         if (!this.saveReview) this.saveMessage = 'Review is diagnostic only; request a fresh Review Save.';
@@ -911,7 +1129,8 @@ class HaOpsNativePreview extends LitElement {
     const epoch = this.displayEpoch, result = this.result;
     this.pending = true; this.applyReview = null; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.error = '';
     try {
-      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles]});
+      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles],
+        ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) this.applyReview = value?.native_result?.review_id ? value.native_result : null;
     } catch (error) { this.error = error.message; } finally { this.pending = false; }
   }
@@ -961,9 +1180,9 @@ class HaOpsNativePreview extends LitElement {
       }
     } finally { if(this.recoveryActionCurrent(action))this.pending = false; }
   }
-  applyTemplate(blocked) {
-    const review = this.applyReview, operation = this.config?.apply_operation; const restore=review?.write_policy==='restore';
-    return html`${this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
+  applyTemplate(blocked, showRecovery = true) {
+    const review = this.applyReview, operation = showRecovery ? this.config?.apply_operation : null; const restore=review?.write_policy==='restore';
+    return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
       ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Separate parent attribute group</h4><pre>${this.applyAttributesText(review.parent_changes)}</pre>
         <vaadin-checkbox label="Approve displayed parent attribute deltas and required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>
@@ -988,7 +1207,7 @@ class HaOpsNativePreview extends LitElement {
     const review = this.saveReview;
     return html`${this.config?.save_operation ? html`<p role="status">${this.config.save_operation.phase === 'recovery_required' ? 'Native Save publication is fenced. Inspect checks evidence and never retries publication.' : 'Save is running. Other actions remain disabled.'}</p><vaadin-button data-testid="native-inspect-save" ?disabled=${this.pending || !this.config.save_operation.inspect_available || !['connected','http'].includes(this.connection)} @click=${() => this.inspectSave()}>Inspect Save publication</vaadin-button>` : nothing}
       ${this.saveMessage ? html`<p role="status" data-testid="native-save-message">${this.saveMessage}</p>` : nothing}
-      ${this.result ? html`<vaadin-text-field label="Commit subject" .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => { if (this.saveSubject !== event.detail.value) { this.saveSubject = event.detail.value; this.saveReview = null; } }}></vaadin-text-field>
+      ${this.result && this.result.intent !== 'apply' ? html`<vaadin-text-field label="Commit subject" .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => { if (this.saveSubject !== event.detail.value) { this.saveSubject = event.detail.value; this.saveReview = null; } }}></vaadin-text-field>
         <vaadin-button data-testid="native-review-save" ?disabled=${blocked || this.dirty} @click=${() => this.reviewSave()}>Review Save</vaadin-button>` : nothing}
       ${review ? html`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code>${review.source}</code>, branch <code>${review.branch}</code></p><p>Commit subject: ${review.subject}</p>
         <p>Only these selected files and the exact reviewed controls enter Git. Save never writes live Home Assistant files.</p>
@@ -1005,38 +1224,101 @@ class HaOpsNativePreview extends LitElement {
       </section>` : nothing}
       <vaadin-confirm-dialog .opened=${this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" confirm-text="Save to Git" cancel-button-visible @confirm=${() => this.confirmSave()} @cancel=${() => {this.saveConfirmOpen=false;}}><p>Publish only the selected files and exact reviewed control groups to ${review?.branch || ''}?</p><p>${review?.subject || ''}</p><p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
   }
-  folderRows(key = 'root') {
-    const blocked = this.blocked || this.pending;
-    return (this.folders[key] || []).map(row => html`<div class="folder" data-path=${row.path}>
-      <vaadin-button theme="tertiary small" ?disabled=${blocked || !row.selectable} @click=${async () => { const open = !this.expanded[row.path]; this.expanded = {...this.expanded,[row.path]:open}; if (open && !this.folders[row.path]) await this.loadFolders(row.path); }} aria-label=${`Expand ${row.path}`}>${this.expanded[row.path] ? '▾' : '▸'} ${row.path}</vaadin-button>
-      <vaadin-checkbox .label=${`Select recursively: ${row.path}`} .checked=${this.folderState(row.path).checked} .indeterminate=${this.folderState(row.path).indeterminate} ?disabled=${blocked || !row.selectable}
-        @change=${event => { const checked = this.folderState(row.path).indeterminate ? true : event.target.checked; event.target.checked = checked; event.target.indeterminate = false; this.toggleFolder(row.path, checked); }}></vaadin-checkbox>
-      ${row.reason ? html`<span>${row.reason}</span>` : nothing}
-      ${this.expanded[row.path] ? html`<div class="children">${this.folderRows(row.path)}</div>` : nothing}
-    </div>`);
+  treeName = (root, _column, model) => {
+    let toggle = root.firstElementChild;
+    if (!toggle) {
+      toggle = document.createElement('vaadin-grid-tree-toggle');
+      toggle.addEventListener('expanded-changed', event => {
+        const value = event.detail.value;
+        if (value === toggle.renderedExpanded || toggle.leaf) return;
+        const grid = this.renderRoot.querySelector('vaadin-grid');
+        if (value) grid.expandItem(toggle.treeItem);
+        else grid.collapseItem(toggle.treeItem);
+      });
+      const icon = document.createElement('span');
+      icon.className = 'tree-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      toggle.append(icon, document.createTextNode(''));
+      root.append(toggle, document.createElement('span'));
+    }
+    // A virtualized cell may be reused for another item. Ignore the same
+    // model-driven expanded notification as Vaadin's stock tree column.
+    const {item, expanded, level, hasChildren} = model;
+    toggle.treeItem = item;
+    toggle.renderedExpanded = expanded;
+    toggle.dataset.treePath = item.path;
+    toggle.level = level;
+    toggle.leaf = !hasChildren;
+    toggle.expanded = expanded;
+    const icon = item.kind === 'directory' ? '📁' : '📄';
+    if (toggle.firstChild.textContent !== icon) toggle.firstChild.textContent = icon;
+    if (toggle.lastChild.textContent !== item.name) toggle.lastChild.textContent = item.name;
+    const message = this.treeErrors.get(item.path);
+    renderLit(html`${item.reason ? html`<span class="muted">${item.reason}</span>` : nothing}
+      ${message ? html`<p role="alert" class="error">${message}</p><vaadin-button theme="small" @click=${() => this.refreshTree()}>Retry loading ${item.name}</vaadin-button>` : nothing}`,
+      root.lastElementChild);
+  };
+  treeCheckbox(row, blocked) {
+    if (row.kind !== 'directory') return nothing;
+    const state = this.folderState(row.path);
+    return html`<vaadin-checkbox aria-label=${`Track folder ${row.name}`} data-track-path=${row.path}
+      .checked=${live(state.checked)} .indeterminate=${live(state.indeterminate)} ?disabled=${blocked || !row.selectable}
+      @change=${event => {
+        if (this.blocked || this.pending || !row.selectable) return;
+        this.toggleFolder(row.path, this.folderState(row.path).indeterminate || event.target.checked);
+      }}></vaadin-checkbox>`;
+  }
+  structureTemplate(blocked) {
+    const rootError = this.treeErrors.get('');
+    return html`<h2>Tracked Structure</h2>
+      <div class="actions">
+        <vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
+        <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
+      </div>
+      <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
+      ${rootError ? html`<p role="alert" class="error">${rootError}</p>` : nothing}
+      <vaadin-grid id="native-folders" data-testid="native-folders" aria-label="Tracked folder structure"
+        item-id-path="path" item-has-children-path="hasChildren" .dataProvider=${this.provideTree}>
+        <vaadin-grid-column header="Name" flex-grow="1" width="160px"
+          .renderer=${this.treeName}></vaadin-grid-column>
+        <vaadin-grid-column header="Track" flex-grow="0" width="75px"
+          ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
+      </vaadin-grid>
+      <p>Include: <code>${this.draft.include.join(', ') || '(none)'}</code><br>Exclude: <code>${this.draft.exclude.join(', ') || '(none)'}</code></p>
+      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked || (!this.dirty && this.config?.confirmed)}
+        @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button></div>
+      <p role="status">${this.pending ? 'Working…' : this.dirty ? 'Confirm the updated selection.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select and confirm the folders to track.'}</p>
+      ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
+      <vaadin-confirm-dialog .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}><p>Include recursively: ${this.draft.include.join(', ') || '(none)'}</p><p>Exclude recursively: ${this.draft.exclude.join(', ') || '(none)'}</p><p>This stores folder configuration only.</p></vaadin-confirm-dialog>`;
   }
   render() {
-    const blocked = this.blocked || this.pending;
-    return html`<h2>Native Git Preview</h2><p>Choose actual folders, confirm the configuration, then compare Git source → current live bytes. Review Save can publish your explicitly confirmed choices. Review Apply uses the selected live-to-Git patch. Stop-dependent paths remain unqualified.</p>
-      <p class="muted">Refresh Git Source explicitly fetches and prepares the ordinary index. Preview reads prepared state only.</p>
-      <div class="actions"><vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button></div>
-      <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
-      <div data-testid="native-folders">${this.folderRows()}</div>
-      <p>Include: <code>${this.draft.include.join(', ') || '(none)'}</code><br>Exclude: <code>${this.draft.exclude.join(', ') || '(none)'}</code></p>
-      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked} @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button>
-      <vaadin-button data-testid="native-preview" ?disabled=${blocked || this.dirty || !this.config?.confirmed || !this.config?.prepared} @click=${() => this.act('native_preview')}>Git Preview</vaadin-button></div>
-      <p role="status">${this.pending ? 'Native operation running…' : this.dirty ? 'Draft changed. Confirm Selection before Preview.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select folders and confirm before Preview.'}</p>
-      ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
-      ${this.result ? html`<section data-testid="native-result"><h3>Git source → current live bytes</h3><p><code>${this.result.source}</code></p><p>${this.result.normalization}</p>
-        <p>Git directory: <code>${this.result.mapping.git_dir}</code><br>Live root: <code>${this.result.mapping.worktree}</code></p>
-        <h4>Ignore policy</h4>${this.result.policies.length ? this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`) : html`<p>No source .gitignore entries.</p>`}
-        ${[...this.result.blocked,...this.result.issues].map(p => html`<p><code>${p.path}</code>: ${p.reason}${p.policy ? ` (${p.policy}:${p.line} ${p.pattern})` : ''}</p>`)}
-        <h4>Files</h4><p role="status" data-testid="native-selected-count">Selected files: ${this.selectedFiles.size} / ${this.result.patches.length}</p>
-        <p class="muted">File choices stay on this page until Review Save; only a separate explicit confirmation authorizes publication. All file and parent evidence remains visible. Raw Git patch records exact line and end-of-file details; Git normalization applies.</p>
-        ${this.fileRows()}
+    const blocked = this.blocked || this.pending || this.scopeDirty;
+    if (this.mode === 'structure') return this.structureTemplate(blocked);
+    if (this.mode === 'history') return html`<h2>Git History</h2>${this.historyTemplate(blocked)}${this.applyTemplate(blocked, false)}
+      ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}`;
+    const files = this.result?.patches || [];
+    const allUnwrapped = files.length > 0 && files.every(row => this.unwrappedFiles.has(row.path));
+    return html`<h2>Change List</h2>
+      ${this.pending && !this.result ? html`<p role="status">Working…</p>` : nothing}
+      ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}
+      ${this.result ? html`<section data-testid="native-result">
+        <div class="actions">
+          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : files.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(true)}>Select All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(false)}>Select None</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
+        </div>
+        <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
+        <p role="status" data-testid="native-selected-count">Selected files: ${this.selectedFiles.size} / ${files.length}</p>
+        ${files.length ? this.fileRows() : html`<p>No file changes found.</p>`}
+        <vaadin-details><vaadin-details-summary slot="summary">Preview source and diagnostics</vaadin-details-summary>
+          <p>Source: <code>${this.result.source}</code></p><p>${this.result.normalization}</p>
+          ${this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`)}
+          ${[...this.result.blocked,...this.result.issues].map(p => html`<p><code>${p.path}</code>: ${p.reason}${p.policy ? ` (${p.policy}:${p.line} ${p.pattern})` : ''}</p>`)}
+        </vaadin-details>
       </section>` : nothing}
-      ${this.historyTemplate(blocked)}${this.saveTemplate(blocked)}${this.applyTemplate(blocked)}
-      <vaadin-confirm-dialog .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}><p>Include recursively: ${this.draft.include.join(', ') || '(none)'}</p><p>Exclude recursively: ${this.draft.exclude.join(', ') || '(none)'}</p><p>This stores folder configuration only.</p></vaadin-confirm-dialog>`;
+      ${this.saveTemplate(blocked)}${this.applyTemplate(blocked)}`;
   }
 }
 customElements.define('ha-ops-native-preview', HaOpsNativePreview);
@@ -1056,6 +1338,7 @@ class HaOpsApp extends LitElement {
     uncertainCommandId: { type: String },
     clientError: { type: String },
     rollbackReceipt: {attribute:false},
+    scopeDirty: {state:true},
   };
 
   static styles = css`
@@ -1245,6 +1528,26 @@ class HaOpsApp extends LitElement {
     </section>`;
   }
 
+  runNative = async (command, payload, source) => {
+    const invalidating = ['native_prepare', 'native_confirm_selection', 'native_preview', 'native_review_save',
+      'native_review_apply', 'native_history', 'native_history_diff', 'native_review_restore'];
+    if (invalidating.includes(command)) {
+      for (const panel of this.querySelectorAll('ha-ops-native-preview')) {
+        if (panel.mode !== source) panel.invalidateReview();
+      }
+    }
+    const value = await this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload);
+    if (value?.view) this.applyBaseline(value);
+    return value;
+  };
+
+  startDirectionalPreview(direction) {
+    const native = this.view.native;
+    if (this.scopeDirty || !native?.prepared || !native?.confirmed || this.directMode
+        || this.state.deleted_devices_pending_confirmation || this.mutationBlocked()) return;
+    this.querySelector('[data-testid="change-list"]')?.act('native_preview', {direction});
+  }
+
   render() {
     if (!Object.keys(this.view || {}).length) {
       return html`<main><section class="card wide" role="status"><h1>HA Ops</h1><p>${this.clientError || "Loading…"}</p></section></main>`;
@@ -1254,9 +1557,14 @@ class HaOpsApp extends LitElement {
     const controlsBlocked = blocked || pending || this.directMode;
     const status = pending ? "pending decision" : this.state.last_status || "idle";
     const displayedStatus = this.connection === "unknown" ? "unknown" : status === "success" ? TEXT.statusDone || "done" : status;
+    const native = this.view.native;
+    const previewWarning = [
+      !native?.prepared ? 'Refresh Git Source.' : '',
+      !native?.confirmed || this.scopeDirty ? 'Confirm Selection in Tracked Structure.' : '',
+    ].filter(Boolean).join(' ');
+    const previewDisabled = controlsBlocked || Boolean(previewWarning);
     return html`
       <main>
-        <ha-ops-native-preview .refreshState=${()=>this.loadHttpBaseline()} .rollbackReceipt=${this.rollbackReceipt} .backendVersion=${this.backendVersion} .config=${this.view.native} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${async (command, payload) => { const value = await this.dispatchCommand(command, new URL(command.replaceAll("_", "-"), baseUrl()).href, payload); if (value?.view) this.applyBaseline(value); return value; }}></ha-ops-native-preview>
         <div class="top-grid">
           <section class="card control-card">
             <div class="title-row"><h1>${t("title.site")}</h1><div class="header-badges">
@@ -1271,6 +1579,17 @@ class HaOpsApp extends LitElement {
             </dl>
             <p id="client-status" class="client-status" role="status">${this.clientError}</p>
             <div class="actions">
+              <section class="action-section"><h2>HA to Git</h2><div class="action-row">
+                <vaadin-button data-testid="native-preview-save" ?disabled=${previewDisabled}
+                  aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('save')}>Preview HA to Git</vaadin-button>
+              </div></section>
+              <section class="action-section"><h2>Git to HA</h2><div class="action-row">
+                <vaadin-button data-testid="native-preview-apply" ?disabled=${previewDisabled}
+                  aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('apply')}>Preview Git to HA</vaadin-button>
+              </div></section>
+              ${previewWarning ? html`<p id="native-preview-warning" data-testid="native-preview-warning" role="status">
+                <ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge> ${previewWarning}
+              </p>` : nothing}
               <section class="action-section"><h2>${t("heading.disk_usage")}</h2><div class="action-row">
                 ${this.actionButton("disk_usage", t("action.check_disk_usage"), { disabled: controlsBlocked })}
                 ${this.actionButton("docker_build_cache_prune", t("action.clear_docker_build_cache"), {
@@ -1289,12 +1608,16 @@ class HaOpsApp extends LitElement {
             </div>
           </section>
           <section class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
-            <ha-ops-log .journal=${this.view.native?.apply_operation?.journal || this.view.native?.apply_status?.journal || []} .operation=${this.view.native?.apply_operation} .connection=${this.connection} .csrf=${this.directCsrf} .lines=${[...(this.state.last_details || []),
-              ...(this.view.native?.apply_status?.message ? [this.view.native.apply_status.message] : []),
-              ...((this.state.last_message && this.state.last_details?.at(-1) !== this.state.last_message)
-                ? [this.state.last_message] : [])]} .status=${this.state.last_status || "idle"}></ha-ops-log>
+            <ha-ops-log .writeWarnings=${this.view.native_live_write_warnings || []} .journal=${native?.apply_operation?.journal || native?.apply_status?.journal || []}
+              .operation=${native?.apply_operation} .applyOutcome=${native?.apply_status} .connection=${this.connection} .csrf=${this.directCsrf}
+              .lineContext=${JSON.stringify([this.state.last_action, this.state.last_run_at])} .lines=${[...(this.state.last_details || []),
+                ...((this.state.last_message && this.state.last_details?.at(-1) !== this.state.last_message)
+                  ? [this.state.last_message] : [])]} .status=${this.state.last_status || "idle"}></ha-ops-log>
           </section>
         </div>
+        <ha-ops-native-preview mode="changes" data-testid="change-list" .refreshState=${()=>this.loadHttpBaseline()}
+          .rollbackReceipt=${this.rollbackReceipt} .backendVersion=${this.backendVersion} .config=${native}
+          .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'changes')}></ha-ops-native-preview>
         ${this.state.active_operation?.phase === "recovery_required" ? html`
           <section class="card wide" role="alert" data-testid="operation-recovery">
             <h2>${t("heading.manual_recovery")}</h2>
@@ -1335,6 +1658,12 @@ class HaOpsApp extends LitElement {
         <section class="card wide"><h2>Direct HTTPS recovery</h2>
           ${this.directMode ? html`<p>Recovery transport only. Normal Git and tool actions are disabled. Reload obtains a fresh protected session; commands never replay.</p>` : html`<p>${this.view.direct_access?.message || 'Previously authorized browsers can use configured HTTPS recovery while Core is unavailable.'}</p><vaadin-button data-testid="direct-allow-browser" ?disabled=${!this.view.direct_access?.available || this.directBusy} @click=${this.allowDirectBrowser}>Allow this browser</vaadin-button>`}
         </section>
+        ${!this.directMode ? html`<ha-ops-native-preview mode="structure" data-testid="tracked-structure"
+          .backendVersion=${this.backendVersion} .config=${native} .blocked=${controlsBlocked}
+          .draftChanged=${dirty => {this.scopeDirty = dirty;}}
+          .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'structure')}></ha-ops-native-preview>
+        <ha-ops-native-preview mode="history" data-testid="git-history" .backendVersion=${this.backendVersion} .config=${native}
+          .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'history')}></ha-ops-native-preview>` : nothing}
       </main>
       <vaadin-confirm-dialog
         .opened=${this.confirmOpen}
@@ -1727,6 +2056,12 @@ class HaOpsApp extends LitElement {
     const base = Number(frame.base_revision);
     const revision = Number(frame.revision);
     if (revision <= this.revision) return;
+    // A full state frame can overtake the baseline installed by a large HTTP
+    // command. Applying it directly preserves an in-progress Review on this tab.
+    if (frame.state_complete === true) {
+      this.applyBaseline({...frame, state:frame.patch});
+      return;
+    }
     if (base !== this.revision) {
       this.replayPending = true;
       this.setConnection("replaying");

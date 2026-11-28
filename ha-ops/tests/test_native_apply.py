@@ -23,6 +23,53 @@ def apply_fixture(workflow,tmp_path):
     return ctx,w,root,remote,calls
 
 
+def test_directional_review_rejects_replaced_reverse_patch(apply_fixture):
+    ctx, workflow, root, _, _ = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    preview = command(ctx, 'native_preview', {'direction': 'apply'})['native_result']
+    raw = workflow.git._raw
+
+    def changed(command_args, **kwargs):
+        result = raw(command_args, **kwargs)
+        if command_args[:2] == ('diff', '-R') and command_args[-1] == path:
+            return result.replace(b'+name: git\n', b'+name: another intended effect\n')
+        return result
+
+    with mock.patch.object(workflow.git, '_raw', side_effect=changed):
+        refused = command(ctx, 'native_review_apply', {'selected': [path], 'preview_ticket': preview['ticket']})
+    assert not refused['ok'] and 'stale' in refused['message']
+    assert workflow.apply.reviewed is None
+    assert (root / path).read_text().startswith('name: live\n')
+    assert command(ctx, 'native_review_apply', {'selected': [path], 'preview_ticket': preview['ticket']})['ok']
+
+
+def test_live_write_warning_precedes_effect_and_survives_terminal_apply(apply_fixture):
+    from web import native_live_write_warnings
+    ctx, workflow, root, _, _ = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    preview = command(ctx, 'native_preview', {'direction': 'apply'})['native_result']
+    result = command(ctx, 'native_review_apply', {'selected': [path], 'preview_ticket': preview['ticket']})
+    assert result['ok'], result
+    assert native_live_write_warnings(ctx.read_state()) == []
+    raw = workflow.git._raw
+    observed = []
+
+    def observe(command_args, **kwargs):
+        if command_args[2:] == ('apply', '--binary', '-'):
+            marker, = native_live_write_warnings(ctx.read_state())
+            assert marker['active'] and marker['policy'] == 'apply'
+            assert (root / path).read_text().startswith('name: live\n')
+            observed.append(marker)
+        return raw(command_args, **kwargs)
+
+    with mock.patch.object(workflow.git, '_raw', side_effect=observe):
+        applied = command(ctx, 'native_apply', dict(review_id=result['native_result']['review_id'],
+                          metadata_ack=False, backup_ack=False, parents_ack=False))
+    assert applied['ok'], applied
+    assert len(observed) == 1
+    assert native_live_write_warnings(ctx.read_state()) == [dict(observed[0], active=False)]
+
+
 def test_ordinary_apply_failed_validation_explicit_rollback_preserves_current_compatible_edit_and_mode(apply_fixture):
     ctx,w,root,remote,calls=apply_fixture
     path=root/'homeassistant/configuration.yaml';omitted=root/'homeassistant/new.yaml';untouched=omitted.read_bytes();index=w._index()

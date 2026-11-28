@@ -11,6 +11,7 @@
     "@vaadin/checkbox": "25.2.8",
     "@vaadin/confirm-dialog": "25.2.8",
     "@vaadin/details": "25.2.8",
+    "@vaadin/grid": "25.2.8",
     "@vaadin/progress-bar": "25.2.8",
     "@vaadin/select": "25.2.8",
     "@vaadin/text-field": "25.2.8",

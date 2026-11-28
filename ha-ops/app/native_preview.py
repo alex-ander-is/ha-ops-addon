@@ -156,7 +156,7 @@ class NativePreview:
                 or fields[3] != b'0' or source_entry != (fields[1], fields[2])):
             raise PreviewFailure(reason)
 
-    def read(self, full_commit, exact_paths):
+    def read(self, full_commit, exact_paths, *, reverse=False):
         paths = tuple(sorted(set(path_bytes(path) for path in exact_paths)))
         if not paths:
             return PreviewResult(full_commit, (), ())
@@ -175,7 +175,7 @@ class NativePreview:
             for path in paths:
                 entries[path] = self._source_entry(full_commit, path)
                 self._check_index(path, entries[path])
-            options = PATCH_DIFF_OPTIONS
+            options = (('-R',) if reverse else ()) + PATCH_DIFF_OPTIONS
             raw_rows = []
             total_bytes = 0
             for path in paths:

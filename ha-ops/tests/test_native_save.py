@@ -41,6 +41,21 @@ def review(ctx,paths):
     return result['native_result']
 
 
+def test_directional_save_review_uses_frozen_selected_diff(save_fixture):
+    ctx, _, root, _ = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    preview = command(ctx, 'native_preview', {'direction': 'save'})
+    assert preview['ok'], preview
+    ticket = preview['native_result']['ticket']
+    payload = {'selected': [path], 'subject': 'Save selected fixture changes', 'preview_ticket': ticket}
+    accepted = command(ctx, 'native_review_save', payload)
+    assert accepted['ok'], accepted
+    assert [file['path'] for file in accepted['native_result']['files']] == [path]
+    (root / path).write_text('changed after Preview\n')
+    refused = command(ctx, 'native_review_save', payload)
+    assert not refused['ok'] and 'stale' in refused['message']
+
+
 def save(ctx,review,parents=True,scope=True):
     return command(ctx,'native_save',dict(review_id=review['review_id'],parents_ack=parents,scope_ack=scope))
 

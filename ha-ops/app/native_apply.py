@@ -266,6 +266,17 @@ class NativeApply:
         if patch:
             self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch,patch_io_limit=PATCH_LIMIT)
 
+    def _warn_live_write(self, ctx, record):
+        self._guard(ctx, record)
+        record['live_write_warning'] = dict(
+            operation_id=record['operation_id'], policy=record.get('write_policy', 'apply'),
+            at=datetime.now(timezone.utc).isoformat(),
+        )
+        ctx.operation_store.update_native_apply_operation(
+            record['operation_id'], record['generation'], record, record['generation'],
+        )
+        self._guard(ctx, record)
+
     def _capacity(self, ctx, record, sizes):
         # Both object/journal and every selected target filesystem need reserves.
         for path in [self.w.data,self.w.git.git_dir] + [self.w.git.root / p.rsplit('/',1)[0] for p in record['paths']]:
@@ -275,7 +286,7 @@ class NativeApply:
             if info.f_bavail * info.f_frsize < 8*1024*1024 + sizes*3 + len(record['parent_rows'])*max(info.f_frsize,4096)*3 or info.f_favail < (len(record['paths'])+len(record['parent_rows']))*3+32:
                 raise GitFailure('Insufficient blocks/inodes for Apply and recovery')
 
-    def review(self, ctx, selected):
+    def review(self, ctx, selected, display=None):
         self.clear_review()
         epoch=self.epoch;version=ctx.addon_version()
         if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(path,str) for path in selected) or len(set(selected))!=len(selected):
@@ -367,6 +378,11 @@ class NativeApply:
             app_target_sha256=hashlib.sha256(target_raw).hexdigest()
             if self._capture(selected)!=current or self._parent_states(parents)!=parents:raise GitFailure('App Review input changed')
             for row in parent_rows:row.update(target=None,changes={})
+        if display is not None:
+            digests = {path: hashlib.sha256(raw).hexdigest() for path, raw in zip(sorted(selected), patches)}
+            self.w.check_display_review(display, selected, rows, digests)
+            if self.w.display_binding(ctx.load_options(), generation, version) != display['binding']:
+                raise GitFailure('Preview is stale; run a fresh Preview.')
         record=dict(app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
@@ -610,6 +626,8 @@ class NativeApply:
                 if app_service.witness(ctx,record['paths'][0])!=record['app_service']:raise GitFailure('App binding changed before Stop')
                 if self._boundary_inputs(ctx,record)!=before:raise GitFailure('App authority changed before Stop')
                 self._app_readback(record)
+                self._warn_live_write(ctx, record)
+                self._app_readback(record)
         except Exception:
             lifecycle[action]['outcome']='never_sent'
             ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
@@ -648,6 +666,7 @@ class NativeApply:
         self._guard(ctx,record,recovery)
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
         proof=dict(ok=True,message=message,app_lifecycle=record['app_lifecycle'],snapshot=record['snapshot'],recovery_ref=record['ref'])
+        if record.get('live_write_warning'):proof['live_write_warning']=record['live_write_warning']
         ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
         # Keep the exact recovery ref reachable; no extra index or automatic cleanup.
 
@@ -747,6 +766,9 @@ class NativeApply:
         try:
             self._phase(ctx,record,'storage_'+action+'_intent')
             self._core_boundary(ctx,record,'running' if action=='stop' else 'stopped',check=check)
+            if action == 'stop':
+                self._warn_live_write(ctx, record)
+                self._core_boundary(ctx, record, 'running', check=check)
         except Exception:
             try:self._storage_outcome(ctx,record,action,'never_sent')
             except Exception:pass
@@ -898,6 +920,9 @@ class NativeApply:
         self._phase(ctx,record,'before_live_write')
         self._admit_capacity(ctx,record,sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes'])
         if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents:raise GitFailure('Prewrite snapshot became stale after wait')
+        self._warn_live_write(ctx, record)
+        if self._capture(record['paths'])!=current or self._parent_states(parents)!=parents:
+            raise GitFailure('Prewrite snapshot became stale before applying')
         if restore:return self._execute_restore(ctx,record,review)
         self._create_apply_parents(ctx,record)
         if not restore:self._check(review['patch'])
@@ -1437,6 +1462,7 @@ class NativeApply:
     def _storage_terminal(self,ctx,record,proof,worker):
         original=proof['message']
         proof=dict(proof,message=original+'. Private checkpoint cleanup pending; protected copies may remain.',private_checkpoint=dict(name=record['storage_tree']['name'],identity=record['storage_tree']['identity'],cleanup='pending'))
+        if record.get('live_write_warning'):proof['live_write_warning']=record['live_write_warning']
         ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
         try:
             StorageTree(ctx,record).cleanup()
@@ -1498,6 +1524,7 @@ class NativeApply:
             if not recovery:
                 record['journal'].append(dict(at=datetime.now(timezone.utc).isoformat(),phase='core_ready'))
         proof=dict(ok=True,message=message,snapshot=record['snapshot'],recovery_ref=record['ref'],journal=record.get('journal',[]))
+        if record.get('live_write_warning'):proof['live_write_warning']=record['live_write_warning']
         if record.get('storage_lifecycle'):proof['storage_lifecycle']=dict(record['storage_lifecycle'])
         if record.get('lifecycle'):proof['lifecycle']=dict(record['lifecycle'])
         if record.get('reboot'):proof['reboot']=dict(record['reboot'])

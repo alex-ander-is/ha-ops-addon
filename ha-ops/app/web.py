@@ -459,6 +459,21 @@ def native_snapshot(ctx, options):
     return snapshot
 
 
+def native_live_write_warnings(state):
+    active = state.get('active_operation') or {}
+    warnings = {}
+    for record in (state.get('command_records') or {}).values():
+        if record.get('command') == 'native_apply' and record.get('status') == 'terminal':
+            marker = (record.get('result') or {}).get('live_write_warning')
+            if marker:
+                warnings[record['command_id']] = dict(marker, active=False)
+    if active.get('command') == 'native_apply':
+        marker = (active.get('evidence') or {}).get('live_write_warning')
+        if marker:
+            warnings[active['command_id']] = dict(marker, active=True)
+    return sorted(warnings.values(), key=lambda row: row['at'])
+
+
 def _snapshot_payload(ctx):
     if hasattr(ctx, "debug_snapshot"):
         payload = ctx.debug_snapshot()
@@ -536,6 +551,7 @@ def _snapshot_payload(ctx):
         "view": {
             "direct_access": {"available": getattr(ctx,"direct_channel",None) is not None, "message": getattr(ctx,"direct_error","Direct HTTPS recovery is disabled.")},
             "native": native_snapshot(ctx, options) if hasattr(ctx, "native_workflow") else None,
+            "native_live_write_warnings": native_live_write_warnings(ctx.read_state()),
             "branch": str(options.get("repo_branch") or "main"),
             "auth_mode": auth_mode,
             "git_access": git_access,
@@ -565,7 +581,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 {"ok": False, "message": message or state_store.READINESS_BLOCKED_MESSAGE},
             )
 
-    if command == "native_folders":
+    if command in {"native_folders", "native_tree", "native_preview_file"}:
         try:
             ctx.assert_repaired_for_current_preview_read("native folders")
         except RuntimeError as error:
@@ -575,7 +591,14 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             release_action_slot(ctx, locked)
             return command_result(False, "Another command is active or requires recovery", status=409)
         try:
-            return command_result(True, folders=ctx.native_workflow.folders(body.get("path")))
+            workflow = ctx.native_workflow
+            if command == "native_tree":
+                return command_result(True, **workflow.tree(body.get('path'), body['page'], body['page_size']))
+            if command == "native_preview_file":
+                return command_result(True, **workflow.preview_file(
+                    ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(),
+                    body.get('ticket'), body.get('direction'), body.get('path')))
+            return command_result(True, folders=workflow.folders(body.get("path")))
         except Exception as error:
             return command_result(False, str(error), status=409)
         finally:
@@ -678,11 +701,15 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             ctx.update_command(command_id, "running")
             workflow = ctx.native_workflow
             if command == "native_review_save":
-                if set(envelope_payload) != {"selected", "subject"}:
+                if set(envelope_payload) not in ({"selected", "subject"}, {"selected", "subject", "preview_ticket"}):
                     raise ValueError("Selected files and commit subject required")
                 workflow.apply.clear_review()
-                result = workflow.save.review(ctx.load_options(), envelope_payload["selected"], envelope_payload["subject"],
-                                              ctx.read_state().get("operation_generation"), ctx.addon_version())
+                options = ctx.load_options()
+                version = ctx.addon_version()
+                display = ({"display": workflow.display_preview(options, generation, version,
+                            envelope_payload["preview_ticket"], "save")} if "preview_ticket" in envelope_payload else {})
+                result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
+                                              ctx.read_state().get("operation_generation"), version, **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
@@ -691,9 +718,12 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     if set(envelope_payload)!={"commit","selected"}:raise ValueError("Exact historical commit and selected paths required")
                     result=workflow.history.review(ctx,envelope_payload["commit"],envelope_payload["selected"])
             elif command == "native_review_apply":
-                if set(envelope_payload) != {"selected"}: raise ValueError("Exact selected Apply files required")
+                if set(envelope_payload) not in ({"selected"}, {"selected", "preview_ticket"}):
+                    raise ValueError("Exact selected Apply files required")
                 workflow.save.clear_review()
-                result = workflow.apply.review(ctx,envelope_payload["selected"])
+                display = ({"display": workflow.display_preview(ctx.load_options(), generation, ctx.addon_version(),
+                            envelope_payload["preview_ticket"], "apply")} if "preview_ticket" in envelope_payload else {})
+                result = workflow.apply.review(ctx, envelope_payload["selected"], **display)
             elif command == "native_apply":
                 result = workflow.apply.execute(ctx,envelope_payload,command_id)
             elif command in {'native_verify_apply','native_reboot_host'}:
@@ -711,6 +741,11 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 result = workflow.save.inspect(ctx, ctx.load_options(), envelope_payload["operation_id"])
             elif command == "native_confirm_selection":
                 result = workflow.confirm(envelope_payload)
+            elif command == "native_preview" and envelope_payload:
+                if set(envelope_payload) != {"direction"}:
+                    raise ValueError("Exact Preview direction required")
+                workflow.save.clear_review(); workflow.apply.clear_review()
+                result = workflow.preview_summary(ctx.load_options(), generation, ctx.addon_version(), envelope_payload["direction"])
             else:
                 if envelope_payload:
                     raise ValueError("This native command accepts no payload options")
@@ -783,7 +818,7 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/native-folders", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = ("/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
@@ -820,6 +855,7 @@ def ws_state_frames(ctx, base_revision=None):
             "base_revision": int(base_revision),
             "revision": revision,
             "patch": state,
+            "state_complete": True,
             "readiness": snapshot.get("readiness", {}),
             "backend_version": snapshot.get("backend_version"),
             "schema_version": snapshot.get("schema_version"),
@@ -970,6 +1006,23 @@ def create_handler(ctx):
                 path = parse_qs(parsed.query).get("path", [None])[0]
                 result = dispatch_command(ctx, "native_folders", {"path": path})
                 self.send_json(result, status=int(result.pop("status", 200 if result.get("ok") else 409)))
+                return
+            if route in {"/native-tree", "/native-preview-file"}:
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                fields = {'path', 'page', 'page_size'} if route == "/native-tree" else {'ticket', 'direction', 'path'}
+                required = fields - {'path'} if route == "/native-tree" else fields
+                if not required <= query.keys() or not query.keys() <= fields or any(len(v) != 1 for v in query.values()):
+                    self.send_json(command_result(False, 'Exact read parameters required'), status=400)
+                    return
+                body = {key: values[0] for key, values in query.items()}
+                if route == "/native-tree":
+                    try:
+                        body.update(page=int(body['page']), page_size=int(body['page_size']))
+                    except ValueError:
+                        self.send_json(command_result(False, 'Invalid tree page'), status=400)
+                        return
+                result = dispatch_command(ctx, route[1:].replace('-', '_'), body)
+                self.send_json(result, status=result.pop("status", 200 if result.get("ok") else 409))
                 return
             if route == "/health":
                 self.send_response(200)

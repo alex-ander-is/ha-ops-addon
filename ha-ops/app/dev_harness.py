@@ -840,9 +840,9 @@ class NativeHarnessWorkflow(NativeWorkflow):
         self.controller.wait_native("native_confirm_selection")
         return super().confirm(payload)
 
-    def preview(self, options=None, exact_paths=None):
+    def preview(self, options=None, exact_paths=None, **display):
         self.controller.wait_native("native_preview")
-        return super().preview(options, exact_paths=exact_paths)
+        return super().preview(options, exact_paths=exact_paths, **display)
 
 
 def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):

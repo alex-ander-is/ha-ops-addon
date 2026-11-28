@@ -92,11 +92,11 @@ const css = () => '', html = () => '', nothing = null;
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert 'Raw Git patch: ${file.path}' in component
-    assert "<pre>${file.patch || 'No content patch.'}</pre>" in component
+    assert ">${file.patch || 'No content patch.'}</pre>" in component
     assert 'unsafeHTML' not in component
     assert 'last_preview_paths' not in component
     assert 'last_save_preview_paths' not in component
-    assert "this.act('native_preview')" in component
+    assert ".act('native_preview', {direction})" in source
     assert 'background:#e9ecef' in component
     for token in ('--ha-card-bg', '--ha-text', '--ha-border', '--ha-code-bg', '--ha-muted'):
         assert token in component
@@ -107,6 +107,142 @@ const css = () => '', html = () => '', nothing = null;
     assert 'data-testid="native-rollback-apply"' in component
     assert 'native_save' in component and 'Publish reviewed Save?' in component
     assert 'parents_ack:this.parentsAck' in component and 'scope_ack:this.scopeAck' in component
+
+
+def test_lazy_file_response_is_ignored_after_preview_direction_changes():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert = require('node:assert/strict');
+class LitElement {}
+const css = () => '', html = () => '', nothing = null;
+const baseUrl = () => 'http://127.0.0.1/';
+let settle;
+globalThis.fetch = () => new Promise(resolve => { settle = resolve; });
+""" + component + """
+(async () => {
+  const component = new HaOpsNativePreview();
+  const path = 'homeassistant/configuration.yaml';
+  component.result = {ticket:'old', intent:'apply', patches:[{path}]};
+  component.expandFile(path, true);
+  const inFlight = component.detailQueue;
+  await Promise.resolve();
+  component.result = {ticket:'new', intent:'save', patches:[{path}]};
+  settle({ok:true, json:async () => ({ok:true, ticket:'old', intent:'apply', file:{path, patch:'old'}})});
+  await inFlight;
+  assert.equal(component.fileDetails.size, 0);
+  assert.equal(component.selectedFiles.size, 0);
+  assert.equal(component.openFiles.size, 0);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_obsolete_reads_release_tree_and_diff_queues_without_stale_updates():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert = require('node:assert/strict');
+class LitElement {}
+const css = () => '', html = () => '', nothing = null;
+const baseUrl = () => 'http://127.0.0.1/';
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const reply = data => ({ok:true, json:async () => ({ok:true, ...data})});
+""" + component + """
+(async () => {
+  const tree = new HaOpsNativePreview();
+  const params = {page:0, pageSize:50};
+  const shown = [];
+  let initial, rootSignal;
+  fetch = (_url, {signal}) => {
+    rootSignal = signal;
+    return new Promise(resolve => { initial = resolve; });
+  };
+  tree.provideTree(params, items => shown.push(items));
+  await flush();
+  tree.renderRoot = {querySelector: () => ({clearCache: () => tree.provideTree(params, items => shown.push(items))})};
+  fetch = async () => reply({items:[{path:'fresh'}], size:1});
+  tree.refreshTree();
+  await tree.treeQueue;
+  assert(rootSignal.aborted);
+  assert.deepEqual(shown, [[{path:'fresh'}]]);
+  initial(reply({items:[{path:'obsolete'}], size:1}));
+  await flush();
+  assert.deepEqual(shown, [[{path:'fresh'}]]);
+
+  const diff = new HaOpsNativePreview();
+  const paths = ['homeassistant/a.yaml', 'homeassistant/b.yaml'];
+  diff.result = {ticket:'preview', intent:'apply', patches:paths.map(path => ({path}))};
+  let oldFile, fileSignal;
+  fetch = async (url, {signal}) => {
+    const path = url.searchParams.get('path');
+    if (path === paths[0]) {
+      fileSignal = signal;
+      return new Promise(resolve => { oldFile = resolve; });
+    }
+    return reply({ticket:'preview', intent:'apply', file:{path, patch:'fresh'}});
+  };
+  diff.expandFile(paths[0], true);
+  await flush();
+  diff.expandFile(paths[0], false);
+  diff.expandFile(paths[1], true);
+  await diff.detailQueue;
+  assert(fileSignal.aborted);
+  assert.equal(diff.fileDetails.get(paths[1]).file.patch, 'fresh');
+  oldFile(reply({ticket:'preview', intent:'apply', file:{path:paths[0], patch:'obsolete'}}));
+  await flush();
+  assert.equal(diff.fileDetails.has(paths[0]), false);
+
+  const setTimer = setTimeout;
+  try {
+    globalThis.setTimeout = callback => setTimer(callback, 5);
+    fetch = () => new Promise(() => {});
+    const failure = await diff.readNativeJson(new URL(baseUrl()), new AbortController(), 'timed out').catch(error => error.message);
+    assert.equal(failure, 'timed out');
+  } finally {
+    globalThis.setTimeout = setTimer;
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_write_marker_remains_between_preparation_and_validation():
+    source = SOURCE.read_text()
+    log = source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script = """
+const assert = require('node:assert/strict');
+class LitElement {}
+const css = () => '', html = () => '', nothing = null;
+""" + log + """
+const page = new HaOpsLog();
+page.writeWarnings = [{operation_id:'old', at:'2026-11-27T19:00:00.000Z', active:false}];
+page.lineContext = 'previous command';
+page.lines = ['previous completed'];
+const snapshot = () => page.willUpdate();
+const visible = () => page.logEntries.map(entry => entry.warning?.operation_id || entry.text);
+snapshot();
+page.applyOutcome = {command_id:'new', message:'Apply validated'};
+page.journal = [
+  {at:'2026-11-28T19:00:00.001Z', phase:'backup_ready'},
+  {at:'2026-11-28T19:00:00.003Z', phase:'file_validation'}
+];
+page.writeWarnings = [...page.writeWarnings, {operation_id:'new', at:'2026-11-28T19:00:00.002Z', active:false}];
+page.lineContext = 'native Apply';
+page.lines = [];
+snapshot();
+snapshot();
+assert.deepEqual(visible(), ['previous completed', '2026-11-28T19:00:00.001Z Apply: backup ready',
+  'new', '2026-11-28T19:00:00.003Z Apply: file validation', 'Apply validated']);
+page.applyOutcome = null; page.journal = []; page.writeWarnings = [];
+snapshot();
+assert.equal(visible().filter(row => row === 'new').length, 1);
+assert.equal(visible().length, 5);
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_native_history_restore_lifecycle_uses_server_review_and_drops_stale_responses():

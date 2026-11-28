@@ -112,11 +112,13 @@ For rendered verification, start `python3 ha-ops/dev_harness.py --port 0
 Shared Playwright MCP in headless mode. Reuse the MCP-owned initial blank and
 record session/tab IDs. Open only the task's fixture URL and perform:
 
-1. Verify unconfirmed selection and disabled Git Preview. Refresh Git Source.
+1. Verify unconfirmed selection and both disabled Preview actions. Refresh Git
+   Source in Tracked Structure.
 2. Expand `homeassistant`, check its recursive checkbox, then uncheck the inherited
    `.storage` checkbox. Verify the parent becomes mixed and child is unchecked.
    Confirm Selection and review the exact include/exclude configuration.
-3. Run Git Preview. Expand a raw patch and inspect actual Git source/live
+3. Run Preview HA to Git or Preview Git to HA. Open one file, then expand its
+   raw patch and inspect actual Git source/live
    changes, full source OID, numeric UID/GID/four-digit modes, and unavailable
    historical metadata. Confirm native output creates no legacy approval paths.
 4. Change a folder draft: the result clears and Preview disables until Confirm.
@@ -138,6 +140,32 @@ removed. Preserve screenshots and result evidence outside release inputs.
 No live HA, real credentials, production network, App image qualification or
 native Save/Apply is covered by this local pilot.
 
+## Directional Preview and Apply log
+
+Start a fresh local harness with `python3 ha-ops/dev_harness.py --port 0
+--print-json`. Populate the printed disposable fixture root with 36 empty
+directories before opening its ingress URL in an owned Shared Playwright MCP tab.
+
+```sh
+for index in $(seq -w 1 36); do
+  mkdir "$fixture_root/homeassistant/scroll-proof-$index"
+done
+```
+
+Use the harness JSON `root` value for `fixture_root`.
+Pass the contents of [directional-preview.mjs](directional-preview.mjs) as the
+`code` argument to `browser_run_code`. This test accepts a loopback harness
+with the development diagnostics endpoint.
+
+The test uses the shipped App and its disposable Git and YAML fixtures. It
+checks disabled Preview actions and their warning, one-level Tree Grid requests
+virtual scrolling and draft retention on refresh, separate Preview directions,
+one-file lazy diff, numeric metadata, selection by keyboard, cancellation,
+History invalidation of Apply Review, and a single recovery link before validation
+that remains after Apply and same-page reconnect. The harness Supervisor is
+simulated. Shut down only the harness you started and close only your owned
+MCP tabs.
+
 ### Native intraline and local file choices
 
 Use the same actual App + Shared MCP flow above. Extend only the owned disposable
@@ -145,13 +173,14 @@ fixture with a line containing several separated edits, literal script/marker
 text, valid same-source numeric metadata for a metadata-only file, and deleted,
 binary, new and unchanged files. Refresh source and confirm the folder scope.
 
-Verify all eligible file rows remain visible, including empty content patches.
+Verify eligible changed rows remain visible, including changes to metadata
+with empty content patches.
 Git intraline fragments must show several added/removed spans without executing
 markup; binary/newline-only/unsupported presentation must retain an honest raw
 patch fallback. Expand **Raw Git patch: path** and **Associated parent metadata
 (observation only)** and inspect exact numeric values and missing history.
 
-All **Select file: path** controls start unchecked. Choose a content-changing
+All **Include preview file path** controls start unchecked. Choose a content-changing
 file and a metadata-only file: inspect the local selected count, unchanged folder
 configuration, unchanged empty legacy approval paths, and zero HTTP/WebSocket
 traffic from those toggles. Evidence is never filtered by file choice. Test a
