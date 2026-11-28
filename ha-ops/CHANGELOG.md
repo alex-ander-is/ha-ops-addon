@@ -2,6 +2,13 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.1
+
+Stabilize Preview and Restore verification on Linux
+
+- Exercise the 8 MiB raw Preview patch limit independently of word display.
+- Verify that Restore rejects a file replaced with a distinct inode.
+
 ## 3.0.0
 
 Move HA Ops to a native Git workflow.
