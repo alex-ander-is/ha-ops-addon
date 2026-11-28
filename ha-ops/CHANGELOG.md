@@ -2,6 +2,15 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.2
+
+Restore the directional Preview workflow
+
+- Put the header and operation log first and bring back Preview HA to Git and Preview Git to HA.
+- Browse tracked folders in a separate paged tree with lazy expansion, short names, and selection preserved on refresh.
+- Load each file diff and its metadata from the collapsed Change List on demand.
+- Add contextual access-recovery help to the log once an Apply or Restore is accepted.
+
 ## 3.0.1
 
 Stabilize Preview and Restore verification on Linux
