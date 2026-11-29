@@ -1,5 +1,10 @@
 # 2026-11-29
 
+- 11. [TODO] Improve folder configuration lists and dialog scrolling in 3.0.7
+  - Render **Include** and **Exclude** as h3 headings. Keep each path monospaced and put one path on each line.
+  - Use the same headings and path formatting in **Confirm folder configuration**.
+  - Limit the confirmation dialog height to the viewport. When its content exceeds the available height, provide a vertical scrollbar and scrolling within the dialog, including for long path lists.
+
 - 10. [TODO] Show folder and file sizes in Tracked Structure in 3.0.7
 
 - 9. [TODO] Make Tracked Structure easier to read in 3.0.6
