@@ -36,8 +36,8 @@ async (page) => {
     await node('homeassistant').waitFor();
     const grid = structure.getByTestId('native-folders');
     check(await grid.evaluate(element => [...element.querySelectorAll('vaadin-grid-column')]
-      .map(column => column.header).join(',') === 'Name,Details,Track'),
-      'The Details column is immediately before the tracking checkboxes');
+      .map(column => column.header).join(',') === 'Name,Details,Size,Track'),
+      'The columns are Name, Details, Size, and Track');
     const icon = path => node(path).locator('svg');
     check(await icon('homeassistant').getAttribute('data-tree-icon') === 'mdi:folder',
       'The MDI folder icon renders with the name');

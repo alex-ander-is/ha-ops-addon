@@ -989,7 +989,7 @@ class HaOpsNativePreview extends LitElement {
         for (const item of value.items) items.set(item.path, item);
         this.treeBranches = new Map(this.treeBranches).set(path, {...branch, items:[...items.values()], size:value.size, pages:page + 1, loading:false, error:null, refreshFailed:false, stale:false});
       } catch (error) {
-        if (current()) this.treeBranches = new Map(this.treeBranches).set(path, {...branch, loading:false, error:error.message, refreshFailed:replacing});
+        if (current()) this.treeBranches = new Map(this.treeBranches).set(path, {...branch, items:branch.items.map(item => this.staleSizeRow(item)), loading:false, error:error.message, refreshFailed:replacing});
       } finally {
         if (current() && this.treeRead === controller) this.treeRead = null;
       }
@@ -1014,7 +1014,7 @@ class HaOpsNativePreview extends LitElement {
     if (epoch !== this.treeEpoch) return;
     const branch = this.treeBranches.get(path);
     if (branch?.error && replacing && before?.items.length) {
-      this.treeBranches = new Map(this.treeBranches).set(path, {...before, loading:false, error:branch.error, stale:true, refreshFailed:true, items:before.items.map(item => ({...item,index:'Git index unavailable'}))});
+      this.treeBranches = new Map(this.treeBranches).set(path, {...before, loading:false, error:branch.error, stale:true, refreshFailed:true, items:before.items.map(item => this.staleTreeRow(item))});
     }
     if (branch && !branch.error && !branch.stale && branch.pages * 50 >= branch.size) this.pruneTreeBranch(path, branch);
     if (!cascade || !this.treeExpanded.has(path) || branch?.error) return;
@@ -1054,7 +1054,7 @@ class HaOpsNativePreview extends LitElement {
     globalThis.document?.addEventListener('focusin', watch);
     this.resetTreeReads(); const epoch = this.treeEpoch;
     this.treeRefreshing = true;
-    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, {...branch, stale:true, items:branch.items.map(item => ({...item,index:'Git index unavailable'}))}]));
+    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, {...branch, stale:true, items:branch.items.map(item => this.staleTreeRow(item))}]));
     this.treeInventory = {complete:false}; this.treeExtents = extents;
     const reload = path => this.restoreTreeBranch(path, true, false);
     try {
@@ -1100,7 +1100,26 @@ class HaOpsNativePreview extends LitElement {
     this.treeRead = null;
     this.treeQueue = Promise.resolve();
     this.treeRefreshing = false;
-    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, branch.loading ? {...branch, loading:false, request:null, error:'Read interrupted. Retry loading this branch.'} : branch]));
+    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, branch.loading ? {...branch, loading:false, request:null, stale:true, items:branch.items.map(item => this.staleTreeRow(item)), error:'Read interrupted. Retry loading this branch.'} : branch]));
+  }
+  staleSizeRow(item) {
+    return {...item, size_info:{bytes:null,status:'unavailable',reason:'Refresh required; previous size is stale'}};
+  }
+  staleTreeRow(item) {
+    return {...this.staleSizeRow(item), index:'Git index unavailable'};
+  }
+  treeSize(row) {
+    if (row.kind === 'continuation') return '';
+    const info = row.size_info;
+    if (info?.status === 'not_applicable') return 'Not counted';
+    if (!['complete','partial'].includes(info?.status) || !Number.isSafeInteger(info.bytes) || info.bytes < 0) return 'Size unavailable';
+    let value = info.bytes, unit = 0;
+    const units = ['B','KB','MB','GB'];
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${info.status === 'partial' ? 'Partial: ' : ''}${unit ? value.toFixed(1) : value} ${units[unit]}`;
+  }
+  treeSizeReason(row) {
+    return typeof row.size_info?.reason === 'string' ? row.size_info.reason.slice(0,160) : 'Observed logical size unavailable';
   }
   treeDetails(row) {
     if (row.kind === 'continuation') return row.error || '';
@@ -1421,6 +1440,7 @@ class HaOpsNativePreview extends LitElement {
         <vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
         <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
       </div>
+      <p>Observed sizes include all regular files, including ignored files; 1 KB = 1,024 B. Links are not counted.</p>
       <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
       ${rootError ? html`<p role="alert" class="error">${rootError}</p>` : nothing}
       <vaadin-grid id="native-folders" data-testid="native-folders" aria-label="Tracked folder structure"
@@ -1429,6 +1449,9 @@ class HaOpsNativePreview extends LitElement {
           .renderer=${this.treeName}></vaadin-grid-column>
         <vaadin-grid-column header="Details" flex-grow="1" width="110px"
           ${columnBodyRenderer(row => html`<span class="muted tree-reason" data-reason-path=${row.path}>${this.treeDetails(row)}</span>`, [this.treeInventory])}></vaadin-grid-column>
+        <vaadin-grid-column header="Size" flex-grow="0" width="90px"
+          ${columnBodyRenderer(row => row.kind === 'continuation' ? nothing : html`<span class="tree-reason" data-size-path=${row.path}
+            title=${this.treeSizeReason(row)} aria-label=${`${this.treeSize(row)}${this.treeSizeReason(row) ? ' · ' + this.treeSizeReason(row) : ''}`}>${this.treeSize(row)}</span>`, [])}></vaadin-grid-column>
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>

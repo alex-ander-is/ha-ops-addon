@@ -799,6 +799,10 @@ class DevHarnessContext(app_context.AppContext):
                 'homeassistant/nested/excluded/file.yaml': 'excluded fixture',
                 'homeassistant/nested/excluded/reincluded/file.yaml': 'reincluded fixture',
                 'homeassistant/wide/zz-directory/grandchild.yaml': 'lazy grandchild',
+                'homeassistant/size_complete/normal.yaml': 'data',
+                'homeassistant/size_complete/ignored.tmp': 'ignored',
+                'homeassistant/size_complete/.storage/auth': 'secret',
+                'homeassistant/size_complete/.gitignore': '*.tmp\n',
             }
             for slug in ('07ef30c0_ha_ops', '9336c2b0_zigbee2mqtt', '61804cda_zigbee2mqtt'):
                 fixtures['addon_configs/' + slug + '/options.json'] = '{"synthetic":true}'
@@ -806,6 +810,9 @@ class DevHarnessContext(app_context.AppContext):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(value)
+            (root / 'homeassistant/size_empty').mkdir(exist_ok=True)
+            (root / 'homeassistant/size_zero').touch()
+            (root / 'homeassistant/size_partial' / Path(*(['deep'] * 34))).mkdir(parents=True, exist_ok=True)
             for index in range(2001):
                 (root / 'homeassistant/wide' / f'item-{index:04}.yaml').touch()
             if not getattr(self, 'tree_fixture_seeded', False):

@@ -13,6 +13,7 @@ async (page) => {
     const node = path => panel.locator(`vaadin-grid-tree-toggle[data-tree-path="${path}"]:visible`);
     const track = path => panel.locator(`vaadin-checkbox[data-track-path="${path}"]:visible`);
     const details = path => panel.locator(`[data-reason-path="${path}"]:visible`);
+    const size = path => panel.locator(`[data-size-path="${path}"]:visible`);
     const expand = async path => {
       await node(path).waitFor();
       if (!await node(path).evaluate(el => el.expanded)) await node(path).click();
@@ -24,12 +25,14 @@ async (page) => {
     };
     await node('homeassistant').waitFor();
     check(await grid.evaluate(el => el.allRowsVisible && Array.isArray(el.items) && el.dataProvider === el._arrayDataProvider), 'Use allRowsVisible with explicit items');
-    check(await grid.evaluate(el => [...el.querySelectorAll('vaadin-grid-column')].map(col => col.header).join(',') === 'Name,Details,Track'), 'Details header');
+    check(await grid.evaluate(el => [...el.querySelectorAll('vaadin-grid-column')].map(col => col.header).join(',') === 'Name,Details,Size,Track'), 'Details header');
     check((await details('addon_configs/9336c2b0_zigbee2mqtt').innerText()).includes('Zigbee2MQTT · Running'), 'Running exact slug');
     check((await details('addon_configs/61804cda_zigbee2mqtt').innerText()).includes('Zigbee2MQTT · Stopped'), 'Stopped same-name exact slug');
     await expand('homeassistant');
     if (!await track('homeassistant').evaluate(el => el.checked)) await track('homeassistant').locator('input').press('Space');
     await expand('homeassistant/.storage');
+    check(/^(?:[0-9.]+ (?:B|KB|MB|GB)|Partial: [0-9.]+ (?:B|KB|MB|GB)|Size unavailable)$/.test(await size('homeassistant').innerText()), 'Observed folder size has explicit units/status');
+    check(/^[0-9.]+ (?:B|KB|MB|GB)$/.test(await size('homeassistant/.storage/core.config').innerText()), 'Ordinary file size renders with chosen units');
     const eligible = track('homeassistant/.storage/core.config');
     const protectedBox = track('homeassistant/.storage/auth');
     check(await eligible.evaluate(el => el.checked && el.disabled), 'Eligible file inherits selected folder and remains read-only');

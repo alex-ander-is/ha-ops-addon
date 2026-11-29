@@ -679,9 +679,9 @@ const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
  fetch=async()=>reply({path,page:0,page_size:50,size:75,items:Array.from({length:50},(_,i)=>row(i))});
  await n.loadBranch(path);const first=n.treeBranches.get(path).items;
  fetch=async()=>{throw Error('temporary');};await n.loadBranch(path,true);
- assert.equal(n.treeBranches.get(path).error,'temporary');assert.deepEqual(n.treeBranches.get(path).items,first);
+ assert.equal(n.treeBranches.get(path).error,'temporary');assert.deepEqual(n.treeBranches.get(path).items,first.map(item=>n.staleSizeRow(item)));
  fetch=async()=>reply({path:'wrong',page:1,page_size:50,size:75,items:[row(50)]});await n.loadBranch(path,true);
- assert.match(n.treeBranches.get(path).error,/Invalid folder page/);assert.deepEqual(n.treeBranches.get(path).items,first);
+ assert.match(n.treeBranches.get(path).error,/Invalid folder page/);assert.deepEqual(n.treeBranches.get(path).items,first.map(item=>n.staleSizeRow(item)));
  // Directory churn can repeat a path; keep unique stable rows, while the page
  // offset (rather than deduplicated count) still ends explicit pagination.
  fetch=async()=>reply({path,page:1,page_size:50,size:75,items:Array.from({length:25},(_,i)=>row(i+49))});await n.loadBranch(path,true);
@@ -820,3 +820,44 @@ const renderLit=(_template,root)=>{if(root.cell&&!root.toggle)root.toggle=new To
 """
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
+
+
+def test_tree_size_units_invalid_metadata_and_stale_refresh_lifecycle():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=()=>'',nothing=null,baseUrl=()=> 'http://127.0.0.1/';
+const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();
+ const row=(bytes,status='complete')=>({path:'homeassistant',name:'homeassistant',kind:'directory',hasChildren:true,eligible:true,size_info:{bytes,status,reason:''}});
+ for(const [bytes,expected] of [[0,'0 B'],[1023,'1023 B'],[1024,'1.0 KB'],[1024**2,'1.0 MB'],[1024**3,'1.0 GB'],[1024**4,'1024.0 GB']])assert.equal(n.treeSize(row(bytes)),expected);
+ assert.equal(n.treeSize(row(0,'partial')),'Partial: 0 B');assert.equal(n.treeSize(row(1536,'partial')),'Partial: 1.5 KB');
+ for(const value of [-1,NaN,Infinity,'1024',null,1.5,Number.MAX_SAFE_INTEGER+1])assert.equal(n.treeSize(row(value)),'Size unavailable');
+ assert.equal(n.treeSize(row(0,'unavailable')),'Size unavailable');assert.equal(n.treeSize(row(null,'not_applicable')),'Not counted');
+ assert.equal(n.treeSize({kind:'continuation'}),'');assert.equal(n.treeSize({kind:'file'}),'Size unavailable');
+ assert.equal(n.treeSizeReason({...row(1),size_info:{reason:'x'.repeat(200)}}).length,160);
+ const fresh=bytes=>({path:'',page:0,page_size:50,size:1,items:[row(bytes)],inventory:{complete:true,addons:{}}});
+ fetch=async()=>reply(fresh(1024));await n.loadBranch('');assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'1.0 KB');
+ let release;
+ fetch=()=>new Promise(resolve=>{release=resolve;});const refreshing=n.refreshTree();await flush();
+ assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'Size unavailable');
+ release(reply(fresh(2048)));await refreshing;assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'2.0 KB');
+ fetch=async()=>{throw Error('temporary');};await n.refreshTree();
+ assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'Size unavailable');assert.match(n.treeBranches.get('').items[0].size_info.reason,/stale/);
+ fetch=async()=>reply(fresh(4096));await n.refreshTree();assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'4.0 KB');
+ let old;
+ fetch=()=>new Promise(resolve=>{old=resolve;});const obsolete=n.refreshTree();await flush();n.resetTreeReads();
+ fetch=async()=>reply(fresh(8192));await n.refreshTree();old(reply(fresh(999999)));await obsolete;await flush();
+ assert.equal(n.treeSize(n.treeBranches.get('').items[0]),'8.0 KB');
+ const stale=n.staleTreeRow(row(123));assert.equal(stale.path,'homeassistant');assert.equal(stale.size_info.bytes,null);assert.equal(stale.size_info.status,'unavailable');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert 'header="Size"' in component
+    assert 'data-size-path=${row.path}' in component
+    assert 'title=${this.treeSizeReason(row)}' in component

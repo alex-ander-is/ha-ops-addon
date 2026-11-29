@@ -13,6 +13,7 @@ import time
 from native_git import NativeGit, GitFailure, PATCH_RESULT_LIMIT
 from native_auth import validate_ssh_remote
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
+from native_sizes import NativeSizes, SizeBudget
 from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue
 from native_preview import NativePreview, _observe, _records
 from native_metadata import Manifest, Record, capture, _parents
@@ -148,7 +149,9 @@ class NativeWorkflow:
     def tree(self, path, page, page_size, deadline=None):
         if type(page) is not int or type(page_size) is not int or page < 0 or not 1 <= page_size <= 100:
             raise ValueError('Invalid tree page')
+        deadline = deadline if deadline is not None else time.monotonic() + 6
         entries, total = self.paths.tree_page(path, page * page_size, page_size)
+        sizes = NativeSizes(self.paths.root, SizeBudget(deadline=deadline - 1))
         rows = []
         for entry in entries:
             selectable = entry.selectable and entry.kind == 'directory'
@@ -169,7 +172,12 @@ class NativeWorkflow:
             if policy:
                 reason = 'Excluded by policy · ' + policy
             rows.append(dict(asdict(entry), eligible=eligible, selectable=selectable, reason=reason, hasChildren=has_children))
-        self._tree_index(rows, deadline or time.monotonic() + 6)
+        for row in rows:
+            try:
+                row['size_info'] = sizes.observe(row['path'])
+            except (InvalidPath, UnicodeError):
+                row['size_info'] = dict(bytes=None, status='unavailable', reason='Unsupported size path')
+        self._tree_index(rows, deadline)
         return dict(items=rows, size=total)
 
     def _tree_index(self, rows, deadline):

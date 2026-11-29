@@ -67,6 +67,46 @@ basenames, exact installed slugs and real ordinary Git index, with unchanged
 index identity/bytes/mode; see the qualification ledger. The full repository
 suite remains the pre-push gate, rather than a repeated developer iteration.
 
+## Observed Tracked Structure sizes
+
+The additive row `size_info` reports logical lengths of ordinary files and the
+recursive sum for a directory. Totals include Git-ignored and policy-protected
+ordinary names, including metadata beneath `.storage` and `.cloud`; tracking and
+content-access policy stays independent. Hardlinks count once per pathname and
+sparse files use logical length, not allocated blocks. Links, sockets, FIFOs and
+devices are not counted. No ordinary-file contents are opened by this observer.
+
+One streaming descriptor-safe budget serves the entire returned tree page:
+10,000 entry observations, depth 32 and at most 0.5 seconds of cooperative work,
+also clamped to the existing request deadline with diagnostic reserve. No
+per-folder fresh budget, large child list, background worker or persistent cache
+is introduced. Directory identity/binding and detected metadata changes are
+checked; errors, cross-device descent and exhausted limits produce explicit
+partial/unavailable results. A verified empty directory is complete zero. These
+are observed sizes, not an atomic filesystem snapshot; a blocked filesystem
+syscall cannot be interrupted by the cooperative checks. The existing immediate
+page sorting scan remains separate and unchanged.
+
+Run `python3 -m pytest -q ha-ops/tests/test_native_sizes.py` for synthetic ordinary,
+ignored, protected, hardlinked, sparse, empty, link/cycle/outside, FIFO/socket,
+unreadable, disappearing/replaced/moved-parent, shared-limit and cleanup cases,
+plus the actual tree response with unchanged ordinary index. The size selectors
+in `test_native_ui.py` cover B/KB/MB/GB with divisor 1024, partial zero, malformed
+metadata, continuation blanks and size invalidation through refresh/failure and
+obsolete responses. Other affected tree/UI selectors retain inherited selection,
+paging, expansion and focus. No full-suite iteration is required for this slice;
+the publication hook remains the full-suite gate.
+
+The explicit `tree-scenario` harness fixture adds a complete 23 B directory
+(including ignored and protected synthetic names), an empty directory/zero-byte
+file and a depth-limited partial directory. Root-owned Shared MCP execution of
+`tracked-structure.mjs` at 1280 and 390 verifies actual shipped Size cells,
+accessible partial reason, page scrolling and keyboard/scroll access to all
+four columns. Narrow layouts may use the Grid's horizontal scroller; vertical
+scrolling remains on the page. Refresh invalidates retained size metadata before
+rereading, including last-good rows restored after errors, rather than showing
+an old total as a fresh successful observation.
+
 ## Durable Roll Back outcome in Vaadin
 
 The Roll Back panel observes the existing authenticated command journal as soon
