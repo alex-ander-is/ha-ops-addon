@@ -1,5 +1,7 @@
 # 2026-11-29
 
+- 10. [TODO] Show folder and file sizes in Tracked Structure in 3.0.7
+
 - 9. [TODO] Make Tracked Structure easier to read in 3.0.6
   - **Page scrolling.** Let the grid grow with the expanded rows and scroll vertically with the HA Ops page. Continue fetching only immediate children on expansion. Evaluate Vaadin Grid's `allRowsVisible` with paged children. If a very wide folder defeats bounded rendering, add an inline **Load more** row for that folder and keep page scrolling. Preserve expanded branches, focus, and the selection draft on refresh.
   - **Tracking versus Git index.** Show a **Track** checkbox for directories and files. Directory checkboxes edit the existing recursive selection. File checkboxes are read-only and display the effective inherited selection, with the closest folder rule winning. A parent toggle updates eligible descendants immediately, including children loaded later. In **Details**, show ordinary Git index membership separately for visible eligible files, including files under `.storage`. Read membership from the actual index without changing it. Show **Git index unavailable** when membership cannot be verified. Folder selection is the 3.0.6 scope. [Why individual file selection is deferred](docs/native-mvp-commands.md#tracked-structure-selection-scope).
