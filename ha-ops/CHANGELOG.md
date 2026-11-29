@@ -2,6 +2,15 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.6
+
+Keep Tracked Structure readable while browsing and refreshing folders
+
+- Let the page scroll with explicitly loaded tree rows, and load wide folders in bounded pages with keyboard-accessible Load more controls.
+- Show inherited read-only file tracking separately from ordinary Git index membership, with explicit policy exclusions for protected paths.
+- Identify App config folders by exact Supervisor slugs and distinguish running, stopped, unmatched and unavailable inventory states.
+- Preserve selection drafts, expanded branches, loaded pages and focus across refreshes, including temporary read failures.
+
 ## 3.0.5
 
 Separate tracking reasons from file and folder names
