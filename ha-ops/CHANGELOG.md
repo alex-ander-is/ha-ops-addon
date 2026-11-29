@@ -2,6 +2,13 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.5
+
+Separate tracking reasons from file and folder names
+
+- Place protection reasons immediately before the tracking checkboxes.
+- Display the Home Assistant Material Design folder and file icons beside the names.
+
 ## 3.0.2
 
 Restore the directional Preview workflow
