@@ -4,6 +4,7 @@
   - Render **Include** and **Exclude** as h3 headings. Keep each path monospaced and put one path on each line.
   - Use the same headings and path formatting in **Confirm folder configuration**.
   - Limit the confirmation dialog height to the viewport. When its content exceeds the available height, provide a vertical scrollbar and scrolling within the dialog, including for long path lists.
+  - Add help next to **Refresh Git Source** explaining source and `.gitignore` refresh without live-file writes, new untracked additions versus already tracked files, policy discrepancies, and running Preview again after refresh.
 
 - 10. [TODO] Show folder and file sizes in Tracked Structure in 3.0.7
 

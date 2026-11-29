@@ -107,6 +107,30 @@ scrolling remains on the page. Refresh invalidates retained size metadata before
 rereading, including last-good rows restored after errors, rather than showing
 an old total as a fresh successful observation.
 
+## Folder configuration list and confirmation display
+
+The structure page and its native Confirm folder configuration dialog reuse one
+escaped path-list template: Include/Exclude h3 headings, one monospaced wrapped
+code element per path in draft order, and an explicit `(none)` for empty groups.
+Only this dialog's exported overlay/content/header/footer parts receive viewport
+and scrolling rules. The native header/footer stay outside its single content
+scroller; a labeled focusable content region supports keyboard scrolling. Native
+focus trapping, Cancel/Escape and confirmation remain unchanged. The documented
+Vaadin `accessibleDescriptionRef` points to the scope-summary paragraph, avoiding
+cached stale list text while the dynamic paths remain accessible in the region.
+
+`test_native_ui.py -k folder_lists` checks literal special/long/empty paths, shared
+page/dialog rendering, no render/Cancel command, unchanged single confirmation
+payload and the still-native source-refresh binding. Reuse the nearest lifecycle
+and tree draft tests. Run `ha-ops/tests/browser/folder-configuration.mjs` through
+Shared MCP on an owned loopback harness at desktop, narrow, and short 390×480
+viewports. It measures actual overlay/content/footer geometry, scrolls to the
+last path, checks native keyboard focus/cancel/escape, public description and
+associated ignore-policy help, then sends one ordinary local confirmation. The
+owner dialog host can be boxless: wait on its visible region or native buttons,
+not owner-host visibility. This display-only slice needs no backend/size or full
+repository test rerun; the publication hook remains the full-suite gate.
+
 ## Durable Roll Back outcome in Vaadin
 
 The Roll Back panel observes the existing authenticated command journal as soon

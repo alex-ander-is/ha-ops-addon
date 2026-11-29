@@ -744,6 +744,14 @@ class HaOpsNativePreview extends LitElement {
     vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
     .tree-icon { width:20px; height:20px; margin-inline-end:5px; vertical-align:middle; fill:currentColor; }
     .tree-reason { overflow-wrap:anywhere; white-space:normal; }
+    .folder-selection-lists, .folder-selection-content { min-width:0; max-width:100%; }
+    .folder-path { display:block; white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-block:4px; }
+    .source-policy-help { color:var(--ha-muted, #56616b); }
+    vaadin-confirm-dialog.folder-selection-dialog { --vaadin-confirm-dialog-min-width:0; --vaadin-confirm-dialog-max-width:42rem; }
+    vaadin-confirm-dialog.folder-selection-dialog::part(overlay) { max-height:calc(100vh - 32px); max-height:calc(100dvh - 32px); max-width:calc(100vw - 32px); overflow:hidden; }
+    vaadin-confirm-dialog.folder-selection-dialog::part(content) { min-height:0; flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; }
+    vaadin-confirm-dialog.folder-selection-dialog::part(header), vaadin-confirm-dialog.folder-selection-dialog::part(footer) { flex:none; }
+
     .intraline .added { background:color-mix(in srgb, var(--ha-success, #43a047) 25%, transparent); text-decoration:underline; }
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
@@ -1433,13 +1441,21 @@ class HaOpsNativePreview extends LitElement {
         this.toggleFolder(row.path, this.folderState(row.path).indeterminate || event.target.checked);
       }}></vaadin-checkbox>`;
   }
+  folderSelectionLists() {
+    return html`<div class="folder-selection-lists">
+      ${[['Include', this.draft.include], ['Exclude', this.draft.exclude]].map(([heading, paths]) => html`<section>
+        <h3>${heading}</h3>${paths.length ? paths.map(path => html`<code class="folder-path">${path}</code>`) : html`<p>(none)</p>`}
+      </section>`)}
+    </div>`;
+  }
   structureTemplate(blocked) {
     const rootError = this.treeErrors.get('');
     return html`<h2>Tracked Structure</h2>
       <div class="actions">
-        <vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
+        <vaadin-button data-testid="native-prepare" aria-describedby="native-source-policy-help" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
         <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
       </div>
+      <p id="native-source-policy-help" class="source-policy-help">Refresh Git Source fetches the latest source and its .gitignore policy without writing live Home Assistant files. Ignore rules exclude new untracked additions; files already tracked stay tracked. If source and live ignore rules differ, Preview reports the policy discrepancy. Run Preview again after refreshing.</p>
       <p>Observed sizes include all regular files, including ignored files; 1 KB = 1,024 B. Links are not counted.</p>
       <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
       ${rootError ? html`<p role="alert" class="error">${rootError}</p>` : nothing}
@@ -1455,12 +1471,14 @@ class HaOpsNativePreview extends LitElement {
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>
-      <p>Include: <code>${this.draft.include.join(', ') || '(none)'}</code><br>Exclude: <code>${this.draft.exclude.join(', ') || '(none)'}</code></p>
+      ${this.folderSelectionLists()}
       <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked || this.treeRefreshing || (!this.dirty && this.config?.confirmed)}
         @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button></div>
       <p role="status">${this.pending ? 'Working…' : this.dirty ? 'Confirm the updated selection.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select and confirm the folders to track.'}</p>
       ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
-      <vaadin-confirm-dialog .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}><p>Include recursively: ${this.draft.include.join(', ') || '(none)'}</p><p>Exclude recursively: ${this.draft.exclude.join(', ') || '(none)'}</p><p>This stores folder configuration only.</p></vaadin-confirm-dialog>`;
+      <vaadin-confirm-dialog class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
+        <div class="folder-selection-content" role="region" aria-label="Folder configuration paths" tabindex="0">${this.folderSelectionLists()}<p id="folder-selection-description">This stores folder configuration only.</p></div>
+      </vaadin-confirm-dialog>`;
   }
   render() {
     const blocked = this.blocked || this.pending || this.scopeDirty;

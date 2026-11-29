@@ -861,3 +861,57 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     assert 'header="Size"' in component
     assert 'data-size-path=${row.path}' in component
     assert 'title=${this.treeSizeReason(row)}' in component
+
+
+def test_folder_lists_preserve_literal_paths_and_native_confirmation_contract():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,columnBodyRenderer=()=>null;
+const templates=value=>Array.isArray(value)?value.flatMap(templates):value?.strings?[value,...value.values.flatMap(templates)]:[];
+const codes=value=>templates(value).filter(t=>t.strings.join('').includes('<code class="folder-path">')).map(t=>t.values[0]);
+const headings=value=>templates(value).filter(t=>t.strings.join('').includes('<h3>')).map(t=>t.values[0]);
+const handler=(template,name)=>template.values[template.strings.findIndex(part=>part.includes('@'+name+'='))];
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();n.mode='structure';n.blocked=false;n.pending=false;n.connection='connected';
+ const include=['homeassistant/space and, comma','homeassistant/<tag>&"quoted"',`homeassistant/${'long'.repeat(200)}`];
+ const exclude=['homeassistant/second','homeassistant/first'];
+ n.draft={include,exclude};n.dirty=true;
+ let calls=[];n.runCommand=async(command,payload)=>{calls.push({command,payload});return {};};
+ assert.deepEqual(headings(n.folderSelectionLists()),['Include','Exclude']);
+ assert.deepEqual(codes(n.folderSelectionLists()),[...include,...exclude]);
+ const page=n.structureTemplate(false);
+ assert.deepEqual(headings(page),['Include','Exclude','Include','Exclude']);
+ assert.deepEqual(codes(page),[...include,...exclude,...include,...exclude]);
+ assert.equal(calls.length,0);
+ const literal=page.strings.join('');
+ assert(literal.includes('aria-describedby="native-source-policy-help"'));
+ assert(literal.includes('id="native-source-policy-help"'));
+ for(const text of ['without writing live Home Assistant files','new untracked additions','already tracked stay tracked','Preview reports the policy discrepancy','Run Preview again'])assert(literal.includes(text));
+ assert(literal.includes('class="folder-selection-dialog"'));
+ assert(literal.includes('.accessibleDescriptionRef='));assert(page.values.includes('folder-selection-description'));
+ assert(literal.includes('id="folder-selection-description"'));
+ n.confirmOpen=true;handler(page,'cancel')();assert.equal(n.confirmOpen,false);assert.equal(calls.length,0);assert.deepEqual(n.draft,{include,exclude});
+ n.confirmOpen=true;let complete;n.runCommand=(command,payload)=>{calls.push({command,payload});return new Promise(resolve=>{complete=resolve;});};
+ const confirming=handler(page,'confirm')();handler(page,'confirm')();
+ assert.deepEqual(calls,[{command:'native_confirm_selection',payload:{include,exclude}}]);
+ complete({});await confirming;assert.equal(n.dirty,false);assert.equal(n.confirmOpen,false);
+ n.blocked=true;await handler(page,'confirm')();assert.equal(calls.length,1);n.blocked=false;
+ n.runCommand=async(command,payload)=>{calls.push({command,payload});return {};};
+ await handler(page,'click')();assert.equal(calls.at(-1).command,'native_prepare');assert.deepEqual(calls.at(-1).payload,{});
+ assert.deepEqual(n.draft,{include,exclude});
+ n.draft={include:[],exclude:[]};const empty=n.structureTemplate(false);
+ assert.deepEqual(headings(empty),['Include','Exclude','Include','Exclude']);assert.deepEqual(codes(empty),[]);
+ assert.equal(templates(empty).filter(t=>t.strings.join('')==='<p>(none)</p>').length,4);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert 'unsafeHTML' not in component and 'innerHTML' not in component
+    assert '.folder-path { display:block; white-space:pre-wrap; overflow-wrap:anywhere;' in component
+    for part in ('overlay', 'content', 'header', 'footer'):
+        assert f'vaadin-confirm-dialog.folder-selection-dialog::part({part})' in component
+    assert 'max-height:calc(100dvh - 32px)' in component
+    assert 'min-height:0; flex:1 1 auto; overflow-y:auto;' in component
