@@ -29,6 +29,47 @@ path-scoped work. Public mutations use the durable claim and operation lock.
 | Reachable history M29 | Bounded `G log R` and `G merge-base --is-ancestor C R`, then first-parent `G diff` or root `G diff-tree --root --no-commit-id -p` on exact permitted paths | Read-only reachable history, with continuations bound to source, scope and index. |
 | Exact Restore M30 | Pin reachable `C`, read exact `G cat-file blob <OID>` and same-commit metadata, then use raw `G diff --no-index` for review and the shared raw installer for the approved write | Replaces selected ordinary HA files exactly, with strict freshness and explicit pre-write recovery. Local and Linux runtime checks cover this path. Policies requiring Core restart, `.storage`, and App configuration paths are refused by Restore admission. |
 
+## Tracked Structure selection scope
+
+For 3.0.6, users configure tracking through folders. A file row shows the
+effective inherited state as a read-only checkbox. The closest applicable folder
+rule wins, and a policy exclusion overrides it. The ordinary Git index state is
+shown separately. **Confirm Selection** saves the scope for future operations.
+In Preview, the user can still select individual changes for a specific Save
+or Apply.
+
+Persistent file-level overrides are deferred because they change the scope
+contract shared by Git operations. A future implementation would need to address
+the following:
+
+- **Storage and compatibility.** The confirmation API accepts only recursive
+  `include` and `exclude` directory rules. The version 1 selection document is
+  used in both private App state and the Git-tracked
+  `.ha-ops/selection.json` control. It is also validated when preparing a source
+  revision. A file override needs an exact-path rule distinct from a recursive
+  directory rule. The reader must preserve the meaning of existing documents.
+  A compatible format or explicit version migration also needs a defined
+  outcome when an older App reads a repository with file overrides.
+- **Precedence and the UI.** Define how an explicit file rule interacts with
+  parent toggles, nested folder exceptions and the folder's mixed checkbox.
+  Define how the user clears an override to restore inheritance. Implement and
+  verify the same effective state in the draft, after **Confirm Selection**, and
+  after refresh or restart, including rows that have yet to load.
+- **Files that differ between live HA and Git.** The server currently validates
+  folder rules against live directories. Preview combines live inventory with
+  paths in the pinned Git source, including tracked files missing locally. A
+  file rule needs defined behavior for missing paths, tracked deletions, renames
+  and a file replaced by a directory or symlink. Selecting a single file inside
+  an excluded folder also requires the inventory to reach that exact path while
+  keeping its siblings outside the selection.
+- **Safety and operation review.** Protected paths, unsafe path types and
+  operation-specific checks must still take precedence. Verify both Preview
+  directions, reviewed Save and Apply, and History and Restore scope filtering
+  against the same effective rules. A confirmed scope change must invalidate
+  stale previews and reviews. Test that overrides only change tracking scope and
+  that actual staging or live writes still require their existing reviewed
+  operations.
+
 ## Historical foundation checks
 
 The following staged development notes retain their original scope.
