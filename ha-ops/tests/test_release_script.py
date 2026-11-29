@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -8,6 +9,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+CI_SPEC = importlib.util.spec_from_file_location("release_ci", ROOT / "release-ci.py")
+CI = importlib.util.module_from_spec(CI_SPEC)
+CI_SPEC.loader.exec_module(CI)
 
 
 def run(args, cwd, **kwargs):
@@ -21,12 +25,16 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "publish-release", "release-policy.py"):
+        for name in ("release", "publish-release", "release-policy.py", "release-ci.py"):
             shutil.copy2(ROOT / name, self.repo / name)
+        hooks = self.repo / ".githooks"
+        hooks.mkdir()
+        shutil.copy2(ROOT / ".githooks/pre-push", hooks / "pre-push")
         for args in (
             ["git", "init", "-b", "main"],
             ["git", "config", "user.email", "test@example.invalid"],
             ["git", "config", "user.name", "Test User"],
+            ["git", "config", "core.hooksPath", ".githooks"],
             ["git", "remote", "add", "origin", "git@github.com:alex-ander-is/ha-ops-addon.git"],
             ["git", "add", "."],
             ["git", "commit", "-m", "Previous release"],
@@ -36,6 +44,38 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         result = run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], self.repo)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.push_log = self.repo.parent / (self.repo.name + "-push.log")
+        self.addCleanup(self.push_log.unlink, missing_ok=True)
+        self.bin = self.repo.parent / (self.repo.name + "-bin")
+        self.bin.mkdir()
+        self.addCleanup(shutil.rmtree, self.bin)
+        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+                        PUSH_LOG=str(self.push_log), CI_GREEN="yes")
+        (self.bin / "git").write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = ls-remote ]; then\n'
+            '  case "$*" in *--heads*) printf "%s\\trefs/heads/main\\n" "$REMOTE_HEAD";; esac\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "$1" = push ]; then printf "%s\\n" "$*" >> "$PUSH_LOG"; exit 0; fi\n'
+            f'exec "{shutil.which("git")}" "$@"\n'
+        )
+        (self.bin / "python3").write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = release-ci.py ]; then\n'
+            '  [ "$CI_GREEN" = yes ] || { echo "CI not verified" >&2; exit 1; }\n'
+            '  exit 0\n'
+            'fi\n'
+            f'exec "{sys.executable}" "$@"\n'
+        )
+        for command in self.bin.iterdir():
+            command.chmod(0o755)
+
+    def script(self, args, remote_head=None, **kwargs):
+        if remote_head is None:
+            remote_head = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
+        env = dict(self.env, REMOTE_HEAD=remote_head)
+        return run(args, self.repo, env=env, **kwargs)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -55,8 +95,8 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_major_release_from_zero_series_prepares_one_dot_zero(self):
-        result = run(
-            ["./release", "--kind", "major", "1.0.0"], self.repo,
+        result = self.script(
+            ["./release", "--kind", "major", "1.0.0"],
             input="Break old API\n- Replace the old API.\n.\nN\n",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -67,7 +107,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "rev-list", "--count", "HEAD"], self.repo).stdout.strip(), "1")
 
     def test_empty_changelog_restores_release_files_before_confirmation(self):
-        result = run(["./release", "--kind", "patch"], self.repo, input="Internal maintenance\n.\n")
+        result = self.script(["./release", "--kind", "patch"], input="Internal maintenance\n.\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changelog needs a nonempty line", result.stderr)
         self.assertEqual((self.repo / "ha-ops/config.yaml").read_text(), 'version: "0.11.0"\n')
@@ -79,8 +119,8 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "add", "ha-ops/CHANGELOG.md"], self.repo).returncode, 0)
         self.assertEqual(run(["git", "commit", "-m", "Malformed test fixture"], self.repo).returncode, 0)
 
-        result = run(
-            ["./release", "--kind", "patch"], self.repo,
+        result = self.script(
+            ["./release", "--kind", "patch"],
             input="Internal maintenance\n- Tighten release checks.\n.\n",
         )
 
@@ -91,86 +131,85 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
 
     def test_explicit_version_must_match_kind(self):
-        result = run(["./release", "--kind", "patch", "0.12.0"], self.repo)
+        result = self.script(["./release", "--kind", "patch", "0.12.0"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("patch release from 0.11.0 must be 0.11.1", result.stderr)
 
-    def test_publish_validates_against_previous_release_when_multiple_releases_are_ahead(self):
-        versions = (
-            ("patch", "0.11.1"),
-            ("major", "1.0.0"),
-            ("major", "2.0.0"),
-            ("patch", "2.0.1"),
-        )
-        for kind, version in versions:
-            config = self.repo / "ha-ops/config.yaml"
-            config.write_text(f'version: "{version}"\n')
-            changelog = self.repo / "ha-ops/CHANGELOG.md"
-            current = changelog.read_text()
-            changelog.write_text(current.replace(
-                "# Changelog\n\n",
-                f"# Changelog\n\n## {version}\n\n- Release {version}.\n\n",
-                1,
-            ))
-            run(["git", "add", "ha-ops/config.yaml", "ha-ops/CHANGELOG.md"], self.repo)
-            commit = run([
-                "git", "commit", "-m", f"Release {version}",
-                "-m", f"Release-Type: {kind}",
-                "-m", f"Release-Impact: {version} changes user behavior",
-            ], self.repo)
-            self.assertEqual(commit.returncode, 0, commit.stderr)
-            tag = run(["git", "tag", "-a", version, "-m", f"HA Ops {version}"], self.repo)
-            self.assertEqual(tag.returncode, 0, tag.stderr)
+    def test_metadata_preparation_requires_green_published_implementation(self):
+        self.env["CI_GREEN"] = "no"
+        blocked = self.script(["./release", "--kind", "patch"])
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("CI not verified", blocked.stderr)
+        self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
 
-        (self.repo / "publish-release.note").write_text("Release tooling maintenance.\n")
-        run(["git", "add", "publish-release.note"], self.repo)
-        maintenance = run(["git", "commit", "-m", "Fix release tooling"], self.repo)
-        self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
-        # Later tooling-only commits must be publishable after the release tag.
-        published = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
-        self.assertEqual(run(["git", "update-ref", "refs/remotes/origin/main", published], self.repo).returncode, 0)
-        (self.repo / "delivery.note").write_text("Further tooling maintenance.\n")
-        self.assertEqual(run(["git", "add", "delivery.note"], self.repo).returncode, 0)
-        self.assertEqual(run(["git", "commit", "-m", "Improve delivery tooling"], self.repo).returncode, 0)
+    def test_metadata_commit_skips_reserved_tags_and_preserves_other_staged_files(self):
+        reserved = run(["git", "tag", "-a", "0.11.1", "-m", "Reserved"], self.repo)
+        self.assertEqual(reserved.returncode, 0, reserved.stderr)
+        (self.repo / "unrelated").write_text("Unrelated staged content.\n")
+        run(["git", "add", "unrelated"], self.repo)
 
-        fake_bin = self.repo.parent / f"{self.repo.name}-fake-bin"
-        fake_bin.mkdir()
-        push_log = self.repo.parent / f"{self.repo.name}-push.log"
-        real_git = shutil.which("git")
-        fake_git = fake_bin / "git"
-        fake_git.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = "push" ]; then printf "%s\\n" "$*" >> "$PUBLISH_PUSH_LOG"; exit 0; fi\n'
-            f'exec "{real_git}" "$@"\n'
-        )
-        fake_git.chmod(0o755)
-        env = os.environ.copy()
-        env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
-        env["PUBLISH_PUSH_LOG"] = str(push_log)
-
-        result = run(["./publish-release"], self.repo, env=env)
-
+        result = self.script(["./release", "--kind", "patch", "0.11.2"],
+                             input="Fix publication order\n- Gate the tag on CI.\n.\ny\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("push origin main 2.0.1", push_log.read_text())
+        committed = run(["git", "diff", "--name-only", "HEAD^", "HEAD"], self.repo)
+        self.assertEqual(set(committed.stdout.splitlines()), {"ha-ops/config.yaml", "ha-ops/CHANGELOG.md"})
+        self.assertEqual(run(["git", "diff", "--cached", "--name-only"], self.repo).stdout, "unrelated\n")
+        self.assertEqual(run(["git", "tag", "--list", "0.11.2"], self.repo).stdout, "")
+        self.assertFalse(self.push_log.exists())
 
-        tree = run(["git", "rev-parse", "HEAD^{tree}"], self.repo).stdout.strip()
-        divergent = run(["git", "commit-tree", tree, "-p", "2.0.1^{commit}", "-m", "Divergent remote tooling"], self.repo)
-        self.assertEqual(divergent.returncode, 0, divergent.stderr)
-        self.assertEqual(run(["git", "update-ref", "refs/remotes/origin/main", divergent.stdout.strip()], self.repo).returncode, 0)
-        rejected_divergence = run(["./publish-release"], self.repo, env=env)
-        self.assertNotEqual(rejected_divergence.returncode, 0)
-        self.assertIn("HEAD is not a fast-forward of origin/main", rejected_divergence.stderr)
-        self.assertEqual(push_log.read_text().count("push origin main 2.0.1"), 1)
-        self.assertEqual(run(["git", "update-ref", "refs/remotes/origin/main", published], self.repo).returncode, 0)
+    def test_publisher_separates_refs_and_waits_for_green_metadata(self):
+        original = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
+        result = self.script(["./release", "--kind", "patch"],
+                             input="Fix publication order\n- Gate the tag on CI.\n.\ny\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-        (self.repo / "ha-ops/app.py").write_text("print('unreleased app change')\n")
-        run(["git", "add", "ha-ops/app.py"], self.repo)
-        app_change = run(["git", "commit", "-m", "Unreleased app change"], self.repo)
-        self.assertEqual(app_change.returncode, 0, app_change.stderr)
-        rejected = run(["./publish-release"], self.repo, env=env)
-        self.assertNotEqual(rejected.returncode, 0)
-        self.assertIn("HA Ops App changes after tag 2.0.1 need a new release", rejected.stderr)
-        self.assertEqual(push_log.read_text().count("push origin main 2.0.1"), 1)
+        branch = self.script(["./publish-release", "branch"], remote_head=original)
+        self.assertEqual(branch.returncode, 0, branch.stderr)
+        branch_ref = "push --no-follow-tags origin refs/heads/main:refs/heads/main"
+        self.assertEqual(self.push_log.read_text().splitlines(), [branch_ref])
+
+        late = self.script(["./publish-release", "tag"], remote_head=original)
+        self.assertNotEqual(late.returncode, 0)
+        self.assertIn("publish the branch", late.stderr)
+        self.env["CI_GREEN"] = "no"
+        red = self.script(["./publish-release", "tag"])
+        self.assertNotEqual(red.returncode, 0)
+        self.assertIn("CI not verified", red.stderr)
+        self.assertEqual(run(["git", "tag", "--list", "0.11.1"], self.repo).stdout, "")
+        self.assertEqual(self.push_log.read_text().splitlines(), [branch_ref])
+
+        self.env["CI_GREEN"] = "yes"
+        green = self.script(["./publish-release", "tag"])
+        self.assertEqual(green.returncode, 0, green.stderr)
+        self.assertEqual(self.push_log.read_text().splitlines(), [
+            branch_ref, "push --no-follow-tags origin refs/tags/0.11.1:refs/tags/0.11.1",
+        ])
+        self.assertEqual(run(["git", "cat-file", "-t", "0.11.1"], self.repo).stdout, "tag\n")
+
+    def test_publisher_requires_active_hook(self):
+        run(["git", "config", "--unset", "core.hooksPath"], self.repo)
+        result = self.script(["./publish-release", "branch"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("activate the repository pre-push hook", result.stderr)
+        self.assertFalse(self.push_log.exists())
+
+
+class ReleaseCITests(unittest.TestCase):
+    def test_requires_both_workflows_on_the_exact_pushed_ref(self):
+        sha = "a" * 40
+        runs = [
+            {"event": "push", "head_branch": "main", "head_sha": sha, "path": path,
+             "status": "completed", "conclusion": "success", "html_url": "https://example.invalid"}
+            for path in sorted(CI.EXPECTED_WORKFLOWS)
+        ]
+        CI.require_green("main", sha, runs)
+        for changed in ({"head_branch": "0.11.1"}, {"head_sha": "b" * 40}, {"event": "pull_request"}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "missing run"):
+                CI.require_green("main", sha, [runs[0], dict(runs[1], **changed)])
+        with self.assertRaisesRegex(ValueError, "completed/failure"):
+            CI.require_green("main", sha, [runs[0], dict(runs[1], conclusion="failure")])
+        with self.assertRaisesRegex(ValueError, "queued/None"):
+            CI.require_green("main", sha, [runs[0], dict(runs[1], status="queued", conclusion=None)])
 
 
 if __name__ == "__main__":

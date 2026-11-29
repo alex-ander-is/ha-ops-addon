@@ -34,13 +34,29 @@ async (page) => {
     const node = path => structure.locator(`[data-tree-path="${path}"]`);
     const track = path => structure.locator(`[data-track-path="${path}"] input`);
     await node('homeassistant').waitFor();
+    const grid = structure.getByTestId('native-folders');
+    check(await grid.evaluate(element => [...element.querySelectorAll('vaadin-grid-column')]
+      .map(column => column.header).join(',') === 'Name,Reason,Track'),
+      'The reason column is immediately before the tracking checkboxes');
+    const icon = path => node(path).locator('svg');
+    check(await icon('homeassistant').getAttribute('data-tree-icon') === 'mdi:folder',
+      'The MDI folder icon renders with the name');
     check(requests.filter(row => row.url.includes('/native-tree')).every(row => !row.url.includes('path=')),
       'Opening the structure only reads the root');
     await node('homeassistant').click();
     await node('homeassistant/.storage').waitFor();
+    const cloud = 'homeassistant/.cloud';
+    const reason = structure.locator(`[data-reason-path="${cloud}"]`);
+    check((await node(cloud).innerText()).trim() === '.cloud'
+      && await reason.innerText() === 'Known cloud credentials'
+      && await track(cloud).isDisabled(),
+      'The protected folder has its basename, a separate reason and a disabled tracking checkbox');
+    check(await reason.evaluate(element => {
+      const cell = element.closest('vaadin-grid-cell-content');
+      return cell?.assignedSlot?.parentElement?.cellIndex === 1;
+    }), 'The protection reason renders in the second grid cell');
     check(!requests.some(row => row.url.includes('path=homeassistant%2F.storage')), 'Expansion never reads the grandchild');
     // A wheel scroll recycles the native row containing the parent disclosure.
-    const grid = structure.getByTestId('native-folders');
     const table = grid.locator('#table');
     await table.hover();
     await page.mouse.wheel(0, 480);
@@ -59,6 +75,8 @@ async (page) => {
     await node('homeassistant/.storage').click();
     const file = node('homeassistant/.storage/core.config');
     await file.waitFor();
+    check(await icon('homeassistant/.storage/core.config').getAttribute('data-tree-icon') === 'mdi:file-outline',
+      'Files use the generic MDI outline');
     check(await file.evaluate(element => element.leaf), 'A file has no disclosure toggle');
     check((await file.innerText()).includes('core.config') && !(await file.innerText()).includes('homeassistant/'),
       'A nested row displays only the basename');

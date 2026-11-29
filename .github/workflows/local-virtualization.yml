@@ -2,11 +2,10 @@ name: Local virtualization wrapper checks
 
 on:
   push:
-    paths:
-      - 'dev/virtualization/**'
-      - 'dev/test_runner.py'
-      - 'requirements-dev.txt'
-      - '.github/workflows/local-virtualization.yml'
+    branches:
+      - '**'
+    tags:
+      - '*'
   pull_request:
     paths:
       - 'dev/virtualization/**'

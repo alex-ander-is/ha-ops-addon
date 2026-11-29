@@ -143,10 +143,12 @@ native Save/Apply is covered by this local pilot.
 ## Directional Preview and Apply log
 
 Start a fresh local harness with `python3 ha-ops/dev_harness.py --port 0
---print-json`. Populate the printed disposable fixture root with 36 empty
-directories before opening its ingress URL in an owned Shared Playwright MCP tab.
+--print-json`. Populate the printed disposable fixture root with the protected
+folder and 36 empty directories before opening its ingress URL in an owned
+Shared Playwright MCP tab.
 
 ```sh
+mkdir "$fixture_root/homeassistant/.cloud"
 for index in $(seq -w 1 36); do
   mkdir "$fixture_root/homeassistant/scroll-proof-$index"
 done

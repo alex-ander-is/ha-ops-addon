@@ -17,6 +17,19 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+## Release publication gates
+
+Enable the repository hook with `git config core.hooksPath .githooks`. Publish
+the implementation on main with `./publish-release branch`. Both GitHub Actions
+workflows must pass for that main SHA before preparing the metadata commit with
+`./release --kind major|minor|patch`. Publish the metadata with the same branch
+command, wait for both workflows again, and run `./publish-release tag`. Verify
+the remote tag target and both tag-triggered workflows before closing the release.
+
+The focused checks for this sequence are `ha-ops/tests/test_release_script.py`
+and `ha-ops/tests/test_pre_push_hook.py`. They use disposable Git repositories
+and fixture CI results.
+
 ## Durable Roll Back outcome in Vaadin
 
 The Roll Back panel observes the existing authenticated command journal as soon

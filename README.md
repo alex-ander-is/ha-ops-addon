@@ -40,14 +40,18 @@ functionality, or `patch` for a compatible fix or maintenance. This rule also
 applies while the App is below `1.0`: an incompatible `0.Y.Z` release becomes
 `1.0.0`. The history of `0.10.x` patch tags is not a version-selection rule.
 
-Stage the intended code changes, then run `./release --kind minor` (or the
-appropriate kind). It computes the version from `ha-ops/config.yaml`, asks for
-an impact reason and multiline changelog entry, and shows the staged release
-files before the final confirmation. Answering `N` stops without a commit, tag,
-or push. Answering `y` commits the staged changes, creates the matching
-annotated tag, and publishes through `./publish-release`. The commit records
-`Release-Type` and `Release-Impact`; both the publisher and pre-push hook
-verify them against the version increment and changelog.
+1. Commit the implementation and run `./publish-release branch` from main.
+   Wait for both GitHub Actions workflows on that commit to pass.
+2. Run `./release --kind minor` (or the appropriate kind). Enter the impact
+   reason and changelog. Confirm to commit just the version and changelog with
+   the `Release-Type` and `Release-Impact` trailers.
+3. Run `./publish-release branch` again and wait for both workflows on the
+   metadata commit to pass.
+4. Run `./publish-release tag` to publish the annotated tag on that exact
+   commit. Verify the tag and wait for both tag-triggered workflows.
+
+See [release publication gates](./TESTING.md#release-publication-gates) for
+hook setup and verification.
 
 ## Presentation Assets
 

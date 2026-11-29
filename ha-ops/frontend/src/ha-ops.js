@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
+import { mdiFileOutline, mdiFolder } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -741,7 +742,8 @@ class HaOpsNativePreview extends LitElement {
     .file-detail.unwrap pre { white-space:pre; overflow-wrap:normal; }
     vaadin-grid { height:min(480px,55vh); }
     vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
-    .tree-icon { padding-inline-end:5px; }
+    .tree-icon { width:20px; height:20px; margin-inline-end:5px; vertical-align:middle; fill:currentColor; }
+    .tree-reason { overflow-wrap:anywhere; white-space:normal; }
     .intraline .added { background:color-mix(in srgb, var(--ha-success, #43a047) 25%, transparent); text-decoration:underline; }
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
@@ -1235,10 +1237,7 @@ class HaOpsNativePreview extends LitElement {
         if (value) grid.expandItem(toggle.treeItem);
         else grid.collapseItem(toggle.treeItem);
       });
-      const icon = document.createElement('span');
-      icon.className = 'tree-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      toggle.append(icon, document.createTextNode(''));
+      toggle.append(document.createElement('span'), document.createTextNode(''));
       root.append(toggle, document.createElement('span'));
     }
     // A virtualized cell may be reused for another item. Ignore the same
@@ -1250,14 +1249,18 @@ class HaOpsNativePreview extends LitElement {
     toggle.level = level;
     toggle.leaf = !hasChildren;
     toggle.expanded = expanded;
-    const icon = item.kind === 'directory' ? '📁' : '📄';
-    if (toggle.firstChild.textContent !== icon) toggle.firstChild.textContent = icon;
+    renderLit(this.treeIcon(item), toggle.firstElementChild);
     if (toggle.lastChild.textContent !== item.name) toggle.lastChild.textContent = item.name;
     const message = this.treeErrors.get(item.path);
-    renderLit(html`${item.reason ? html`<span class="muted">${item.reason}</span>` : nothing}
-      ${message ? html`<p role="alert" class="error">${message}</p><vaadin-button theme="small" @click=${() => this.refreshTree()}>Retry loading ${item.name}</vaadin-button>` : nothing}`,
+    renderLit(message ? html`<p role="alert" class="error">${message}</p><vaadin-button theme="small" @click=${() => this.refreshTree()}>Retry loading ${item.name}</vaadin-button>` : nothing,
       root.lastElementChild);
   };
+  treeIcon(row) {
+    const folder = row.kind === 'directory';
+    return html`<svg class="tree-icon" viewBox="0 0 24 24" role="img"
+      aria-label=${folder ? 'Folder' : 'File'} data-tree-icon=${folder ? 'mdi:folder' : 'mdi:file-outline'}>
+      <path d=${folder ? mdiFolder : mdiFileOutline}></path></svg>`;
+  }
   treeCheckbox(row, blocked) {
     if (row.kind !== 'directory') return nothing;
     const state = this.folderState(row.path);
@@ -1281,6 +1284,8 @@ class HaOpsNativePreview extends LitElement {
         item-id-path="path" item-has-children-path="hasChildren" .dataProvider=${this.provideTree}>
         <vaadin-grid-column header="Name" flex-grow="1" width="160px"
           .renderer=${this.treeName}></vaadin-grid-column>
+        <vaadin-grid-column header="Reason" flex-grow="1" width="140px"
+          ${columnBodyRenderer(row => row.reason ? html`<span class="muted tree-reason" data-reason-path=${row.path}>${row.reason}</span>` : nothing, [])}></vaadin-grid-column>
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>

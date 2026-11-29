@@ -2,12 +2,10 @@ name: Native workflow verification
 
 on:
   push:
-    paths:
-      - 'ha-ops/**'
-      - 'repository.yaml'
-      - 'requirements-dev.txt'
-      - 'TESTING.md'
-      - '.github/workflows/native-topology.yml'
+    branches:
+      - '**'
+    tags:
+      - '*'
   pull_request:
     paths:
       - 'ha-ops/**'

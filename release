@@ -17,17 +17,18 @@ Usage: ./release --kind major|minor|patch [version]
 Prepare an HA Ops release from the current config.yaml version. The release
 type is mandatory: major is an incompatible change (X++), minor is new or
 changed functionality (Y++), and patch is a compatible fix or maintenance
-(Z++). The optional version must equal the computed version.
+(Z++). The optional version must equal the computed version. Patch releases
+skip numbers already reserved by local tags.
 
 Enter a one-line release impact reason, then multiline English changelog text.
 Finish the changelog with a single "." line. The first nonempty changelog line
 becomes the behavior-focused commit subject.
 
+Run from the published main commit after its GitHub Actions checks pass.
 The script edits and stages ha-ops/config.yaml and ha-ops/CHANGELOG.md.
-Other already staged files join the release commit; unstaged files do not.
-At the final y/N prompt, N leaves release files staged without a commit or tag.
-Y commits with Release-Type and Release-Impact trailers, creates an annotated
-plain X.Y.Z tag, and publishes branch and tag via ./publish-release.
+At the final y/N prompt, N leaves release files staged. Y commits only these
+files with Release-Type and Release-Impact trailers.
+Use ./publish-release branch, verify CI, then use ./publish-release tag.
 Before that prompt, failures restore release files and their clean staged state.
 EOF
 }
@@ -61,17 +62,22 @@ done
 [[ "$(git remote get-url origin)" == 'git@github.com:alex-ander-is/ha-ops-addon.git' ]] || die 'unexpected origin'
 git diff --quiet -- ha-ops/config.yaml ha-ops/CHANGELOG.md || die 'release files already have unstaged edits'
 git diff --cached --quiet -- ha-ops/config.yaml ha-ops/CHANGELOG.md || die 'release files already have staged edits'
+head="$(git rev-parse HEAD)"
+remote_head="$(git ls-remote --exit-code --heads origin refs/heads/main | awk '{print $1}')"
+[[ "$head" == "$remote_head" ]] || die 'publish the implementation commit before preparing metadata'
 
 current="$(sed -n 's/^version: "\([^"]*\)"$/\1/p' ha-ops/config.yaml)"
 [[ -n "$current" ]] || die 'could not read current HA Ops version'
-git rev-parse --verify "refs/tags/$current^{tag}" >/dev/null 2>&1 || die "current version $current needs a local annotated tag"
-version="$(python3 release-policy.py next "$current" "$kind")"
+version="$(python3 release-policy.py next "$current" "$kind" --available)"
 if [[ -n "$version_arg" ]]; then
   [[ "$version_arg" == "$version" ]] || die "$kind release from $current must be $version, not $version_arg"
 fi
 if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
   die "tag $version already exists"
 fi
+remote_tag="$(git ls-remote --tags origin "refs/tags/$version")"
+[[ -z "$remote_tag" ]] || die "tag $version already exists on origin"
+python3 release-ci.py main "$head"
 
 printf 'Release impact (one line, English): '
 IFS= read -r impact
@@ -148,13 +154,11 @@ printf '\nRelease files staged for %s (%s).\n' "$version" "$kind"
 git status --short
 release_finished=1
 
-printf '\nCommit, tag, and publish %s? [y/N]: ' "$version"
+printf '\nCommit release metadata for %s locally? [y/N]: ' "$version"
 IFS= read -r confirm
 case "$confirm" in
   y|Y|yes|YES)
-    git commit -m "$subject" -m "$impact" -m "Release-Type: $kind" -m "Release-Impact: $impact"
-    git tag -a "$version" -m "HA Ops $version: $subject"
-    ./publish-release
+    git commit -m "$subject" -m "$impact" -m "Release-Type: $kind" -m "Release-Impact: $impact" -- ha-ops/config.yaml ha-ops/CHANGELOG.md
     ;;
   *)
     printf 'Stopped before commit. Release files remain staged.\n'
