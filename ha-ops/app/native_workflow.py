@@ -8,6 +8,7 @@ import re
 import secrets
 from pathlib import Path
 import stat
+import time
 
 from native_git import NativeGit, GitFailure, PATCH_RESULT_LIMIT
 from native_auth import validate_ssh_remote
@@ -144,7 +145,7 @@ class NativeWorkflow:
             result.append(row)
         return result
 
-    def tree(self, path, page, page_size):
+    def tree(self, path, page, page_size, deadline=None):
         if type(page) is not int or type(page_size) is not int or page < 0 or not 1 <= page_size <= 100:
             raise ValueError('Invalid tree page')
         entries, total = self.paths.tree_page(path, page * page_size, page_size)
@@ -163,8 +164,49 @@ class NativeWorkflow:
                 except OSError:
                     # Let the user open the branch to receive its explicit read error.
                     has_children = True
-            rows.append(dict(asdict(entry), selectable=selectable, reason=reason, hasChildren=has_children))
+            eligible = entry.selectable and reason is None
+            policy = refusal(os.fsencode(entry.path))
+            if policy:
+                reason = 'Excluded by policy · ' + policy
+            rows.append(dict(asdict(entry), eligible=eligible, selectable=selectable, reason=reason, hasChildren=has_children))
+        self._tree_index(rows, deadline or time.monotonic() + 6)
         return dict(items=rows, size=total)
+
+    def _tree_index(self, rows, deadline):
+        # This observes the ordinary index, including refused paths, without
+        # granting permission to open their live contents or prepare staging.
+        if not rows:
+            return
+        for row in rows:
+            row['index'] = 'Git index unavailable'
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            reader = NativeGit(self.git.root, self.git.git_dir, timeout=remaining)
+            reader._validate_metadata(deadline=deadline)
+            info = (reader.git_dir / 'index').lstat()
+            if not info.st_mode & 0o444:
+                return
+            before = self._index_snapshot()
+            if before is None:
+                return
+            paths = [path_bytes(row['path']) for row in rows]
+            reader.timeout = deadline - time.monotonic()
+            if reader.timeout <= 0:
+                return
+            raw = reader._raw(('ls-files', '--cached', '--full-name', '-z', '--', *paths))
+            if raw and not raw.endswith(b'\0'):
+                return
+            members = set(raw.split(b'\0')) - {b''}
+            if self._index_snapshot() != before or time.monotonic() > deadline:
+                return
+            for row, path in zip(rows, paths):
+                present = path in members if row['kind'] != 'directory' else any(p.startswith(path + b'/') for p in members)
+                row['index'] = ('Contains files in Git index' if row['kind'] == 'directory' else 'In Git index') if present else 'Not in Git index'
+        except (OSError, ValueError, UnicodeError, GitFailure):
+            pass
+
 
     def display_binding(self, options, generation, version):
         prepared = self._prepared()

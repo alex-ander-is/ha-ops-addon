@@ -10,6 +10,7 @@ import select
 import socket
 import struct
 import threading
+import time
 import uuid
 
 import i18n
@@ -593,7 +594,15 @@ def dispatch_command(ctx, command, body=None, start_job=None):
         try:
             workflow = ctx.native_workflow
             if command == "native_tree":
-                return command_result(True, **workflow.tree(body.get('path'), body['page'], body['page_size']))
+                deadline = time.monotonic() + 7
+                result = workflow.tree(body.get('path'), body['page'], body['page_size'], deadline=deadline)
+                result.update(path=body.get('path') or '', page=body['page'], page_size=body['page_size'])
+                if not body.get('path') and body['page'] == 0:
+                    try:
+                        result['inventory'] = ctx.tree_inventory(deadline)
+                    except Exception:
+                        result['inventory'] = dict(complete=False, addons={}, repositories={})
+                return command_result(True, **result)
             if command == "native_preview_file":
                 return command_result(True, **workflow.preview_file(
                     ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(),
@@ -820,7 +829,7 @@ def ingress_route(path, *endpoints):
 
 GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = ("/native-apply-logs",
+POST_ENDPOINTS = ("/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",

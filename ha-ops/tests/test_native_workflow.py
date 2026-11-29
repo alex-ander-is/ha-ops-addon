@@ -529,3 +529,165 @@ def test_bounded_index_observation_retries_short_reads(workflow):
     w,root,source=workflow;w.prepare({});expected=(w.git.git_dir/'index').read_bytes();read=os.read
     with mock.patch('native_workflow.os.read',side_effect=lambda fd,size:read(fd,min(size,17))):
         assert w._index_snapshot()==expected
+
+
+def test_tree_index_observes_ordinary_staging_without_live_content_or_writes(workflow, monkeypatch):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    folder = root / 'homeassistant' / '.storage'
+    folder.mkdir()
+    for name in ('auth', 'core.config', 'literal[?]*.yaml', 'žluťoučký.yaml'):
+        (folder / name).write_text('Synthetic private/eligible fixture')
+    (root / 'homeassistant' / '.cloud').mkdir()
+    (root / 'homeassistant' / '.cloud' / 'token').write_text('Synthetic cloud fixture')
+    adapter.git._raw(('add', '-f', '--', 'homeassistant/.storage/auth', 'homeassistant/.storage/literal[?]*.yaml', 'homeassistant/.storage/žluťoučký.yaml'))
+    adapter.git._raw(('update-index', '--force-remove', '--', 'homeassistant/configuration.yaml'))
+    index = adapter.git.git_dir / 'index'
+    before = index.read_bytes(), index.stat(), fingerprint(root)
+    raw_open = os.open
+    opened = []
+    def observe_open(path, flags, *args, **kwargs):
+        # All live opens are directory descriptors, never regular-file contents.
+        if not flags & os.O_DIRECTORY:
+            opened.append(os.fsdecode(path))
+        return raw_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(os, 'open', observe_open)
+    rows = {row['name']: row for row in adapter.tree('homeassistant/.storage', 0, 50)['items']}
+    assert rows['auth']['index'] == 'In Git index'
+    assert not rows['auth']['eligible'] and not rows['auth']['selectable']
+    assert rows['auth']['reason'] == 'Excluded by policy · Known storage credentials'
+    assert rows['core.config']['eligible'] and not rows['core.config']['selectable']
+    assert rows['core.config']['index'] == 'Not in Git index'
+    assert rows['literal[?]*.yaml']['index'] == rows['žluťoučký.yaml']['index'] == 'In Git index'
+    home = {row['name']: row for row in adapter.tree('homeassistant', 0, 50)['items']}
+    assert home['configuration.yaml']['index'] == 'Not in Git index'
+    assert home['.cloud']['reason'] == 'Excluded by policy · Known cloud credentials'
+    assert home['.storage']['index'] == 'Contains files in Git index'
+    assert not any(name in {'auth', 'core.config', 'token', 'configuration.yaml'} for name in opened)
+    after = index.stat()
+    assert (index.read_bytes(), after.st_mode, after.st_mtime_ns, after.st_ino, fingerprint(root)) == (before[0], before[1].st_mode, before[1].st_mtime_ns, before[1].st_ino, before[2])
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'unreadable', 'oversized', 'symlink'])
+def test_tree_index_unavailable_is_never_reported_as_absence(workflow, damage):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    index = adapter.git.git_dir / 'index'
+    if damage == 'missing': index.unlink()
+    elif damage == 'corrupt': index.write_bytes(b'not an index')
+    elif damage == 'unreadable': index.chmod(0)
+    elif damage == 'oversized':
+        with index.open('wb') as output: output.truncate(8 * 1024 * 1024 + 1)
+    else:
+        index.unlink()
+        index.symlink_to(root / 'homeassistant/configuration.yaml')
+    rows = adapter.tree('homeassistant', 0, 50)['items']
+    assert rows and all(row['index'] == 'Git index unavailable' for row in rows)
+
+
+def test_tree_valid_empty_index_and_diagnostic_failures(workflow, monkeypatch):
+    adapter, _, _ = workflow
+    adapter.prepare({})
+    adapter.git._raw(('read-tree', '--empty'))
+    assert all(row['index'] == 'Not in Git index' for row in adapter.tree('homeassistant', 0, 50)['items'])
+    import native_workflow
+    raw = native_workflow.NativeGit._raw
+    calls = []
+    def fail(self, command, **kwargs):
+        calls.append(command)
+        if command[0] == 'ls-files': raise GitFailure('Synthetic output limit/timeout')
+        return raw(self, command, **kwargs)
+    monkeypatch.setattr(native_workflow.NativeGit, '_raw', fail)
+    assert all(row['index'] == 'Git index unavailable' for row in adapter.tree('homeassistant', 0, 50)['items'])
+    assert sum(command[0] == 'ls-files' for command in calls) == 1
+    assert all(command[0] not in {'add', 'update-index', 'read-tree', 'status'} for command in calls)
+
+
+def test_tree_inventory_context_only_on_root_refresh_dispatch(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    ctx = AppContext(data_dir=adapter.data.parent, native_workflow=adapter)
+    ctx.assert_repaired_for_current_preview_read = lambda *args: None
+    calls = []
+    ctx.tree_inventory = lambda deadline: calls.append(deadline) or dict(complete=True, addons={}, repositories={})
+    initial = web.dispatch_command(ctx, 'native_tree', dict(page=0, page_size=50))
+    assert initial['ok'] and initial['inventory']['complete']
+    assert (initial['path'], initial['page'], initial['page_size']) == ('', 0, 50)
+    assert web.dispatch_command(ctx, 'native_tree', dict(path='homeassistant', page=0, page_size=50))['ok']
+    assert web.dispatch_command(ctx, 'native_tree', dict(page=1, page_size=50))['ok']
+    assert len(calls) == 1
+    ctx.tree_inventory = lambda deadline: (_ for _ in ()).throw(RuntimeError('unavailable'))
+    assert web.dispatch_command(ctx, 'native_tree', dict(page=0, page_size=50))['inventory']['complete'] is False
+
+
+@pytest.mark.parametrize('addons,complete', [([], True), ([{'slug':'one','state':'started'}], True),
+    (None, False), ([{'name':'missing'}], False), ([{'slug':'one'},{'slug':'one'}], False),
+    ([{'slug':'../bad'}], False), ([None], False)])
+def test_tree_supervisor_inventory_complete_validation(addons, complete):
+    import supervisor, time
+    calls = []
+    def observe(path, remaining):
+        calls.append((path, remaining))
+        return 200, dict(result='ok',data={'addons':addons} if path == '/addons' else {'repositories':[{'slug':'one','name':'Repository'}]})
+    value = supervisor.tree_inventory(observe, time.monotonic() + 7)
+    assert value['complete'] is complete
+    assert calls[0][0] == '/addons' and 0 < calls[0][1] <= 7
+    assert len(calls) == (2 if complete else 1)
+    if complete: assert value['repositories'] == {'one':'Repository'}
+
+
+def test_tree_inventory_optional_repository_and_shared_budget():
+    import supervisor, time
+    calls = []
+    def observe(path, remaining):
+        calls.append(remaining)
+        if path == '/store/repositories': raise RuntimeError('unavailable')
+        time.sleep(.01)
+        return 200, dict(result='ok', data={'addons':[{'slug':'local_one'}]})
+    value = supervisor.tree_inventory(observe, time.monotonic() + 1)
+    assert value == dict(complete=True, addons={'local_one':{}}, repositories={})
+    assert calls[1] < calls[0]
+    assert not supervisor.tree_inventory(observe, time.monotonic() - 1)['complete']
+    assert len(calls) == 2
+
+
+def test_native_tree_http_validation_startup_busy_and_recovery(workflow):
+    import io
+    from email.message import Message
+    adapter, _, _ = workflow
+    ctx = context(adapter)
+    inventory_calls = []
+    ctx.tree_inventory = lambda deadline: inventory_calls.append(deadline) or dict(complete=True, addons={}, repositories={})
+    handler_type = web.create_handler(ctx)
+    def get(query):
+        handler = handler_type.__new__(handler_type)
+        handler.path = '/api/hassio_ingress/fixture/native-tree' + query
+        handler.command = 'GET'
+        handler.request_version = 'HTTP/1.1'
+        handler.requestline = 'GET ' + handler.path + ' HTTP/1.1'
+        handler.client_address = ('127.0.0.1', 1)
+        handler.headers = Message()
+        handler.wfile = io.BytesIO()
+        handler.log_message = lambda *args: None
+        handler.do_GET()
+        headers, body = handler.wfile.getvalue().split(b'\r\n\r\n', 1)
+        return int(headers.split()[1]), json.loads(body)
+    for query in ('', '?page=0', '?page=bad&page_size=50', '?page=0&page=1&page_size=50', '?page=0&page_size=50&extra=1'):
+        assert get(query)[0] == 400
+    for query in ('?path=../outside&page=0&page_size=50', '?page=-1&page_size=50', '?page=0&page_size=101'):
+        assert get(query)[0] == 409
+    assert not inventory_calls
+    status, value = get('?page=0&page_size=50')
+    assert status == 200 and value['items'] and value['inventory']['complete']
+    assert len(inventory_calls) == 1
+    ctx.operation_store.begin_repair()
+    assert get('?page=0&page_size=50')[0] == 409
+    ctx.repair_startup_state()
+    assert ctx.run_lock.acquire(blocking=False)
+    try: assert get('?page=0&page_size=50')[0] == 409
+    finally: ctx.run_lock.release()
+    ctx.claim_command(str(uuid.uuid4()), 'disk_usage', ctx.read_state()['operation_generation'], {})
+    assert get('?page=0&page_size=50')[0] == 409
+    assert len(inventory_calls) == 1
+    assert ctx.run_lock.acquire(blocking=False)
+    ctx.run_lock.release()

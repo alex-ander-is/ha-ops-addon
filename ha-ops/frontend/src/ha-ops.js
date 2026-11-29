@@ -725,7 +725,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -740,7 +740,7 @@ class HaOpsNativePreview extends LitElement {
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
     .file-kind { color:var(--ha-muted, #56616b); padding-inline-start:6px; }
     .file-detail.unwrap pre { white-space:pre; overflow-wrap:normal; }
-    vaadin-grid { height:min(480px,55vh); }
+    vaadin-grid { display:block; min-width:0; width:100%; }
     vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
     .tree-icon { width:20px; height:20px; margin-inline-end:5px; vertical-align:middle; fill:currentColor; }
     .tree-reason { overflow-wrap:anywhere; white-space:normal; }
@@ -759,6 +759,7 @@ class HaOpsNativePreview extends LitElement {
     this.treeErrors = new Map();
     this.treeEpoch = 0;
     this.treeQueue = Promise.resolve();
+    this.treeBranches = new Map(); this.treeExpanded = new Set(); this.treeInventory = null; this.treeRefreshing = false; this.treeExtents = new Map();
   }
   get result() { return this._result; }
   set result(value) {
@@ -920,7 +921,7 @@ class HaOpsNativePreview extends LitElement {
   }
   updated(changed) {
     if (this.mode === 'changes') this.toggleAttribute?.('shown', Boolean(this.result || this.error || this.pending || this.config?.apply_operation || this.config?.save_operation || this.applyMessage || this.saveMessage || this.rollbackReceipt));
-    if (this.mode === 'structure' && changed.has('treeErrors')) this.renderRoot.querySelector('vaadin-grid')?.requestContentUpdate();
+    if (this.mode === 'structure' && !this.treeBranches.has('')) this.loadBranch('');
     if (changed.has('scopeDirty') && this.scopeDirty) this.invalidateResult();
     if (changed.has('rollbackReceipt')) this.showRollbackReceipt();
     if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateResult();
@@ -935,51 +936,188 @@ class HaOpsNativePreview extends LitElement {
       const readinessKey = JSON.stringify([this.config.confirmed, this.config.prepared, this.config.error]);
       if (readinessKey !== this.readinessKey) { this.readinessKey = readinessKey; this.invalidateResult(); }
       const key = JSON.stringify(this.config.selection);
-      if (key !== this.selectionKey) { this.selectionKey = key; this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.setDraftDirty(false); this.invalidateResult(); }
+      if (key !== this.selectionKey) { this.selectionKey = key; if (!this.dirty) { this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.setDraftDirty(false); } this.invalidateResult(); }
       if (this.source !== this.config.source) { this.source = this.config.source; this.invalidateResult(); }
     }
     if (changed.has('connection') && !['connected','http'].includes(this.connection)) { this.invalidateResult(); this.confirmOpen = false; }
   }
-  provideTree = (params, callback) => {
-    const epoch = this.treeEpoch;
-    this.treeQueue = this.treeQueue.then(() => {
-      if (epoch === this.treeEpoch) return this.loadTreePage(params, callback, epoch);
-    });
-  };
-  async loadTreePage({parentItem, page, pageSize}, callback, epoch) {
-    const path = parentItem?.path || '';
-    let items, size, message;
-    const controller = new AbortController();
-    this.treeRead = controller;
-    try {
-      const url = new URL('native-tree', baseUrl());
-      if (path) url.searchParams.set('path', path);
-      url.searchParams.set('page', String(page));
-      url.searchParams.set('page_size', String(pageSize));
-      const value = await this.readNativeJson(url, controller, 'Folder request timed out. Refresh the tree to retry.');
-      if (!Array.isArray(value.items) || !Number.isInteger(value.size)) throw Error('Cannot load this folder.');
-      ({items, size} = value);
-    } catch (error) {
-      items = [];
-      size = page * pageSize;
-      message = error.message;
-    } finally {
-      if (this.treeRead === controller) this.treeRead = null;
-    }
-    if (epoch !== this.treeEpoch) return;
-    if (message) this.treeErrors = new Map(this.treeErrors).set(path, message);
-    callback(items, size);
+  visibleTreeRows() {
+    const rows = [];
+    const append = (path, level) => {
+      const branch = this.treeBranches.get(path);
+      if (!branch) return;
+      for (const item of branch.items) {
+        rows.push({...item, level});
+        if (this.treeExpanded.has(item.path)) append(item.path, level + 1);
+      }
+      if (branch.loading || branch.error || branch.pages * 50 < branch.size) {
+        rows.push({path:`@more:${path}`, branch:path, kind:'continuation', level,
+          name:branch.error ? 'Retry loading' : branch.loading ? 'Loading…' : 'Load more', loading:branch.loading, error:branch.error, refreshFailed:branch.refreshFailed});
+      }
+    };
+    append('', 0);
+    return rows;
   }
-  refreshTree() {
-    this.resetTreeReads();
-    this.treeErrors = new Map();
-    this.renderRoot.querySelector('vaadin-grid')?.clearCache();
+  loadBranch(path, more = false, refresh = false) {
+    const old = this.treeBranches.get(path);
+    if (old?.loading || old && !more && !old.error && !old.stale && !refresh) return old?.promise || Promise.resolve();
+    if (more && old && !old.error && old.pages * 50 >= old.size) return Promise.resolve();
+    const epoch = this.treeEpoch;
+    const branch = {...(old || {items:[], size:1, pages:0}), loading:true, error:null, request:{}};
+    const replacing = refresh || Boolean(old?.refreshFailed || old?.stale);
+    const page = replacing ? 0 : branch.pages;
+    this.treeBranches = new Map(this.treeBranches).set(path, branch);
+    const current = () => epoch === this.treeEpoch && this.treeBranches.get(path)?.request === branch.request;
+    const promise = this.treeQueue.catch(() => {}).then(async () => {
+      if (!current()) return;
+      const controller = new AbortController(); this.treeRead = controller;
+      try {
+        const url = new URL('native-tree', baseUrl());
+        if (path) url.searchParams.set('path', path);
+        url.searchParams.set('page', String(page)); url.searchParams.set('page_size', '50');
+        const value = await this.readNativeJson(url, controller, 'Folder request timed out. Retry loading this branch.');
+        if (!current()) return;
+        if (!Array.isArray(value.items) || !Number.isInteger(value.size) || value.size < 0 ||
+            value.items.length > 50 || value.items.length > Math.max(0, value.size - page * 50) || (page * 50 < value.size && !value.items.length) || value.path !== path || value.page !== page || value.page_size !== 50 ||
+            value.items.some(row => !row || typeof row.path !== 'string' || typeof row.name !== 'string' ||
+              !['file','directory','symlink','special'].includes(row.kind) ||
+              (path ? row.path.slice(0, row.path.lastIndexOf('/')) !== path : !(row.path === 'homeassistant' || /^addon_configs\/[^/]+$/.test(row.path))))) {
+          throw Error('Invalid folder page. Retry loading this branch.');
+        }
+        if (!path && page === 0) this.treeInventory = value.inventory || {complete:false};
+        const items = new Map((replacing ? [] : branch.items).map(item => [item.path, item]));
+        for (const item of value.items) items.set(item.path, item);
+        this.treeBranches = new Map(this.treeBranches).set(path, {...branch, items:[...items.values()], size:value.size, pages:page + 1, loading:false, error:null, refreshFailed:false, stale:false});
+      } catch (error) {
+        if (current()) this.treeBranches = new Map(this.treeBranches).set(path, {...branch, loading:false, error:error.message, refreshFailed:replacing});
+      } finally {
+        if (current() && this.treeRead === controller) this.treeRead = null;
+      }
+    });
+    branch.promise = promise;
+    this.treeQueue = promise;
+    return promise;
+  }
+  toggleTree(path, expanded) {
+    this.treeExpanded = new Set(this.treeExpanded);
+    if (expanded) { this.treeExpanded.add(path); this.restoreTreeBranch(path); }
+    else this.treeExpanded.delete(path);
+  }
+  async restoreTreeBranch(path, refresh = false, cascade = true) {
+    const epoch = this.treeEpoch;
+    const before = this.treeBranches.get(path);
+    const replacing = refresh || before?.stale || before?.refreshFailed;
+    await this.loadBranch(path, false, refresh);
+    while (epoch === this.treeEpoch && (path === '' || this.treeExpanded.has(path)) &&
+        this.treeBranches.get(path)?.pages < (this.treeExtents.get(path) || 1) &&
+        !this.treeBranches.get(path)?.error && this.treeBranches.get(path)?.pages * 50 < this.treeBranches.get(path)?.size) await this.loadBranch(path, true);
+    if (epoch !== this.treeEpoch) return;
+    const branch = this.treeBranches.get(path);
+    if (branch?.error && replacing && before?.items.length) {
+      this.treeBranches = new Map(this.treeBranches).set(path, {...before, loading:false, error:branch.error, stale:true, refreshFailed:true, items:before.items.map(item => ({...item,index:'Git index unavailable'}))});
+    }
+    if (branch && !branch.error && !branch.stale && branch.pages * 50 >= branch.size) this.pruneTreeBranch(path, branch);
+    if (!cascade || !this.treeExpanded.has(path) || branch?.error) return;
+    for (const item of this.treeBranches.get(path)?.items || []) {
+      if (item.hasChildren && this.treeExpanded.has(item.path)) await this.restoreTreeBranch(item.path);
+    }
+  }
+  pruneTreeBranch(path, branch) {
+    const present = new Set(branch.items.filter(row => row.hasChildren).map(row => row.path));
+    const candidates = new Set([...this.treeExpanded, ...this.treeExtents.keys(), ...this.treeBranches.keys()]);
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const parent = candidate === 'homeassistant' || /^addon_configs\/[^/]+$/.test(candidate) ? '' : candidate.slice(0,candidate.lastIndexOf('/'));
+      if (parent !== path || present.has(candidate)) continue;
+      this.treeExpanded = new Set([...this.treeExpanded].filter(item => item !== candidate && !item.startsWith(candidate + '/')));
+      for (const item of this.treeExtents.keys()) if (item === candidate || item.startsWith(candidate + '/')) this.treeExtents.delete(item);
+      this.treeBranches = new Map([...this.treeBranches].filter(([item]) => item !== candidate && !item.startsWith(candidate + '/')));
+    }
+  }
+  treeFocus() {
+    let active = globalThis.document?.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  }
+  async refreshTree() {
+    if (this.treeRefreshing) return;
+    const initialExpanded = new Set(this.treeExpanded);
+    const expanded = new Set(initialExpanded);
+    const extents = new Map(this.treeExtents);
+    for (const [path, branch] of this.treeBranches) extents.set(path, Math.max(extents.get(path) || 1, branch.pages));
+    const active = this.treeFocus();
+    let focusControl = active;
+    while (focusControl && !focusControl.dataset?.treeFocus) focusControl = focusControl.parentElement || focusControl.getRootNode?.().host;
+    const focus = focusControl ? {path:focusControl.dataset.treeFocusPath ?? focusControl.dataset.treePath, control:focusControl.dataset.treeFocus} : null;
+    let moved = false;
+    const watch = event => { if (event.composedPath?.()[0] !== active) moved = true; };
+    globalThis.document?.addEventListener('focusin', watch);
+    this.resetTreeReads(); const epoch = this.treeEpoch;
+    this.treeRefreshing = true;
+    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, {...branch, stale:true, items:branch.items.map(item => ({...item,index:'Git index unavailable'}))}]));
+    this.treeInventory = {complete:false}; this.treeExtents = extents;
+    const reload = path => this.restoreTreeBranch(path, true, false);
+    try {
+      await reload('');
+      if (this.treeBranches.get('')?.error) this.treeInventory = {complete:false};
+      for (const path of [...expanded].sort((a,b) => a.split('/').length - b.split('/').length)) {
+        if (epoch !== this.treeEpoch) return;
+        if (this.treeBranches.get('')?.error) break;
+        const parts = path.split('/');
+        if (parts.slice(0,-1).some((part,index) => !(index === 0 && part === 'addon_configs') && !expanded.has(parts.slice(0,index+1).join('/')))) continue;
+        if (!expanded.has(path) || [...this.treeBranches].some(([parent, branch]) => parent && path.startsWith(parent + '/') && branch.error)) continue;
+        const row = [...this.treeBranches.values()].flatMap(branch => branch.items).find(item => item.path === path);
+        if (row?.hasChildren) await reload(path);
+
+      }
+      if (epoch !== this.treeEpoch) return;
+      for (const path of initialExpanded) if (!this.treeExpanded.has(path)) expanded.delete(path);
+      for (const path of this.treeExpanded) if (!initialExpanded.has(path)) expanded.add(path);
+      this.treeExpanded = expanded;
+      await this.updateComplete;
+      this.renderRoot?.querySelector('vaadin-grid')?.requestContentUpdate();
+      await new Promise(resolve => (globalThis.requestAnimationFrame || (fn => fn()))(resolve));
+      if (focus && !moved) {
+        let path = focus.path;
+        const controls = [...(this.renderRoot?.querySelectorAll('[data-tree-focus]') || [])].filter(el =>
+          (!el.getClientRects || el.getClientRects().length > 0) && !el.closest?.('[hidden]') &&
+          (!globalThis.getComputedStyle || globalThis.getComputedStyle(el).visibility !== 'hidden'));
+        let target;
+        while (typeof path === 'string' && !target) {
+          target = controls.find(el => (el.dataset.treeFocusPath ?? el.dataset.treePath) === path && el.dataset.treeFocus === focus.control) || controls.find(el => (el.dataset.treeFocusPath ?? el.dataset.treePath) === path);
+          path = path.includes('/') ? path.slice(0,path.lastIndexOf('/')) : null;
+        }
+        target?.focus();
+      }
+    } finally {
+      globalThis.document?.removeEventListener('focusin', watch);
+      if (epoch === this.treeEpoch) this.treeRefreshing = false;
+    }
   }
   resetTreeReads() {
     this.treeEpoch++;
     this.treeRead?.abort();
     this.treeRead = null;
     this.treeQueue = Promise.resolve();
+    this.treeRefreshing = false;
+    this.treeBranches = new Map([...this.treeBranches].map(([path, branch]) => [path, branch.loading ? {...branch, loading:false, request:null, error:'Read interrupted. Retry loading this branch.'} : branch]));
+  }
+  treeDetails(row) {
+    if (row.kind === 'continuation') return row.error || '';
+    const details = [row.reason, row.index];
+    if (row.kind === 'directory' && /^addon_configs\/[^/]+$/.test(row.path)) {
+      details.push('App config folder');
+      const inventory = this.treeInventory;
+      const slug = row.path.split('/')[1];
+      const app = inventory?.addons && Object.hasOwn(inventory.addons, slug) ? inventory.addons[slug] : null;
+      if (!inventory?.complete) details.push('Installed App status unavailable');
+      else if (!app) details.push('No matching installed App, possible leftover');
+      else {
+        details.push(app.name || slug, app.state === 'started' ? 'Running' : app.state === 'stopped' ? 'Stopped' : 'Status unavailable');
+        if (app.repository) details.push(inventory.repositories && Object.hasOwn(inventory.repositories, app.repository) ? inventory.repositories[app.repository] : `Repository slug: ${app.repository}`);
+      }
+    }
+    return details.filter(Boolean).join(' · ');
   }
   setDraftDirty(dirty) {
     this.dirty = dirty;
@@ -1226,34 +1364,37 @@ class HaOpsNativePreview extends LitElement {
       </section>` : nothing}
       <vaadin-confirm-dialog .opened=${this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" confirm-text="Save to Git" cancel-button-visible @confirm=${() => this.confirmSave()} @cancel=${() => {this.saveConfirmOpen=false;}}><p>Publish only the selected files and exact reviewed control groups to ${review?.branch || ''}?</p><p>${review?.subject || ''}</p><p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
   }
-  treeName = (root, _column, model) => {
-    let toggle = root.firstElementChild;
-    if (!toggle) {
-      toggle = document.createElement('vaadin-grid-tree-toggle');
-      toggle.addEventListener('expanded-changed', event => {
-        const value = event.detail.value;
-        if (value === toggle.renderedExpanded || toggle.leaf) return;
-        const grid = this.renderRoot.querySelector('vaadin-grid');
-        if (value) grid.expandItem(toggle.treeItem);
-        else grid.collapseItem(toggle.treeItem);
-      });
-      toggle.append(document.createElement('span'), document.createTextNode(''));
-      root.append(toggle, document.createElement('span'));
+  treeName = (root, _column, {item}) => {
+    if (item.kind === 'continuation') {
+      renderLit(html`<vaadin-button theme="small" data-tree-focus="more" data-tree-focus-path=${item.branch}
+        ?disabled=${item.loading || this.blocked || this.pending || this.treeRefreshing}
+        @click=${() => item.error && item.refreshFailed ? item.branch === '' ? this.refreshTree() : this.restoreTreeBranch(item.branch) : this.loadBranch(item.branch, true)}>${item.name}</vaadin-button>`, root);
+      return;
     }
-    // A virtualized cell may be reused for another item. Ignore the same
-    // model-driven expanded notification as Vaadin's stock tree column.
-    const {item, expanded, level, hasChildren} = model;
+    // Vaadin's stock tree-column renderer records the current item and expected
+    // state before setting notifying properties. Lit property parts commit
+    // before a later event-listener part, so a recycled cell must not retain an
+    // earlier item's closure while expanded is synchronized.
+    renderLit(html`<vaadin-grid-tree-toggle><span></span><span></span></vaadin-grid-tree-toggle>`, root);
+    const toggle = root.querySelector('vaadin-grid-tree-toggle');
+    if (!toggle.treeListener) {
+      toggle.treeListener = event => {
+        const target = event.currentTarget;
+        const value = event.detail.value;
+        if (!target.treeItem?.hasChildren || target.leaf || value === target.renderedExpanded || value !== target.expanded) return;
+        this.toggleTree(target.treeItem.path, value);
+      };
+      toggle.addEventListener('expanded-changed', toggle.treeListener);
+    }
     toggle.treeItem = item;
-    toggle.renderedExpanded = expanded;
+    toggle.renderedExpanded = this.treeExpanded.has(item.path);
     toggle.dataset.treePath = item.path;
-    toggle.level = level;
-    toggle.leaf = !hasChildren;
-    toggle.expanded = expanded;
+    toggle.dataset.treeFocus = 'disclosure';
+    toggle.level = item.level;
+    toggle.leaf = !item.hasChildren;
+    toggle.expanded = toggle.renderedExpanded;
     renderLit(this.treeIcon(item), toggle.firstElementChild);
-    if (toggle.lastChild.textContent !== item.name) toggle.lastChild.textContent = item.name;
-    const message = this.treeErrors.get(item.path);
-    renderLit(message ? html`<p role="alert" class="error">${message}</p><vaadin-button theme="small" @click=${() => this.refreshTree()}>Retry loading ${item.name}</vaadin-button>` : nothing,
-      root.lastElementChild);
+    toggle.lastElementChild.textContent = item.name;
   };
   treeIcon(row) {
     const folder = row.kind === 'directory';
@@ -1262,12 +1403,14 @@ class HaOpsNativePreview extends LitElement {
       <path d=${folder ? mdiFolder : mdiFileOutline}></path></svg>`;
   }
   treeCheckbox(row, blocked) {
-    if (row.kind !== 'directory') return nothing;
-    const state = this.folderState(row.path);
-    return html`<vaadin-checkbox aria-label=${`Track folder ${row.name}`} data-track-path=${row.path}
-      .checked=${live(state.checked)} .indeterminate=${live(state.indeterminate)} ?disabled=${blocked || !row.selectable}
+    if (row.kind === 'continuation') return nothing;
+    const folder = row.kind === 'directory';
+    const state = row.eligible ? this.folderState(row.path) : {checked:false, indeterminate:false};
+    return html`<vaadin-checkbox aria-label=${`Track ${folder ? 'folder' : 'file'} ${row.name}`} data-track-path=${row.path}
+      data-tree-focus-path=${row.path} data-tree-focus="checkbox"
+      .checked=${live(state.checked)} .indeterminate=${live(folder && state.indeterminate)} ?disabled=${blocked || !folder || !row.selectable}
       @change=${event => {
-        if (this.blocked || this.pending || !row.selectable) return;
+        if (this.blocked || this.pending || !folder || !row.selectable) return;
         this.toggleFolder(row.path, this.folderState(row.path).indeterminate || event.target.checked);
       }}></vaadin-checkbox>`;
   }
@@ -1276,21 +1419,21 @@ class HaOpsNativePreview extends LitElement {
     return html`<h2>Tracked Structure</h2>
       <div class="actions">
         <vaadin-button data-testid="native-prepare" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
-        <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
+        <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
       </div>
       <p>Source: <code>${this.config?.source || 'Refresh Git Source required'}</code></p>
       ${rootError ? html`<p role="alert" class="error">${rootError}</p>` : nothing}
       <vaadin-grid id="native-folders" data-testid="native-folders" aria-label="Tracked folder structure"
-        item-id-path="path" item-has-children-path="hasChildren" .dataProvider=${this.provideTree}>
-        <vaadin-grid-column header="Name" flex-grow="1" width="160px"
+        item-id-path="path" all-rows-visible .items=${this.visibleTreeRows()}>
+        <vaadin-grid-column header="Name" flex-grow="1" width="110px"
           .renderer=${this.treeName}></vaadin-grid-column>
-        <vaadin-grid-column header="Reason" flex-grow="1" width="140px"
-          ${columnBodyRenderer(row => row.reason ? html`<span class="muted tree-reason" data-reason-path=${row.path}>${row.reason}</span>` : nothing, [])}></vaadin-grid-column>
+        <vaadin-grid-column header="Details" flex-grow="1" width="110px"
+          ${columnBodyRenderer(row => html`<span class="muted tree-reason" data-reason-path=${row.path}>${this.treeDetails(row)}</span>`, [this.treeInventory])}></vaadin-grid-column>
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>
       <p>Include: <code>${this.draft.include.join(', ') || '(none)'}</code><br>Exclude: <code>${this.draft.exclude.join(', ') || '(none)'}</code></p>
-      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked || (!this.dirty && this.config?.confirmed)}
+      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked || this.treeRefreshing || (!this.dirty && this.config?.confirmed)}
         @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button></div>
       <p role="status">${this.pending ? 'Working…' : this.dirty ? 'Confirm the updated selection.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select and confirm the folders to track.'}</p>
       ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}

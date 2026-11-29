@@ -36,8 +36,8 @@ async (page) => {
     await node('homeassistant').waitFor();
     const grid = structure.getByTestId('native-folders');
     check(await grid.evaluate(element => [...element.querySelectorAll('vaadin-grid-column')]
-      .map(column => column.header).join(',') === 'Name,Reason,Track'),
-      'The reason column is immediately before the tracking checkboxes');
+      .map(column => column.header).join(',') === 'Name,Details,Track'),
+      'The Details column is immediately before the tracking checkboxes');
     const icon = path => node(path).locator('svg');
     check(await icon('homeassistant').getAttribute('data-tree-icon') === 'mdi:folder',
       'The MDI folder icon renders with the name');
@@ -48,7 +48,7 @@ async (page) => {
     const cloud = 'homeassistant/.cloud';
     const reason = structure.locator(`[data-reason-path="${cloud}"]`);
     check((await node(cloud).innerText()).trim() === '.cloud'
-      && await reason.innerText() === 'Known cloud credentials'
+      && (await reason.innerText()).includes('Excluded by policy · Known cloud credentials')
       && await track(cloud).isDisabled(),
       'The protected folder has its basename, a separate reason and a disabled tracking checkbox');
     check(await reason.evaluate(element => {
@@ -56,21 +56,16 @@ async (page) => {
       return cell?.assignedSlot?.parentElement?.cellIndex === 1;
     }), 'The protection reason renders in the second grid cell');
     check(!requests.some(row => row.url.includes('path=homeassistant%2F.storage')), 'Expansion never reads the grandchild');
-    // A wheel scroll recycles the native row containing the parent disclosure.
-    const table = grid.locator('#table');
-    await table.hover();
+    // The explicitly loaded rows grow with the page, not an internal scroller.
+    const tableBefore = await grid.evaluate(element => element.shadowRoot.querySelector('#table').scrollTop);
+    await grid.hover();
     await page.mouse.wheel(0, 480);
-    await page.waitForFunction(() => {
-      const grid = document.querySelector('ha-ops-app')
-        ?.querySelector('[data-testid="tracked-structure"]')?.shadowRoot.querySelector('vaadin-grid');
-      return grid?.shadowRoot.querySelector('#table').scrollTop > 200;
-    });
-    check(await grid.evaluate(element => element.expandedItems.some(item => item.path === 'homeassistant')),
-      'Wheel virtualization must keep homeassistant expanded');
-    check(await structure.locator('[data-tree-path^="homeassistant/scroll-proof-"]').count() > 0,
-      'The wheel exposed rows from the wide branch');
-    await table.hover();
-    await page.mouse.wheel(0, -1024);
+    await page.waitForFunction(() => document.scrollingElement.scrollTop > 0);
+    check(await node('homeassistant').evaluate(element => element.expanded),
+      'Page scrolling keeps homeassistant expanded');
+    check(await grid.evaluate(element => element.shadowRoot.querySelector('#table').scrollTop) === tableBefore,
+      'The Grid does not consume vertical page scrolling');
+    await page.evaluate(() => window.scrollTo(0,0));
     await node('homeassistant/.storage').waitFor();
     await node('homeassistant/.storage').click();
     const file = node('homeassistant/.storage/core.config');

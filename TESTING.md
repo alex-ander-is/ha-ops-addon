@@ -30,6 +30,43 @@ The focused checks for this sequence are `ha-ops/tests/test_release_script.py`
 and `ha-ops/tests/test_pre_push_hook.py`. They use disposable Git repositories
 and fixture CI results.
 
+## Tracked Structure: bounded pages and independent diagnostics
+
+The structure Grid uses Vaadin OSS `allRowsVisible` with an explicitly flattened
+visible row list. Each branch fetches 50 immediate entries on expansion; only its
+inline **Load more** button fetches another page. Retained/rendered rows grow with
+operator requests. Filesystem listing still scans the immediate directory to
+sort a page; bounded response size does not imply constant filesystem work.
+
+Use `test_native_workflow.py -k 'tree or folder_reads_observe_startup_fence'` for
+ordinary index/source separation, protected metadata without live-content opens,
+literal UTF-8/pathspec names, unavailable versus valid empty index, immutable
+index/live readback and one root-refresh Supervisor inventory. `test_native_ui.py`
+checks folder-only rules, read-only inherited file boxes, explicit continuation,
+page shape/retry/deduplication, obsolete reads, multi-branch refresh, retained
+loaded extent/draft, focus restoration through Vaadin shadow roots, and exact
+App slug/name collisions. These synthetic/production-method checks do not qualify
+actual Vaadin layout or installed mount/Supervisor identity.
+
+For rendered proof, start a new disposable `ha-ops/dev_harness.py` root and POST
+`__dev_harness__/tree-scenario` with form `inventory=complete` under its ingress
+URL. This explicit harness-only fixture creates 2,001 wide-folder files plus a
+nested lazy folder, mixed-rule folders, synthetic protected storage/cloud names,
+and three App folders. It prepares the fixture source and deliberately stages
+synthetic `.storage/auth` and `core.config` so membership differs from source and
+policy. Do not Refresh Git Source over this staging. Switch `inventory` to
+`absent`, `failed`, or `malformed`, then Refresh Tree; complete absence and failed
+observation must have different Details. The fixture cannot contact Supervisor.
+
+Run `ha-ops/tests/browser/tracked-structure.mjs` through Shared Playwright MCP,
+first at desktop width 1280 and then width 390. It checks bounded requests,
+page scrolling, inherited/protected states, App labels and refresh continuity.
+Keep the existing directional Preview/Confirm flow as the adjacent transport
+smoke. Installed HA Ops Lab qualification separately compares the real mount
+basenames, exact installed slugs and real ordinary Git index, with unchanged
+index identity/bytes/mode; see the qualification ledger. The full repository
+suite remains the pre-push gate, rather than a repeated developer iteration.
+
 ## Durable Roll Back outcome in Vaadin
 
 The Roll Back panel observes the existing authenticated command journal as soon

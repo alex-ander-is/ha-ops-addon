@@ -152,24 +152,23 @@ const reply = data => ({ok:true, json:async () => ({ok:true, ...data})});
 """ + component + """
 (async () => {
   const tree = new HaOpsNativePreview();
-  const params = {page:0, pageSize:50};
-  const shown = [];
+  const row = name => ({path:name, name, kind:'directory', eligible:true, selectable:true, hasChildren:true});
   let initial, rootSignal;
   fetch = (_url, {signal}) => {
     rootSignal = signal;
     return new Promise(resolve => { initial = resolve; });
   };
-  tree.provideTree(params, items => shown.push(items));
+  tree.loadBranch('');
   await flush();
-  tree.renderRoot = {querySelector: () => ({clearCache: () => tree.provideTree(params, items => shown.push(items))})};
-  fetch = async () => reply({items:[{path:'fresh'}], size:1});
-  tree.refreshTree();
-  await tree.treeQueue;
+  tree.renderRoot = {querySelector: () => ({requestContentUpdate: () => {}})};
+  fetch = async () => reply({items:[row('homeassistant')], size:1, path:'',page:0,page_size:50,inventory:{complete:true,addons:{fresh:{}}}});
+  await tree.refreshTree();
   assert(rootSignal.aborted);
-  assert.deepEqual(shown, [[{path:'fresh'}]]);
-  initial(reply({items:[{path:'obsolete'}], size:1}));
+  assert.deepEqual(tree.treeBranches.get('').items.map(row => row.path), ['homeassistant']);
+  initial(reply({items:[row('obsolete')], size:1,path:'',page:0,page_size:50,inventory:{complete:false}}));
   await flush();
-  assert.deepEqual(shown, [[{path:'fresh'}]]);
+  assert.deepEqual(tree.treeBranches.get('').items.map(row => row.path), ['homeassistant']);
+  assert.equal(tree.treeInventory.complete,true);
 
   const diff = new HaOpsNativePreview();
   const paths = ['homeassistant/a.yaml', 'homeassistant/b.yaml'];
@@ -578,3 +577,246 @@ def test_rollback_refusal_requires_correlated_app_shape_and_supports_existing_ws
  app.applyBaseline(snapshot('running',4));assert.equal(app.rollbackReceipt.settled,false);assert.equal(app.acceptedCommandId,request);assert.equal(app.rollbackRequest.observationSettled,false);
  app.socket=null;app.disconnectedCallback();
  """)
+
+
+def test_flat_tree_explicit_pages_inheritance_refresh_and_inventory():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert = require('node:assert/strict');
+class LitElement {}
+const css = () => '', html = (strings,...values) => ({strings,values}), nothing = null, live = x => x;
+const baseUrl = () => 'http://127.0.0.1/';
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const reply = data => ({ok:true,json:async()=>({ok:true,...data})});
+""" + component + """
+(async()=>{
+ const n = new HaOpsNativePreview();
+ const folder = path => ({path,name:path.split('/').pop(),kind:'directory',eligible:true,selectable:true,hasChildren:true});
+ const file = path => ({path,name:path.split('/').pop(),kind:'file',eligible:true,selectable:false,hasChildren:false,index:'In Git index'});
+ const data = new Map([
+   ['', [folder('homeassistant')]],
+   ['homeassistant', [folder('homeassistant/wide'),folder('homeassistant/other')]],
+   ['homeassistant/wide',Array.from({length:101},(_,i)=>file(`homeassistant/wide/file-${i}`))],
+   ['homeassistant/other',[file('homeassistant/other/file')]],
+ ]);
+ const requests=[];
+ fetch=async url=>{const path=url.searchParams.get('path')||'';const page=Number(url.searchParams.get('page'));requests.push([path,page]);return reply({path,page,page_size:50,items:data.get(path).slice(page*50,page*50+50),size:data.get(path).length,inventory:{complete:true,addons:{}}});};
+ await n.loadBranch('');
+ assert.deepEqual(requests,[['',0]]);assert.equal(n.visibleTreeRows().length,1);
+ n.toggleTree('homeassistant',true);await n.treeQueue;
+ n.toggleTree('homeassistant/wide',true);await n.treeQueue;
+ assert.equal(n.treeBranches.get('homeassistant/wide').items.length,50);
+ assert.equal(n.visibleTreeRows().filter(row=>row.kind==='continuation').length,1);
+ assert(!requests.some(([path])=>path==='homeassistant/other'));
+ const first=n.loadBranch('homeassistant/wide',true);const second=n.loadBranch('homeassistant/wide',true);
+ await Promise.all([first,second]);assert.equal(requests.filter(([path,page])=>path==='homeassistant/wide'&&page===1).length,1);
+ assert.equal(n.treeBranches.get('homeassistant/wide').items.length,100);
+ n.toggleFolder('homeassistant',true);
+ assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[3],true);
+ assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[5],true);
+ n.toggleFolder('homeassistant/wide',false);n.toggleFolder('homeassistant/wide/reinclude',true);
+ assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[3],false);
+ assert.equal(n.treeCheckbox(file('homeassistant/wide/reinclude/file'),false).values[3],true);
+ const protectedRow={...file('homeassistant/.storage/auth'),eligible:false,reason:'Excluded by policy · Known storage credentials'};
+ assert.equal(n.treeCheckbox(protectedRow,false).values[3],false);
+ assert.equal(n.treeCheckbox(protectedRow,false).values[5],true);
+ await n.loadBranch('homeassistant/wide',true);
+ assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
+ assert.equal(n.treeCheckbox(n.treeBranches.get('homeassistant/wide').items[100],false).values[3],false);
+ n.toggleTree('homeassistant/wide',false);assert.equal(n.visibleTreeRows().length,3);
+ n.toggleTree('homeassistant/wide',true);n.toggleTree('homeassistant/other',true);await n.treeQueue;
+ const draft=JSON.stringify(n.draft);n.config={selection:{include:[],exclude:[]}};n.updated(new Map([['config',{}]]));assert.equal(JSON.stringify(n.draft),draft);
+ // Shadow input focus must be restored through the Vaadin host, after all
+ // previously explicit pages and open branches have been read parent-first.
+ let restored=0,watch,focusedPath;
+ const host={dataset:{treeFocus:'checkbox',treeFocusPath:'homeassistant/other'}};
+ const input={getRootNode:()=>({host})};
+ globalThis.document={activeElement:{shadowRoot:{activeElement:input}},addEventListener:(_event,fn)=>{watch=fn;},removeEventListener:()=>{}};
+ n.renderRoot={querySelector:()=>({requestContentUpdate:()=>{}}),querySelectorAll:()=>n.visibleTreeRows().map(row=>({dataset:{treeFocus:'checkbox',treeFocusPath:row.path},focus:()=>{restored++;focusedPath=row.path;}}))};
+ requests.length=0;await n.refreshTree();
+ assert.equal(restored,1);assert.equal(JSON.stringify(n.draft),draft);assert(n.dirty);
+ assert.deepEqual(requests,[['',0],['homeassistant',0],['homeassistant/wide',0],['homeassistant/wide',1],['homeassistant/wide',2],['homeassistant/other',0]]);
+ assert(n.treeExpanded.has('homeassistant/other'));assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
+ const originalFetch=fetch;let release;
+ fetch=url=>url.searchParams.has('path') ? originalFetch(url) : new Promise(resolve=>{release=()=>originalFetch(url).then(resolve);});
+ const refreshing=n.refreshTree();await flush();watch({composedPath:()=>[{}]});release();await refreshing;assert.equal(restored,1);
+ fetch=originalFetch;
+ data.set('homeassistant',[folder('homeassistant/wide')]);
+ await n.refreshTree();assert.equal(focusedPath,'homeassistant');assert(!n.treeExpanded.has('homeassistant/other'));
+ delete globalThis.document;
+ n.toggleTree('homeassistant',false);requests.length=0;
+ await n.refreshTree();assert.deepEqual(requests,[['',0]]);assert(n.treeExpanded.has('homeassistant/wide'));
+ n.treeExpanded=new Set(n.treeExpanded).add('homeassistant');await n.restoreTreeBranch('homeassistant');
+ assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
+
+ n.treeInventory={complete:true,addons:{'9336c2b0_zigbee2mqtt':{name:'Zigbee2MQTT',state:'started',repository:'repo'},'61804cda_zigbee2mqtt':{name:'Zigbee2MQTT',state:'stopped'},'other':{}},repositories:{repo:'Repository name'}};
+ const app=slug=>folder('addon_configs/'+slug);
+ assert.match(n.treeDetails(app('9336c2b0_zigbee2mqtt')),/Zigbee2MQTT · Running · Repository name/);
+ assert.match(n.treeDetails(app('61804cda_zigbee2mqtt')),/Zigbee2MQTT · Stopped/);
+ assert.match(n.treeDetails(app('zigbee2mqtt')),/No matching installed App, possible leftover/);
+ assert.match(n.treeDetails(app('other')),/Status unavailable/);
+ assert(!n.treeDetails(folder('addon_configs/other/child')).includes('App config folder'));
+ n.treeInventory={complete:false};assert.match(n.treeDetails(app('other')),/Installed App status unavailable/);
+ n.treeInventory={complete:true,addons:{}};assert.match(n.treeDetails(app('other')),/No matching installed App/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_flat_tree_page_failure_retry_shape_and_disconnect_recovery():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert = require('node:assert/strict');class LitElement {}
+const css=()=>'',html=()=>'',nothing=null;const baseUrl=()=> 'http://127.0.0.1/';
+const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();const path='homeassistant';
+ const row=i=>({path:`${path}/file-${i}`,name:`file-${i}`,kind:'file',eligible:true});
+ fetch=async()=>reply({path,page:0,page_size:50,size:75,items:Array.from({length:50},(_,i)=>row(i))});
+ await n.loadBranch(path);const first=n.treeBranches.get(path).items;
+ fetch=async()=>{throw Error('temporary');};await n.loadBranch(path,true);
+ assert.equal(n.treeBranches.get(path).error,'temporary');assert.deepEqual(n.treeBranches.get(path).items,first);
+ fetch=async()=>reply({path:'wrong',page:1,page_size:50,size:75,items:[row(50)]});await n.loadBranch(path,true);
+ assert.match(n.treeBranches.get(path).error,/Invalid folder page/);assert.deepEqual(n.treeBranches.get(path).items,first);
+ // Directory churn can repeat a path; keep unique stable rows, while the page
+ // offset (rather than deduplicated count) still ends explicit pagination.
+ fetch=async()=>reply({path,page:1,page_size:50,size:75,items:Array.from({length:25},(_,i)=>row(i+49))});await n.loadBranch(path,true);
+ assert.equal(n.treeBranches.get(path).items.length,74);assert.equal(n.treeBranches.get(path).pages,2);
+ let unexpected=0;fetch=async()=>{unexpected++;};await n.loadBranch(path,true);assert.equal(unexpected,0);
+ let rejectOld;fetch=()=>new Promise((_resolve,reject)=>{rejectOld=reject;});
+ n.treeBranches=new Map();const pending=n.loadBranch(path);await new Promise(resolve=>setImmediate(resolve));
+ n.resetTreeReads();await pending;assert.equal(n.treeBranches.get(path).loading,false);
+ fetch=async()=>reply({path,page:0,page_size:50,size:1,items:[row(99)]});await n.loadBranch(path);
+ rejectOld(Error('late obsolete rejection'));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(n.treeBranches.get(path).error,null);assert.equal(n.treeBranches.get(path).items[0].path,`${path}/file-99`);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_tree_refresh_keeps_last_good_rows_deferred_extents_and_own_key_identity():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=()=>'',nothing=null,baseUrl=()=> 'http://127.0.0.1/';
+const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();
+ const folder=path=>({path,name:path.split('/').pop(),kind:'directory',hasChildren:true,eligible:true,index:'Not in Git index'});
+ const file=i=>({path:`homeassistant/wide/file-${i}`,name:`file-${i}`,kind:'file',eligible:true,index:'In Git index'});
+ const data=new Map([['',[folder('homeassistant'),folder('addon_configs/demo')]],['homeassistant',[folder('homeassistant/wide')]],['homeassistant/wide',Array.from({length:101},(_,i)=>file(i))]]);
+ let failPath=null,failPage=null;const reads=[];
+ fetch=async url=>{const path=url.searchParams.get('path')||'',page=Number(url.searchParams.get('page'));reads.push([path,page]);if(path===failPath&&(failPage===null||page===failPage))throw Error('temporary failure');return reply({path,page,page_size:50,size:data.get(path).length,items:data.get(path).slice(page*50,page*50+50),inventory:{complete:true,addons:{demo:{name:'Demo',state:'started'}}}});};
+ await n.loadBranch('');n.treeExpanded=new Set(['homeassistant','homeassistant/wide']);
+ await n.restoreTreeBranch('homeassistant');await n.loadBranch('homeassistant/wide',true);await n.loadBranch('homeassistant/wide',true);
+ assert.equal(n.treeBranches.get('homeassistant/wide').pages,3);
+ n.toggleTree('homeassistant',false);reads.length=0;
+ await n.refreshTree();await n.refreshTree();await n.refreshTree();
+ assert.equal(n.treeExtents.get('homeassistant/wide'),3);assert.deepEqual(reads,[['',0],['',0],['',0]]);
+ n.treeExpanded=new Set(n.treeExpanded).add('homeassistant');await n.restoreTreeBranch('homeassistant');
+ assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
+ n.toggleFolder('homeassistant',true);const draft=JSON.stringify(n.draft),paths=n.visibleTreeRows().map(row=>row.path);
+ failPath='';await n.refreshTree();
+ assert.deepEqual(n.visibleTreeRows().filter(row=>row.kind!=='continuation').map(row=>row.path),paths);
+ assert.equal(n.treeBranches.get('').error,'temporary failure');assert(n.treeBranches.get('').refreshFailed);
+ assert.equal(n.treeInventory.complete,false);assert.match(n.treeDetails(folder('addon_configs/demo')),/Installed App status unavailable/);
+ assert.equal(JSON.stringify(n.draft),draft);assert(n.dirty);
+ assert([...n.treeBranches.values()].every(branch=>branch.items.every(row=>row.index==='Git index unavailable')));
+ // Root retry starts at0 and refreshes visible child branches; no old offset
+ // can masquerade as a successful empty refresh.
+ failPath=null;reads.length=0;await n.refreshTree();assert.deepEqual(reads[0],['',0]);
+ assert.equal(n.treeInventory.complete,true);assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
+ // A later page failing during branch refresh also retains the complete last
+ // successful extent, and branch retry restarts0 before restoring all pages.
+ failPath='homeassistant/wide';failPage=1;await n.refreshTree();
+ let branch=n.treeBranches.get(failPath);assert.equal(branch.items.length,101);assert.equal(branch.error,'temporary failure');assert(branch.refreshFailed);
+ failPath=null;reads.length=0;await n.restoreTreeBranch('homeassistant/wide');
+ assert.deepEqual(reads,[['homeassistant/wide',0],['homeassistant/wide',1],['homeassistant/wide',2]]);
+ assert.equal(n.treeBranches.get('homeassistant/wide').error,null);
+ // A complete successful parent listing authoritatively removes a disappeared
+ // branch and its deferred extent; transient failures above never prune it.
+ data.set('homeassistant',[]);await n.refreshTree();assert(!n.treeExpanded.has('homeassistant/wide'));assert(!n.treeExtents.has('homeassistant/wide'));
+ n.treeExpanded=new Set(['homeassistant/wide']);n.treeExtents.set('homeassistant/wide',3);
+ data.set('',[folder('addon_configs/demo')]);await n.refreshTree();assert(!n.treeExpanded.has('homeassistant/wide'));assert(!n.treeExtents.has('homeassistant/wide'));
+ const app=slug=>folder('addon_configs/'+slug);
+ n.treeInventory=JSON.parse('{"complete":true,"addons":{},"repositories":{}}');
+ for(const slug of ['constructor','__proto__','toString','hasOwnProperty'])assert.match(n.treeDetails(app(slug)),/No matching installed App, possible leftover/);
+ n.treeInventory=JSON.parse('{"complete":true,"addons":{"constructor":{"name":"Real constructor App","state":"started","repository":"constructor"},"__proto__":{"name":"Real proto App","state":"stopped","repository":"__proto__"}},"repositories":{}}');
+ assert.match(n.treeDetails(app('constructor')),/Real constructor App · Running · Repository slug: constructor/);
+ assert.match(n.treeDetails(app('__proto__')),/Real proto App · Stopped · Repository slug: __proto__/);
+ n.treeInventory.repositories=JSON.parse('{"constructor":"Named repository","__proto__":"Proto repository"}');
+ assert.match(n.treeDetails(app('constructor')),/Named repository/);assert.match(n.treeDetails(app('__proto__')),/Proto repository/);
+ // Empty-string root continuation focus is a real descriptor, not a missing
+ // path. Preserve it across a refresh with more than one root page.
+ const root=new HaOpsNativePreview();let focused=0;
+ const roots=Array.from({length:101},(_,i)=>folder('addon_configs/app_'+i));
+ fetch=async url=>{const page=Number(url.searchParams.get('page'));return reply({path:'',page,page_size:50,size:roots.length,items:roots.slice(page*50,page*50+50),inventory:{complete:true,addons:{}}});};
+ await root.loadBranch('');
+ const host={dataset:{treeFocus:'more',treeFocusPath:''}};
+ globalThis.document={activeElement:{getRootNode:()=>({host})},addEventListener:()=>{},removeEventListener:()=>{}};
+ root.renderRoot={querySelector:()=>({requestContentUpdate:()=>{}}),querySelectorAll:()=>[{dataset:host.dataset,focus:()=>{focused++;}}]};
+ await root.refreshTree();assert.equal(focused,1);delete globalThis.document;
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_tree_renderer_sets_current_identity_before_notifying_properties():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,mdiFolder='',mdiFileOutline='';
+// Pinned Vaadin expanded is notify:true/sync:true. Model a synchronous notify
+// while a reused physical cell changes from an expanded folder to another row.
+class Toggle {
+ constructor(){this.dataset={};this.firstElementChild={};this.lastElementChild={};this.listeners=[];this._expanded=false;}
+ addEventListener(type,fn){assert.equal(type,'expanded-changed');this.listeners.push(fn);}
+ set expanded(value){this._expanded=value;this.notify(value);}
+ get expanded(){return this._expanded;}
+ notify(value){for(const listener of this.listeners)listener({currentTarget:this,detail:{value}});}
+}
+const renderLit=(_template,root)=>{if(root.cell&&!root.toggle)root.toggle=new Toggle();};
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview(),calls=[];n.toggleTree=(path,value)=>{calls.push([path,value]);if(value)n.treeExpanded.add(path);else n.treeExpanded.delete(path);};
+ const cell={cell:true,querySelector:()=>cell.toggle};
+ const wide={path:'homeassistant/wide',name:'wide',kind:'directory',hasChildren:true,level:1};
+ const other={path:'homeassistant/other',name:'other',kind:'directory',hasChildren:true,level:1};
+ const leaf={path:'homeassistant/leaf',name:'leaf',kind:'file',hasChildren:false,level:1};
+ n.treeExpanded.add(wide.path);n.treeName(cell,null,{item:wide});
+ assert.equal(calls.length,0);assert.equal(cell.toggle.treeItem.path,wide.path);
+ n.treeName(cell,null,{item:leaf});assert.equal(calls.length,0);assert(n.treeExpanded.has(wide.path));
+ n.treeName(cell,null,{item:other});assert.equal(calls.length,0);assert(n.treeExpanded.has(wide.path));
+ // Real pointer/keyboard activation changes the native property away from its
+ // renderer baseline. It must still reach the current bound item exactly once.
+ cell.toggle.expanded=true;assert.deepEqual(calls,[[other.path,true]]);
+ n.treeName(cell,null,{item:other});assert.equal(calls.length,1);
+ cell.toggle.expanded=false;assert.deepEqual(calls,[[other.path,true],[other.path,false]]);
+ n.treeName(cell,null,{item:wide});assert.equal(calls.length,2);assert(n.treeExpanded.has(wide.path));
+ // A late notify with an obsolete value cannot override a newer current value.
+ cell.toggle.notify(false);assert.equal(calls.length,2);assert(n.treeExpanded.has(wide.path));
+ assert.equal(cell.toggle.listeners.length,1);
+ // Focus restoration must skip hidden retained physical-row controls before a
+ // visible duplicate, including the empty-string root Load more path.
+ const focus=new HaOpsNativePreview();let hidden=0,visible=0;
+ const host={dataset:{treeFocus:'more',treeFocusPath:''}};
+ globalThis.document={activeElement:{getRootNode:()=>({host})},addEventListener:()=>{},removeEventListener:()=>{}};
+ focus.loadBranch=async()=>{focus.treeBranches=new Map([['',{items:[],pages:1,size:0}]]);};
+ focus.renderRoot={querySelector:()=>({requestContentUpdate:()=>{}}),querySelectorAll:()=>[
+ {dataset:host.dataset,getClientRects:()=>[],focus:()=>{hidden++;}},
+ {dataset:host.dataset,getClientRects:()=>[{}],focus:()=>{visible++;}}
+ ]};
+ await focus.refreshTree();assert.equal(hidden,0);assert.equal(visible,1);delete globalThis.document;
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr

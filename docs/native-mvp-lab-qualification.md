@@ -674,3 +674,58 @@ presence before removing/recreating the available old container. A result with
 only in an already removed container cannot be recovered by this helper.
 Actual production execution and installed-old-runtime qualification remain
 separate deployment prerequisites; neither occurred in this isolated run.
+
+
+## Tracked Structure 3.0.6 qualification boundary
+
+The local tree harness uses real disposable Git metadata and an explicit fake
+Supervisor inventory. Its `tree-scenario` endpoint supplies complete, complete
+empty, failed and malformed inventory modes; same-name Zigbee2MQTT Apps have
+different complete slugs and Running/Stopped states. These scenarios qualify
+presentation and failure distinctions only. They do not establish the installed
+Lab's mount-to-App identity or prove a production credential path is safe to read.
+
+For the installed candidate, record the exact HA Ops Lab VM UUID, candidate
+identity, App version and real container mount map. Compare only immediate
+`/addon_configs` basenames to a bounded complete `GET /addons` inventory by full
+slug. Store repository metadata may name a repository but cannot prove an App is
+installed. Preserve unmatched folders with an honest possible-leftover label;
+unavailable/incomplete inventory must not imply absence.
+
+Compare visible Details to literal, NUL-framed `git ls-files --cached --full-name
+-z -- <visible paths>` against `/data/native/repository.git` and worktree `/`.
+Record index hash, inode, mode and timestamps before/after Refresh Tree and
+read-only live fingerprints for the synthetic eligible/protected fixture paths.
+Protected `.storage/auth` and `.cloud` stay excluded and no file content is
+opened by the tree reader. Page scrolling, focus and the last wrapped row need
+rendered desktop/narrow proof with the shipped bundle. Actual Lab/browser
+receipts are recorded by the qualification owner; local synthetic tests alone
+must never be reported as an installed pass.
+
+
+### November 29, 2026: rendered and installed candidate observations
+
+Shared Playwright MCP exercised the shipped candidate at widths 1280 and 390.
+The 2,001-file fixture loaded 50 children initially and exactly 50 more on an
+explicit Load more, without reading the grandchild. The page scrolled while the
+Grid's vertical offset stayed zero. All three columns fit at narrow width.
+Inherited/protected file states, mixed nested folder rules, App inventory failure
+modes and refresh retention of branches, page extent, draft and shadow-input
+focus were observed. Independent review then found exact-key and repeated/failed
+refresh edge cases; those corrections have focused regressions and require the
+final bundle recheck before release.
+
+The candidate backend was installed in the existing HA Ops Lab. Real mount
+basenames matched `local_ha_ops` (Running) and `local_haops_m27_probe` (Stopped);
+two unmatched configuration folders remained possible leftovers. The ordinary
+index was initially absent and correctly displayed Git index unavailable. A
+separate fixture setup created a valid index containing only two owned synthetic
+eligible files, including one under `.storage`; no credential content was read
+or indexed. All 54 observed row labels matched literal ordinary-index output.
+Index bytes, hash, inode, mode and modification/change timestamps were unchanged
+through tree reads and rendered Refresh Tree; protected path metadata was also
+unchanged. With the Home Assistant parent selected only in the browser draft,
+the synthetic storage file was checked/disabled and In Git index; `auth` and
+`.cloud` were unchecked/disabled with explicit policy exclusions and Not in Git
+index. The temporary UI proxy rejected POST requests and used the supported HTTP
+state baseline. No Confirm Selection or live-home operation was performed.

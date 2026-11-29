@@ -3,6 +3,8 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
+import supervisor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -649,6 +651,30 @@ class DevHarnessContext(app_context.AppContext):
             port=int(port),
         )
 
+    def tree_inventory(self, deadline):
+        def observe(path, remaining):
+            mode = getattr(self, 'tree_inventory_mode', 'complete')
+            self.fake_supervisor.calls.append(dict(method='GET', path=path, timeout=remaining))
+            if mode == 'failed':
+                raise RuntimeError('Synthetic inventory unavailable')
+            addons = [
+                dict(slug='07ef30c0_ha_ops', name='HA Ops', state='started', repository='07ef30c0'),
+                dict(slug='9336c2b0_zigbee2mqtt', name='Zigbee2MQTT', state='started', repository='9336c2b0'),
+                dict(slug='61804cda_zigbee2mqtt', name='Zigbee2MQTT', state='stopped', repository='61804cda'),
+                dict(slug='local_mqtt', name='Local MQTT', state='unknown'),
+            ]
+            if mode == 'absent':
+                addons = []
+            if mode == 'malformed':
+                addons.append(dict(name='Missing slug'))
+            value = {'addons': addons} if path == '/addons' else {'repositories':[
+                dict(slug='07ef30c0', name='HA Ops repository'),
+                dict(slug='9336c2b0', name='Zigbee2MQTT repository A'),
+                dict(slug='61804cda', name='Zigbee2MQTT repository B'),
+            ]}
+            return 200, dict(result='ok', data=value)
+        return supervisor.tree_inventory(observe, deadline)
+
     def call_supervisor(self, method, path, payload=None, timeout=None):
         return self.fake_supervisor.call(method, path, payload=payload, timeout=timeout)
 
@@ -760,6 +786,35 @@ class DevHarnessContext(app_context.AppContext):
             self.harness_controller.backup_max_age_hours = int(hours)
             self.harness_controller.backup_policy = policy
             return {"ok": True}
+        if route == '/__dev_harness__/tree-scenario':
+            mode = _first(body, 'inventory') or 'complete'
+            if mode not in {'complete', 'absent', 'failed', 'malformed'}:
+                raise RuntimeError('Unknown synthetic inventory mode')
+            self.tree_inventory_mode = mode
+            root = self.dev_harness_root
+            fixtures = {
+                'homeassistant/.storage/auth': 'synthetic credentials, never opened by tree',
+                'homeassistant/.storage/core.config': 'synthetic eligible storage',
+                'homeassistant/.cloud/token': 'synthetic cloud, never opened by tree',
+                'homeassistant/nested/excluded/file.yaml': 'excluded fixture',
+                'homeassistant/nested/excluded/reincluded/file.yaml': 'reincluded fixture',
+                'homeassistant/wide/zz-directory/grandchild.yaml': 'lazy grandchild',
+            }
+            for slug in ('07ef30c0_ha_ops', '9336c2b0_zigbee2mqtt', '61804cda_zigbee2mqtt'):
+                fixtures['addon_configs/' + slug + '/options.json'] = '{"synthetic":true}'
+            for name, value in fixtures.items():
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(value)
+            for index in range(2001):
+                (root / 'homeassistant/wide' / f'item-{index:04}.yaml').touch()
+            if not getattr(self, 'tree_fixture_seeded', False):
+                self.native_workflow.prepare(self.load_options())
+                # Deliberately index a protected synthetic name to prove the
+                # diagnostic observes staging independently of policy/source.
+                self.native_workflow.git._raw(('add', '-f', '--', 'homeassistant/.storage/auth', 'homeassistant/.storage/core.config'))
+                self.tree_fixture_seeded = True
+            return dict(ok=True, inventory=mode, root=str(root))
         if route == "/__dev_harness__/arm":
             return self.harness_controller.arm(_first(body, "action"), _first(body, "gate") or "running")
         if route == "/__dev_harness__/release":

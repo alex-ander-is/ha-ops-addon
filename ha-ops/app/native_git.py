@@ -210,7 +210,7 @@ class NativeGit:
                 else:
                     raise GitFailure('Git process-group cleanup unverified', diagnostic) from cleanup_failure
 
-    def _validate_metadata(self):
+    def _validate_metadata(self, deadline=None):
         try:
             with directory_at(self.git_dir):
                 pass
@@ -219,6 +219,8 @@ class NativeGit:
                 raise error
             for parent, directories, files in os.walk(self.git_dir, followlinks=False, onerror=fail_scan):
                 for name in directories + files:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise GitFailure('Metadata observation timed out')
                     item = Path(parent) / name
                     info = item.lstat()
                     if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
@@ -245,6 +247,10 @@ class NativeGit:
                     raise GitFailure('Incomplete native repository')
             if (self.git_dir / 'config').stat().st_size > 65536:
                 raise GitFailure('Oversized repository configuration')
+            if deadline is not None:
+                self.timeout = deadline - time.monotonic()
+                if self.timeout <= 0:
+                    raise GitFailure('Metadata observation timed out')
             config = self._raw(('config', '--file', str(self.git_dir / 'config'), '--no-includes', '--null', '--list'), framed=False)
             values = {}
             for record in config.split(b'\0'):

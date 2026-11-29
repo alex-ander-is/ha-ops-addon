@@ -224,3 +224,42 @@ def mqtt_service(call_supervisor):
         message = payload.get("message") or payload
         raise RuntimeError(f"MQTT service is not available to HA Ops: {message}")
     return payload.get("data", payload)
+
+
+def tree_inventory(observe, deadline):
+    """One refresh's complete installed inventory; Store only names repositories."""
+    import re
+    import time
+    unavailable = {'complete': False, 'addons': {}, 'repositories': {}}
+    def read(path):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('Observation budget exhausted')
+        status, payload = observe(path, remaining)
+        if time.monotonic() > deadline:
+            raise RuntimeError('Observation budget exhausted')
+        if status != 200 or not isinstance(payload, dict) or payload.get('result') != 'ok' or not isinstance(payload.get('data'), dict):
+            raise RuntimeError('Incomplete observation')
+        return payload['data']
+    try:
+        values = read('/addons').get('addons')
+        if not isinstance(values, list):
+            return unavailable
+        addons = {}
+        for value in values:
+            slug = value.get('slug') if isinstance(value, dict) else None
+            if not isinstance(slug, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,127}', slug) or slug in addons:
+                return unavailable
+            addons[slug] = {key: value[key][:256] for key in ('name', 'state', 'repository') if isinstance(value.get(key), str)}
+        result = dict(complete=True, addons=addons, repositories={})
+    except Exception:
+        return unavailable
+    try:
+        repositories = read('/store/repositories').get('repositories')
+        if isinstance(repositories, list):
+            for value in repositories:
+                if isinstance(value, dict) and isinstance(value.get('slug'), str) and isinstance(value.get('name'), str):
+                    result['repositories'][value['slug']] = value['name'][:256]
+    except Exception:
+        pass
+    return result

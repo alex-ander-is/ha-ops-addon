@@ -458,6 +458,11 @@ class AppContext:
 
         return supervisor.call_supervisor(method, path, payload, run_command)
 
+    def tree_inventory(self, deadline):
+        def observe(path, remaining):
+            return supervisor.observe_supervisor('GET', path, run_command=lambda command: self.run_command(command, timeout=remaining), max_time=remaining)
+        return supervisor.tree_inventory(observe, deadline)
+
     def get_installed_addons(self):
         return supervisor.get_installed_addons(self.call_supervisor)
 
