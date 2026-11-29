@@ -32,9 +32,12 @@ path-scoped work. Public mutations use the durable claim and operation lock.
 ## Tracked Structure selection scope
 
 For 3.0.6, users configure tracking through folders. A file row shows the
-effective inherited state as a read-only checkbox. The closest applicable folder
-rule wins, and a policy exclusion overrides it. The ordinary Git index state is
-shown separately. **Confirm Selection** saves the scope for future operations.
+effective selection as a read-only **Track** checkbox. The closest applicable
+folder rule determines whether an eligible file is checked. When that rule
+selects the folder, a file excluded by policy still shows an unchecked,
+disabled box and its reason in **Details**, such as **Excluded by policy ·
+Known storage credentials** for `.storage/auth`. The ordinary Git index state
+is shown separately. **Confirm Selection** saves the scope for future operations.
 In Preview, the user can still select individual changes for a specific Save
 or Apply.
 
