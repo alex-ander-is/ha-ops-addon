@@ -116,7 +116,7 @@ class PrePushHookTests(unittest.TestCase):
         self.assertIn("Running parallel test group", result.stdout)
         self.assertEqual(
             self.python_command_log.read_text(),
-            "-m pytest -n auto ha-ops/tests\n",
+            f"-m pytest -n auto -o cache_dir={self.repo.resolve()}/.git/ha-ops-release-proof/ha-ops-pytest-cache ha-ops/tests\n",
         )
 
     def test_rejects_push_when_remote_main_moved(self):
@@ -202,6 +202,102 @@ class PrePushHookTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must be annotated", result.stderr)
+
+
+class ReleaseProofManifestTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('release_proof', ROOT / 'release-proof.py')
+        self.proof = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.proof)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def test_nested_git_and_pytest_cache_are_actual_readiness_inputs(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('readiness', ROOT / 'ha-ops/tests/test_release_readiness.py')
+        readiness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(readiness)
+        baseline = self.proof.manifest(self.root)
+        for directory in ('.git', '.pytest_cache'):
+            path = self.root / 'ha-ops' / directory / 'observable.txt'
+            path.parent.mkdir(parents=True)
+            path.write_text('fixture' + '-marker\n')
+            with patch.object(readiness, 'ROOT', self.root / 'ha-ops'):
+                self.assertIn(path, list(readiness.repo_text_files()))
+            self.assertNotEqual(baseline, self.proof.manifest(self.root))
+
+    def test_ordinary_esbuild_link_binds_target_and_parent_replacements(self):
+        import shutil
+        target = self.root / 'node_modules/esbuild/bin/esbuild'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'original')
+        link = self.root / 'node_modules/.bin/esbuild'
+        link.parent.mkdir()
+        link.symlink_to('../esbuild/bin/esbuild')
+        first = self.proof.manifest(self.root)
+        target.write_bytes(b'changed')
+        self.assertNotEqual(first, self.proof.manifest(self.root))
+        target.write_bytes(b'original')
+        first = self.proof.manifest(self.root)
+        target.chmod(0o755)
+        self.assertNotEqual(first, self.proof.manifest(self.root))
+        first = self.proof.manifest(self.root)
+        replacement = target.with_name('replacement')
+        replacement.write_bytes(target.read_bytes())
+        replacement.chmod(0o755)
+        replacement.replace(target)
+        self.assertNotEqual(first, self.proof.manifest(self.root))
+        first = self.proof.manifest(self.root)
+        moved = target.parent.with_name('old')
+        target.parent.rename(moved)
+        target.parent.mkdir()
+        shutil.copy2(moved / target.name, target)
+        shutil.rmtree(moved)
+        self.assertNotEqual(first, self.proof.manifest(self.root))
+
+    def test_unsupported_links_and_special_files_fail_closed(self):
+        link = self.root / 'link'
+        for destination in ('missing', 'link', '/etc/hosts', '.'):
+            with self.subTest(destination=destination):
+                link.symlink_to(destination)
+                with self.assertRaises((self.proof.Ineligible, OSError, RuntimeError)):
+                    self.proof.manifest(self.root)
+                link.unlink()
+        os.mkfifo(self.root / 'fifo')
+        with self.assertRaises(self.proof.Ineligible):
+            self.proof.manifest(self.root)
+
+    def test_selection_loading_and_git_overrides_decline_reuse(self):
+        from unittest.mock import patch
+        for key in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTHONPATH', 'NODE_OPTIONS',
+                    'HA_OPS_FRONTEND_SOURCE', 'HA_OPS_BACKUP_RUNNER_SOURCE', 'GIT_CONFIG_COUNT',
+                    'GIT_DEFAULT_HASH', 'GIT_TEMPLATE_DIR', 'GIT_SSH_COMMAND'):
+            with self.subTest(key=key), patch.dict(os.environ, {key: 'unsupported'}, clear=True):
+                with self.assertRaises(self.proof.Ineligible):
+                    self.proof.environment()
+
+
+    def test_aba_mutation_changes_witness_and_corrupt_receipts_miss(self):
+        path = self.root / 'source.py'
+        path.write_text('original')
+        before = self.proof.manifest(self.root)
+        path.write_text('changed')
+        path.write_text('original')
+        after = self.proof.manifest(self.root)
+        self.assertEqual(before[0], after[0])
+        self.assertNotEqual(before[1], after[1])
+        receipt = self.root / 'receipt'
+        receipt.write_text('{"schema": 1, "digest": "ok"}')
+        receipt.chmod(0o600)
+        self.assertTrue(self.proof.receipt_matches(receipt, 'ok'))
+        receipt.chmod(0o644)
+        self.assertFalse(self.proof.receipt_matches(receipt, 'ok'))
+        receipt.unlink()
+        receipt.symlink_to(path)
+        self.assertFalse(self.proof.receipt_matches(receipt, 'ok'))
 
 
 if __name__ == "__main__":

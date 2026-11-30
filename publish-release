@@ -22,6 +22,7 @@ expected_origin='git@github.com:alex-ander-is/ha-ops-addon.git'
 [[ "$(git config --get core.hooksPath || true)" == .githooks && -x .githooks/pre-push ]] ||
   die "activate the repository pre-push hook with git config core.hooksPath .githooks"
 
+export HA_OPS_PUBLISH_CONTEXT="$PWD"
 head=$(git rev-parse HEAD)
 remote_head=$(git ls-remote --exit-code --heads origin refs/heads/main | awk '{print $1}')
 [[ -n "$remote_head" ]] || die "could not verify origin/main"

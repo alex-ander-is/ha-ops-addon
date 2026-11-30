@@ -9,8 +9,49 @@ Run commands from the repository root with the dependencies pinned in
 python3 -m pytest -n auto ha-ops/tests
 ```
 
-The pre-push hook runs this entire suite when a push is authorized. For local
-development, review and commit, select proofs from acceptance criteria, failure
+The hook retains this full test selection and adds only
+`-o cache_dir=<private-Git-directory>/ha-ops-release-proof/ha-ops-pytest-cache`.
+Generated cache stays outside observed source; existing nested `.pytest_cache`
+and `.git` inputs remain fingerprinted.
+
+`publish-release` may reuse one successful local run for unchanged current-main
+inputs on a retry or the matching annotated release tag. Origin, ref, metadata
+and exact CI guards always run first. Direct pushes execute the suite. Evidence
+is local, trusted same-user state under owned mode-0700 per-worktree Git storage.
+A kernel lock serializes lookup, invalidation, execution and atomic publication;
+it is released on process exit. Unsafe/unavailable storage or locking rejects
+before execution. Before each executed suite, prior evidence is revoked; failed
+or interrupted runs cannot leave their predecessor reusable.
+
+Identity covers commit/tree/index, actual worktree bytes and modes (including
+ignored inputs), supported in-root file symlinks such as esbuild, runtime and
+installed code including ordinary sourceless `.pyc`, selected nonsecret
+environment values, temporary-directory identity/ownership/mode, effective
+whitespace attributes and relevant Git configuration. Before/after mutation
+witnesses fence concurrent edits and change-and-restore. Only real Git storage,
+root `.git`, generated `__pycache__` and audit outputs are excluded. External or
+unsupported links/files, editable packages, active `.pth` startup paths and
+source/code-loading/selection overrides decline reuse. Inherited `GIT_*`
+controls also decline reuse except the hook's bound `GIT_EXEC_PATH` and
+`GIT_PREFIX`; Git helper bytes are included when `GIT_EXEC_PATH` is present.
+
+Prepare a clean venv outside the repository with
+`python3 -m venv --without-pip <venv>`, install `requirements-dev.txt` using an
+existing installer targeting that interpreter (for example modern pip's
+`--python <venv>/bin/python3`), then activate it before publishing. The hook never
+installs dependencies. Keep tool-injected Git settings intact; unsupported
+contexts execute the legacy full argv without recording reusable success.
+Inherited `PYTEST_ADDOPTS` can still alter pytest's actual selection: clear test
+selection overrides before publication. A deliberately reduced run never
+creates reusable full-suite evidence.
+
+For corrupt evidence, retry to run the suite again. For unsafe storage/locking,
+inspect ownership, permissions and path types in this checkout's private Git
+directory and repair the known cause before retrying; do not remove an active
+lock or change tool-injected configuration to force reuse. Receipts are not
+protection against owners who can edit hooks, nor a hermetic machine snapshot.
+
+For local development, review and commit, select proofs from acceptance criteria, failure
 class and changed dependencies under the global verification policy; reuse
 applicable recorded evidence. A full run needs an explicit impact reason. `-n auto` already
 uses the machine's physical CPU count. Workers are separate processes, which
@@ -28,7 +69,12 @@ the remote tag target and both tag-triggered workflows before closing the releas
 
 The focused checks for this sequence are `ha-ops/tests/test_release_script.py`
 and `ha-ops/tests/test_pre_push_hook.py`. They use disposable Git repositories
-and fixture CI results.
+and fixture CI results. Owned temporary checkouts, clean venvs, local bare
+remotes and wrappers keep all fixture transport local. The real publisher and
+installed hook prove receive-rejected retry and annotated-tag reuse with exact
+suite counters, actual remote targets, the ordinary esbuild symlink and generated
+private cache. Focused helper regressions cover input/runtime invalidation,
+unsafe storage, inherited Git controls, sourceless installed code and recovery.
 
 ## Tracked Structure: bounded pages and independent diagnostics
 

@@ -72,4 +72,10 @@ TMPDIR=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
 export TMPDIR
 echo "Running HA Ops tests before push..."
 echo "Running parallel test group..."
-python3 -m pytest -n auto ha-ops/tests
+proof_target=
+if [ "$updates" -eq 1 ]; then
+  if [ -n "$branch_sha" ]; then proof_target=$branch_sha; fi
+  if [ -n "$tag_ref" ]; then proof_target=$target; fi
+fi
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+python3 "$hook_dir/../release-proof.py" "$proof_target"
