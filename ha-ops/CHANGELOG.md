@@ -2,6 +2,16 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.9
+
+- Separate Change List diff disclosure, file selection, and path copying.
+- Show confirmed UID, GID, and mode changes in aligned rows. Omit unchanged values.
+- Review existing directory permission changes independently, without changing descendants or unselected parents.
+- Show a reason when directory permissions cannot be applied, including Home Assistant storage and App directories.
+- Show one colored Git diff with verified inline highlights, an adjacent line-wrap control, readable scrollbars, and a separate note about the final newline.
+- Give failed diff requests actionable HTTP feedback and an explicit retry.
+- Preserve exact Save and Apply ownership, freshness, and recovery checks for directory permission changes.
+
 ## 3.0.8
 
 - Keep oversized files visible but unselectable in Change List.
