@@ -113,8 +113,8 @@ async (page) => {
     check(patchText.includes('diff --git b/' + path + ' a/' + path) && /^@@ /m.test(patchText) && /^[+-][^+-]/m.test(patchText),
       'Expanded file shows its actual Git patch and changed hunk lines');
     const metadata = row.locator('.row-metadata');
-    if (await metadata.count()) check(/before UID \d+, GID \d+, mode [0-7]{4} → UID \d+, GID \d+, mode [0-7]{4}/.test(await metadata.innerText()),
-      'Known collapsed metadata shows full numeric before and after');
+    if (await metadata.count()) check(/^(?:UID \d+ → \d+(?: • GID \d+ → \d+)?(?: • Mode [0-7]{4} → [0-7]{4})?|GID \d+ → \d+(?: • Mode [0-7]{4} → [0-7]{4})?|Mode [0-7]{4} → [0-7]{4})$/.test(await metadata.innerText()),
+      'Collapsed metadata groups only changed UID, GID and Mode fields in order');
     const detailRequests = requests.filter(request => request.url.includes('/native-preview-file'));
     check(detailRequests.length === 1 && detailRequests[0].url.includes('path=homeassistant%2Fconfiguration.yaml'),
       'Expanding one row loads only that file');

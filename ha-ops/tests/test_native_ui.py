@@ -91,7 +91,9 @@ const css = () => '', html = () => '', nothing = null;
 """
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert '<span>Git patch</span><vaadin-button' in component
+    assert '<span>Git patch</span>' not in component
+    assert '<div class="patch-heading"><vaadin-button' in component
+    assert "${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}" in component
     assert 'Associated parent metadata' not in component
     assert 'class="raw-file-patch" tabindex="0"' in component
     assert 'unsafeHTML' not in component

@@ -735,9 +735,9 @@ class HaOpsNativePreview extends LitElement {
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
-    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr) minmax(0,auto); gap:8px; align-items:start; }
+    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr) minmax(0,auto); gap:8px; align-items:center; }
     .file-disclosure { width:40px; min-width:40px; height:40px; margin:0; padding:0; }
-    .file-disclosure svg { width:24px; height:24px; fill:currentColor; }
+    .file-disclosure svg { display:block; width:24px; height:24px; fill:currentColor; }
     .file-disclosure-space { width:40px; height:40px; }
     .file-name, .file-content { min-width:0; }
     .file-name { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
@@ -746,7 +746,7 @@ class HaOpsNativePreview extends LitElement {
     .file-ineligible-reason { display:block; flex-basis:100%; color:var(--ha-muted, #56616b); }
     .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
     .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
-    .file-row-header > vaadin-checkbox { margin-top:5px; }
+    .file-row-header > vaadin-checkbox { margin:0; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
     .file-kind { color:var(--ha-muted, #56616b); }
@@ -764,7 +764,7 @@ class HaOpsNativePreview extends LitElement {
     vaadin-confirm-dialog.folder-selection-dialog::part(header), vaadin-confirm-dialog.folder-selection-dialog::part(footer) { flex:none; }
 
     .entry-icon { flex:none; width:18px; height:18px; fill:currentColor; vertical-align:middle; }
-    .row-metadata { grid-column:4; align-self:center; justify-self:end; text-align:right; font-size:0.85em; overflow-wrap:anywhere; }
+    .row-metadata { grid-column:4; justify-self:end; text-align:right; font-size:0.85em; overflow-wrap:anywhere; }
     .patch-heading { display:flex; align-items:center; gap:12px; font-weight:600; }
     .raw-file-patch { min-width:0; max-height:32rem; overflow:auto; white-space:pre-wrap; scrollbar-color:#748394 #e3e8ed; scrollbar-width:auto; }
     .unwrap .raw-file-patch { white-space:pre; }
@@ -852,7 +852,13 @@ class HaOpsNativePreview extends LitElement {
   }
   metadataText(row) {
     const values = value => value ? `UID ${value.uid}, GID ${value.gid}, mode ${value.mode}` : 'unavailable';
-    return `before ${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
+    return `${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
+  }
+  rowMetadataText(row) {
+    if (!row?.before || !row?.after || row.before.kind !== row.after.kind) return '';
+    return [['uid','UID'],['gid','GID'],['mode','Mode']]
+      .filter(([key]) => row.before[key] !== row.after[key])
+      .map(([key,label]) => `${label} ${row.before[key]} → ${row.after[key]}`).join(' • ');
   }
   fileRegionId(path) {
     return `${this.diffRegionPrefix}-${Array.from(path, character => character.codePointAt(0).toString(16)).join('-')}`;
@@ -861,7 +867,7 @@ class HaOpsNativePreview extends LitElement {
     return (this.result?.patches || []).map(({path, kind, entry_kind = 'file', metadata, eligible = true, reason = ''}) => {
       const detail = this.fileDetails.get(path);
       const open = this.openFiles.has(path);
-      const region = this.fileRegionId(path);
+      const region = this.fileRegionId(path), rights = this.rowMetadataText(metadata);
       return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
         <div class="file-row-header">
           ${eligible && entry_kind !== 'directory' ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
@@ -875,7 +881,7 @@ class HaOpsNativePreview extends LitElement {
             <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>
             ${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}
           </div>
-          ${metadata?.before && metadata?.after && metadata.before.kind === metadata.after.kind && ['uid','gid','mode'].some(key => metadata.before[key] !== metadata.after[key]) ? html`<span class="row-metadata">${this.metadataText(metadata)}</span>` : nothing}
+          ${rights ? html`<span class="row-metadata">${rights}</span>` : nothing}
         </div>
         ${eligible && entry_kind !== 'directory' ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
           ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
@@ -939,10 +945,11 @@ class HaOpsNativePreview extends LitElement {
   }
   fileDetailTemplate(file) {
     const unwrap = this.unwrappedFiles.has(file.path), display = this.patchPresentation(file);
+    const eofNotice = display.eof.length === 2 ? 'The old and new versions have no final newline.' : display.eof.includes('Before') ? 'The old version has no final newline.' : 'The new version has no final newline.';
     return html`<div class=${unwrap ? 'file-detail unwrap' : 'file-detail'}>
-      <div class="patch-heading"><span>Git patch</span><vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button></div>
+      <div class="patch-heading"><vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button></div>
       ${file.patch && !display.highlighted ? html`<p class="muted">${display.limited ? 'Detailed highlighting is unavailable for this many lines; the exact Git patch is shown as plain text.' : file.patch.length > 256 * 1024 ? 'Detailed highlighting is unavailable for this large change.' : 'Detailed highlighting is unavailable for this change; line colors show the Git patch.'}</p>` : nothing}
-      ${display.eof.length ? html`<p class="eof-note">The last line has no ending line break in: ${display.eof.join(' and ')}.</p>` : nothing}
+      ${display.eof.length ? html`<p class="eof-note">${eofNotice}</p>` : nothing}
       <pre class="raw-file-patch" tabindex="0" aria-label="Git patch, scroll horizontally and vertically"><code>${display.raw || (display.lines.length ? display.lines.map(line => html`<span class=${`patch-line ${line.kind}`} aria-label=${line.kind === 'added' ? 'Added line' : line.kind === 'removed' ? 'Removed line' : nothing}>${line.runs ? html`${line.text[0]}${line.runs.map(run => run.kind === 'added' ? html`<ins>${run.text}</ins>` : run.kind === 'removed' ? html`<del>${run.text}</del>` : run.text)}` : line.text || ' '}</span>`) : 'No content patch.')}</code></pre>
     </div>`;
   }
