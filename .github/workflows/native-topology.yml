@@ -1,4 +1,5 @@
 name: Native workflow verification
+run-name: HA Ops CI | ${{ github.ref }}
 
 on:
   push:

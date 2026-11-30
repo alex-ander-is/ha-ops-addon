@@ -67,6 +67,49 @@ workflows must pass for that main SHA before preparing the metadata commit with
 command, wait for both workflows again, and run `./publish-release tag`. Verify
 the remote tag target and both tag-triggered workflows before closing the release.
 
+Managed publication now waits for both exact full-ref workflow runs and verifies
+the remote again before success. Each workflow emits the exact run-name
+`HA Ops CI | ${{ github.ref }}`; REST `head_sha` independently identifies the
+commit. Annotated tag object ID and peeled commit are independently verified.
+Queued/missing checks wait; red/API-unavailable checks block. Run links appear
+when status changes; identical polls remain quiet.
+
+```sh
+./publish-release branch --timeout 600 --poll 10
+./publish-release resume --timeout 300
+# Only after inspecting a confirmed not-published attempt:
+./publish-release branch --retry --timeout 600
+# After separate interactive ./release and metadata branch/CI:
+./publish-release tag --timeout 600
+```
+
+A mode-0700 per-worktree Git directory stores one bounded local checkpoint,
+serialized by a kernel lock. Transport uses the saved immutable commit/annotation object as source. Managed
+hooks require that candidate to remain HEAD with clean tracked inputs and no
+hidden index flags before and after the full-suite gate. Intent is saved before
+push or local annotation;
+resume only reads exact remote state and waits, never pushes/creates a tag or
+advances release phases. A failed/uncertain transport reconciles exact remote
+object identity; matching accepted target waits without a second push, the old
+branch/absent tag records not-published, an unrelated target refuses, and no
+remaining query budget leaves an unknown outcome to resume. New unrelated work
+cannot replace a pending, unknown or conflicting checkpoint. An explicit new
+branch publication may supersede a definitive red-CI branch only after its
+previous exact remote target is reconfirmed, or a definitively not-published
+attempt after its old/absent remote state is reconfirmed. This permits reviewed
+fix commits without deleting evidence; it never pushes automatically. Resume grants a new finite wait budget
+for the saved identity, not permission to change SHA/ref/origin. Keep local HEAD
+and annotation unchanged while resuming. Corrupt/unsafe/foreign checkpoints or
+active concurrent owners refuse without cleanup of unknown evidence.
+
+Historical unmarked CI remains compatible only with the existing one-shot
+`release-ci.py main SHA` calls in metadata preparation and pre-push. Strict managed
+wait never downgrades: an old unmarked remote tip is unverified until a legitimate
+new marked push/check provides exact-ref evidence. Choose `--timeout` from the measured local hook/suite duration plus expected
+remote CI time and a reconciliation margin; keep it within the current authorized
+work period. Timeouts are local phase limits, not proof that a remote push failed. No automatic retry or next-stage
+release occurs.
+
 The focused checks for this sequence are `ha-ops/tests/test_release_script.py`
 and `ha-ops/tests/test_pre_push_hook.py`. They use disposable Git repositories
 and fixture CI results. Owned temporary checkouts, clean venvs, local bare

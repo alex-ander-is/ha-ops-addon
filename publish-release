@@ -1,49 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 cd "$(dirname "${BASH_SOURCE[0]}")"
-
-die() {
-  printf 'Publication blocked: %s\n' "$*" >&2
-  exit 1
-}
-
-case "${1:-}" in
-  branch|tag) [[ $# == 1 ]] || die "usage: ./publish-release branch|tag" ;;
-  *) die "usage: ./publish-release branch|tag" ;;
-esac
-
-expected_origin='git@github.com:alex-ander-is/ha-ops-addon.git'
-[[ "$(git remote get-url origin)" == "$expected_origin" &&
-   "$(git remote get-url --push origin)" == "$expected_origin" ]] ||
-  die "unexpected origin"
-[[ "$(git branch --show-current)" == main ]] || die "current branch is not main"
-[[ -z "$(git status --porcelain)" ]] || die "working tree must be clean"
-[[ "$(git config --get core.hooksPath || true)" == .githooks && -x .githooks/pre-push ]] ||
-  die "activate the repository pre-push hook with git config core.hooksPath .githooks"
-
 export HA_OPS_PUBLISH_CONTEXT="$PWD"
-head=$(git rev-parse HEAD)
-remote_head=$(git ls-remote --exit-code --heads origin refs/heads/main | awk '{print $1}')
-[[ -n "$remote_head" ]] || die "could not verify origin/main"
-if [[ "$1" == branch ]]; then
-  git merge-base --is-ancestor "$remote_head" "$head" || die "main is not a fast-forward"
-  git push --no-follow-tags origin refs/heads/main:refs/heads/main
-  exit 0
-fi
-
-[[ "$head" == "$remote_head" ]] || die "publish the branch and verify its CI before tagging"
-tag=$(python3 release-policy.py version "$head")
-tag_ref="refs/tags/$tag"
-remote_tag=$(git ls-remote --tags origin "$tag_ref")
-if [[ -n "$remote_tag" ]]; then
-  die "tag $tag already exists on origin"
-fi
-python3 release-policy.py check "$head^" "$head" --metadata-only --without-tag
-python3 release-ci.py main "$head"
-if git show-ref --verify --quiet "$tag_ref"; then
-  python3 release-policy.py check "$head^" "$head" --metadata-only
-else
-  git tag -a "$tag" -m "HA Ops $tag"
-fi
-git push --no-follow-tags origin "$tag_ref:$tag_ref"
+exec python3 release-publication.py "$@"

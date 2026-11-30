@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""One bounded publication phase; resume only observes the saved exact intent."""
+import argparse
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone, timedelta
+
+ORIGIN = 'git@github.com:alex-ander-is/ha-ops-addon.git'
+SHA = re.compile('[0-9a-f]{40}')
+
+
+class Blocked(ValueError):
+    pass
+
+
+class Publication:
+    def __init__(self, timeout, poll):
+        self.deadline = time.monotonic() + timeout
+        self.timeout, self.poll = timeout, poll
+        self.root = str(Path.cwd().resolve())
+        self.gitdir = Path(self.git('rev-parse', '--absolute-git-dir')).resolve()
+        self.private = self.gitdir / 'ha-ops-publication'
+        self.private.mkdir(mode=0o700, exist_ok=True)
+        info = self.private.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Blocked('unsafe publication storage')
+        self.path = self.private / 'checkpoint.json'
+        self.state = None
+
+    def remaining(self):
+        value = self.deadline - time.monotonic()
+        if value <= 0:
+            raise TimeoutError('phase deadline reached; remote outcome may be unknown')
+        return value
+
+    def command(self, args, *, transport=False, stream=False):
+        remaining = self.remaining()
+        process = subprocess.Popen(args, text=True, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = process.communicate(timeout=min(remaining, self.timeout if transport else 20))
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.communicate(timeout=0.2)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try: os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                process.communicate(timeout=1)
+            raise
+        if transport:
+            if not stream:
+                print(out + err, end='', flush=True)
+            return process.returncode
+        if process.returncode:
+            raise Blocked((err or out or 'command failed').strip())
+        return out.strip()
+
+    def git(self, *args):
+        return self.command(['git', *args])
+
+    def save(self, status, **values):
+        self.state.update(status=status, updated=datetime.now(timezone.utc).isoformat(), **values)
+        fd, temporary = tempfile.mkstemp(dir=str(self.private), prefix='checkpoint-')
+        try:
+            with os.fdopen(fd, 'w') as stream:
+                json.dump(self.state, stream)
+            os.replace(temporary, self.path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        print('Publication ' + status + ': ' + self.state['ref'] + ' at ' + self.state['sha'], flush=True)
+
+    def load(self):
+        try:
+            fd = os.open(str(self.path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 32768:
+                raise Blocked('unsafe checkpoint')
+            raw = stream.read(32769)
+            if len(raw) > 32768:
+                raise Blocked('oversized checkpoint')
+            state = json.loads(raw)
+        if (type(state) is not dict or state.get('schema') != 1 or state.get('root') != self.root
+                or state.get('gitdir') != str(self.gitdir) or state.get('origin') != ORIGIN
+                or state.get('phase') not in ('branch', 'tag')
+                or state.get('status') not in ('intent', 'push-started', 'published', 'not-published', 'conflict', 'waiting', 'green', 'unknown')
+                or not isinstance(state.get('old'), str) or not SHA.fullmatch(state['old'])
+                or not isinstance(state.get('sha'), str) or not SHA.fullmatch(state['sha'])
+                or not isinstance(state.get('ref'), str)
+                or not re.fullmatch(r'refs/(?:heads/main|tags/[0-9]+\.[0-9]+\.[0-9]+)', state['ref'])
+                or state.get('tag_object') is not None and not SHA.fullmatch(str(state['tag_object']))
+                or 'ci' in state and type(state['ci']) is not dict):
+            raise Blocked('checkpoint identity/schema mismatch')
+        if state['phase'] == 'branch' and state['ref'] != 'refs/heads/main' or state['phase'] == 'tag' and not state['ref'].startswith('refs/tags/'):
+            raise Blocked('checkpoint phase/ref mismatch')
+        return state
+
+    def guards(self):
+        if self.git('remote', 'get-url', 'origin') != ORIGIN or self.git('remote', 'get-url', '--push', 'origin') != ORIGIN:
+            raise Blocked('unexpected origin')
+        if self.git('branch', '--show-current') != 'main':
+            raise Blocked('current branch is not main')
+        if self.git('status', '--porcelain'):
+            raise Blocked('working tree must be clean')
+        try:
+            hooks = self.git('config', '--get', 'core.hooksPath')
+        except Blocked:
+            hooks = ''
+        if hooks != '.githooks' or not os.access('.githooks/pre-push', os.X_OK):
+            raise Blocked('activate the repository pre-push hook with git config core.hooksPath .githooks')
+        return self.git('rev-parse', 'HEAD')
+
+    def remote(self, ref):
+        output = self.git('ls-remote', 'origin', ref, ref + '^{}')
+        result = {}
+        for line in output.splitlines():
+            parts = line.split()
+            if len(parts) != 2 or not SHA.fullmatch(parts[0]) or parts[1] not in (ref, ref + '^{}') or parts[1] in result:
+                raise Blocked('unexpected exact remote ref response')
+            result[parts[1]] = parts[0]
+        return result
+
+    def reconcile(self):
+        ref = self.state['ref']
+        observed = self.remote(ref)
+        if self.state['phase'] == 'branch':
+            accepted = observed == {ref: self.state['sha']}
+            previous = observed == {ref: self.state['old']}
+        else:
+            accepted = self.state['tag_object'] is not None and observed == {ref: self.state['tag_object'], ref + '^{}': self.state['sha']}
+            previous = not observed
+        if accepted:
+            self.save('published', remote=observed)
+            return True
+        if previous:
+            self.save('not-published', remote=observed)
+            return False
+        self.save('conflict', remote=observed)
+        raise Blocked('remote target differs from checkpoint; no push will be replayed')
+
+    def wait(self):
+        status_file = self.private / 'ci-status.json'
+        if status_file.exists() and (status_file.is_symlink() or not status_file.is_file()):
+            raise Blocked('unsafe CI status path')
+        status_file.unlink(missing_ok=True)
+        ci = self.state.get('ci', {})
+        try:
+            result = self.command(['python3', 'release-ci.py', self.state['ref'], self.state['sha'], '--wait',
+                                   '--timeout', str(self.remaining()), '--poll', str(self.poll), '--status-file', str(status_file)], transport=True, stream=True)
+        finally:
+            # Preserve the last linked status even on timeout or interrupt.
+            if status_file.exists():
+                fd = os.open(str(status_file), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 32768:
+                        raise Blocked('unsafe CI status evidence')
+                    raw = stream.read(32769)
+                    if len(raw) > 32768:
+                        raise Blocked('oversized CI evidence')
+                    ci = json.loads(raw)
+                if type(ci) is not dict or ci.get('status') not in ('green', 'pending', 'failed') or not isinstance(ci.get('runs'), list):
+                    raise Blocked('invalid CI evidence')
+                self.save('waiting', ci=ci)
+        if result or ci.get('status') != 'green':
+            raise Blocked('CI is not verified; inspect linked runs and resume')
+        if not self.reconcile():
+            raise Blocked('remote target disappeared while waiting')
+        self.save('green', ci=ci)
+
+    def execute(self, phase, retry):
+        head = self.guards()
+        previous = self.load()
+        if phase == 'resume':
+            if previous is None:
+                raise Blocked('no checkpoint to resume')
+            self.state = previous
+            if head != previous['sha']:
+                raise Blocked('HEAD differs from saved publication')
+            if previous['phase'] == 'tag':
+                self.validate_tag(previous['ref'], head)
+            if not self.reconcile():
+                raise Blocked('not published; inspect failure then explicitly retry the same phase with --retry')
+            self.wait()
+            return
+        ref = 'refs/heads/main' if phase == 'branch' else 'refs/tags/' + self.command(['python3', 'release-policy.py', 'version', head])
+        same = previous is not None and (previous['phase'], previous['ref'], previous['sha']) == (phase, ref, head)
+        if previous is not None and previous.get('status') != 'green':
+            self.state = previous
+            if not same:
+                failed_branch = previous['phase'] == phase == 'branch' and previous.get('ci', {}).get('status') == 'failed'
+                not_published = previous.get('status') == 'not-published'
+                if failed_branch:
+                    if not self.reconcile():
+                        raise Blocked('failed-CI branch no longer has its exact published target')
+                elif not_published:
+                    if self.reconcile():
+                        raise Blocked('previous attempt is now published; resume before supersession')
+                else:
+                    raise Blocked('another unresolved publication exists; resume its exact checkpoint')
+            else:
+                if self.reconcile():
+                    self.wait()
+                    return
+                if not retry:
+                    raise Blocked('not published; inspect failure then explicitly retry with --retry')
+        old = self.remote('refs/heads/main').get('refs/heads/main')
+        if old is None:
+            raise Blocked('could not verify origin/main')
+        if phase == 'branch':
+            self.git('merge-base', '--is-ancestor', old, head)
+        else:
+            if old != head:
+                raise Blocked('publish the branch and verify its CI before tagging')
+            self.command(['python3', 'release-policy.py', 'check', head + '^', head, '--metadata-only', '--without-tag'])
+            self.command(['python3', 'release-ci.py', 'main', head])
+        self.state = {'schema': 1, 'root': self.root, 'gitdir': str(self.gitdir), 'origin': ORIGIN,
+                      'phase': phase, 'ref': ref, 'sha': head, 'old': old, 'tag_object': None,
+                      'deadline': (datetime.now(timezone.utc) + timedelta(seconds=self.remaining())).isoformat(), 'runs': []}
+        self.save('intent')
+        if phase == 'tag':
+            exists = self.command(['git', 'tag', '--list', ref[10:]])
+            if not exists:
+                self.git('tag', '-a', ref[10:], '-m', 'HA Ops ' + ref[10:])
+            self.validate_tag(ref, head)
+            self.save('intent', tag_object=self.git('rev-parse', ref))
+        if self.reconcile():
+            self.wait()
+            return
+        self.save('push-started')
+        try:
+            self.command(['git', 'push', '--no-follow-tags', 'origin', (self.state['sha'] if phase == 'branch' else self.state['tag_object']) + ':' + ref], transport=True)
+        except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
+            self.save('unknown')
+            if self.deadline - time.monotonic() > 0:
+                self.reconcile()
+            raise
+        if not self.reconcile():
+            raise Blocked('push was not accepted; no automatic retry')
+        self.wait()
+
+    def validate_tag(self, ref, head):
+        if self.git('cat-file', '-t', ref) != 'tag' or self.git('rev-parse', ref + '^{}') != head:
+            raise Blocked('release tag must be annotated and target saved commit')
+        self.command(['python3', 'release-policy.py', 'check', head + '^', head, '--metadata-only'])
+        if self.state and self.state.get('tag_object') and self.git('rev-parse', ref) != self.state['tag_object']:
+            raise Blocked('annotation object differs from saved publication')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('phase', choices=('branch', 'tag', 'resume'))
+    parser.add_argument('--timeout', type=float, default=600)
+    parser.add_argument('--poll', type=float, default=10)
+    parser.add_argument('--retry', action='store_true')
+    args = parser.parse_args()
+    if any(not math.isfinite(value) or value <= 0 for value in (args.timeout, args.poll)) or args.phase == 'resume' and args.retry:
+        parser.error('positive finite budgets required; resume never retries')
+    publication = None
+    try:
+        publication = Publication(args.timeout, args.poll)
+        fd = os.open(str(publication.private / 'lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'r+') as lock:
+            info = os.fstat(lock.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Blocked('unsafe publication lock')
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            publication.execute(args.phase, args.retry)
+        return 0
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        print('Publication blocked: ' + str(error) + '\nResume read-only: ./publish-release resume --timeout ' + str(args.timeout), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

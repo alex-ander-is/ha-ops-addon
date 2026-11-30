@@ -25,7 +25,14 @@ do
       remote_branch_sha=$remote_sha
       ;;
     refs/tags/*)
-      [ -z "$tag_ref" ] && [ "$local_ref" = "$remote_ref" ] && [ "$remote_sha" = "$ZERO_SHA" ] ||
+      source_matches=false
+      if [ "$local_ref" = "$remote_ref" ]; then
+        source_matches=true
+      elif [ "$local_ref" = "$local_sha" ] &&
+           [ "$(git rev-parse --verify "$remote_ref" 2>/dev/null)" = "$local_sha" ]; then
+        source_matches=true
+      fi
+      [ -z "$tag_ref" ] && [ "$source_matches" = true ] && [ "$remote_sha" = "$ZERO_SHA" ] ||
         reject "publish one new annotated release tag at a time"
       tag_ref=$remote_ref
       tag_sha=$local_sha
@@ -78,4 +85,16 @@ if [ "$updates" -eq 1 ]; then
   if [ -n "$tag_ref" ]; then proof_target=$target; fi
 fi
 hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+verify_managed_candidate() {
+  [ -n "${HA_OPS_PUBLISH_CONTEXT:-}" ] || return 0
+  [ -n "$proof_target" ] && [ "$(git rev-parse HEAD)" = "$proof_target" ] ||
+    reject "managed publication candidate is no longer HEAD"
+  git diff --quiet "$proof_target" -- && git diff --cached --quiet "$proof_target" -- ||
+    reject "managed publication candidate has tracked changes"
+  candidate_files=$(git ls-files -v) || reject "could not verify managed index flags"
+  printf '%s\n' "$candidate_files" | awk 'NF && substr($0, 1, 1) != "H" { bad=1 } END { exit bad }' ||
+    reject "managed publication candidate has hidden index flags"
+}
+verify_managed_candidate
 python3 "$hook_dir/../release-proof.py" "$proof_target"
+verify_managed_candidate

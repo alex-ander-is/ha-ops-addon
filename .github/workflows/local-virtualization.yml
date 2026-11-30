@@ -1,4 +1,5 @@
 name: Local virtualization wrapper checks
+run-name: HA Ops CI | ${{ github.ref }}
 
 on:
   push:

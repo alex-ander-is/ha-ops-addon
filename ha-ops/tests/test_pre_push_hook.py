@@ -33,6 +33,7 @@ class PrePushHookTests(unittest.TestCase):
             'esac\n'
             'if [ "$1" = "-m" ]; then\n'
             '  printf "%s\\n" "$*" >> "$PYTHON_COMMAND_LOG"\n'
+            '  if [ -n "${HOOK_MUTATE:-}" ]; then echo changed >> "$HOOK_MUTATE"; fi\n'
             '  exit 0\n'
             'fi\n'
             f'exec "{sys.executable}" "$@"\n'
@@ -78,12 +79,13 @@ class PrePushHookTests(unittest.TestCase):
         )
         return self.commit(f"{note}\n\nRelease-Type: {kind}\nRelease-Impact: {note} impacts users")
 
-    def invoke_hook(self, stdin, green_sha=""):
+    def invoke_hook(self, stdin, green_sha="", **overrides):
         env = os.environ.copy()
         env["PATH"] = str(self.fake_bin) + os.pathsep + env["PATH"]
         env["PYTHON_COMMAND_LOG"] = str(self.python_command_log)
         env["CI_COMMAND_LOG"] = str(self.root / "ci.log")
         env["GREEN_SHA"] = green_sha
+        env.update(overrides)
         return subprocess.run(
             [str(HOOK), "origin", str(self.remote)],
             cwd=self.repo,
@@ -194,6 +196,35 @@ class PrePushHookTests(unittest.TestCase):
         self.assertIn("CI is not green", pending.stderr)
         accepted = self.invoke_hook(stdin, green_sha=head)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_raw_annotated_source_requires_current_named_object(self):
+        head=self.release_commit('minor','0.2.0')
+        run(['git','push','origin','main'],cwd=self.repo)
+        named=self.tag_push_stdin('0.2.0')
+        tag=self.rev_parse('0.2.0')
+        raw=named.replace('refs/tags/0.2.0 ',tag+' ',1)
+        self.assertEqual(self.invoke_hook(raw,green_sha=head).returncode,0)
+        run(['git','tag','-fa','0.2.0','-m','Changed annotation'],cwd=self.repo)
+        rejected=self.invoke_hook(raw,green_sha=head)
+        self.assertNotEqual(rejected.returncode,0)
+        self.assertIn('one new annotated release tag',rejected.stderr)
+
+    def test_managed_candidate_refuses_hidden_flags_and_after_suite_changes(self):
+        self.write_file('ha-ops/app.py',"print('candidate')\n")
+        head=self.commit('Managed candidate')
+        run(['git','update-index','--assume-unchanged','ha-ops/app.py'],cwd=self.repo)
+        self.write_file('ha-ops/app.py',"print('hidden')\n")
+        hidden=self.invoke_hook(self.branch_push_stdin(head),HA_OPS_PUBLISH_CONTEXT=str(self.repo))
+        self.assertNotEqual(hidden.returncode,0)
+        self.assertIn('hidden index flags',hidden.stderr)
+        self.assertFalse(self.python_command_log.exists())
+        run(['git','update-index','--no-assume-unchanged','ha-ops/app.py'],cwd=self.repo)
+        self.write_file('ha-ops/app.py',"print('candidate')\n")
+        changed=self.invoke_hook(self.branch_push_stdin(head),HA_OPS_PUBLISH_CONTEXT=str(self.repo),HOOK_MUTATE=str(self.repo/'ha-ops/app.py'))
+        self.assertNotEqual(changed.returncode,0)
+        self.assertIn('tracked changes',changed.stderr)
+        self.assertEqual(len(self.python_command_log.read_text().splitlines()),1)
+
 
     def test_rejects_lightweight_release_tag(self):
         head = self.release_commit("minor", "0.2.0")

@@ -25,7 +25,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py"):
+        for name in ("release", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py"):
             shutil.copy2(ROOT / name, self.repo / name)
         hooks = self.repo / ".githooks"
         hooks.mkdir()
@@ -51,19 +51,13 @@ class ReleaseScriptTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.bin)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                         PUSH_LOG=str(self.push_log), CI_GREEN="yes")
-        (self.bin / "git").write_text(
-            '#!/bin/sh\n'
-            'if [ "$1" = ls-remote ]; then\n'
-            '  case "$*" in *--heads*) printf "%s\\trefs/heads/main\\n" "$REMOTE_HEAD";; esac\n'
-            '  exit 0\n'
-            'fi\n'
-            'if [ "$1" = push ]; then printf "%s\\n" "$*" >> "$PUSH_LOG"; exit 0; fi\n'
-            f'exec "{shutil.which("git")}" "$@"\n'
-        )
+        self.env["REMOTE_STATE"] = str(self.bin / "remote-state.json")
+        (self.bin / "git").write_text("#!/Library/Developer/CommandLineTools/usr/bin/python3\nimport json,os,subprocess,sys\nfrom pathlib import Path\nargs=sys.argv[1:]; state=Path(os.environ['REMOTE_STATE'])\nif args[0]=='ls-remote':\n refs=json.loads(state.read_text())\n requested=[arg for arg in args if arg.startswith('refs/')]\n if not requested: requested=['refs/heads/main'] if '--heads' in args else []\n for ref in requested:\n  if ref in refs: print(refs[ref]+'\\t'+ref)\n sys.exit(0)\nif args[0]=='push':\n with open(os.environ['PUSH_LOG'],'a') as log:log.write(' '.join(args)+'\\n')\n local,remote=args[-1].split(':'); refs=json.loads(state.read_text())\n refs[remote]=subprocess.check_output(['/usr/bin/git','rev-parse',local],text=True).strip()\n if remote.startswith('refs/tags/'):\n  refs[remote+'^{}']=subprocess.check_output(['/usr/bin/git','rev-parse',local+'^{}'],text=True).strip()\n state.write_text(json.dumps(refs));sys.exit(0)\nos.execv('/usr/bin/git',['/usr/bin/git',*args])\n".replace("/Library/Developer/CommandLineTools/usr/bin/python3", sys.executable).replace("'/usr/bin/git'", repr(shutil.which("git"))))
         (self.bin / "python3").write_text(
             '#!/bin/sh\n'
             'if [ "$1" = release-ci.py ]; then\n'
             '  [ "$CI_GREEN" = yes ] || { echo "CI not verified" >&2; exit 1; }\n'
+            '  while [ $# -gt 0 ]; do if [ "$1" = --status-file ]; then shift; printf \'%s\\n\' \'{"status":"green","runs":[]}\' > "$1"; fi; shift; done\n'
             '  exit 0\n'
             'fi\n'
             f'exec "{sys.executable}" "$@"\n'
@@ -75,6 +69,8 @@ class ReleaseScriptTests(unittest.TestCase):
         if remote_head is None:
             remote_head = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
         env = dict(self.env, REMOTE_HEAD=remote_head)
+        import json
+        Path(env["REMOTE_STATE"]).write_text(json.dumps({"refs/heads/main": remote_head}))
         return run(args, self.repo, env=env, **kwargs)
 
     def tearDown(self):
@@ -165,7 +161,7 @@ class ReleaseScriptTests(unittest.TestCase):
 
         branch = self.script(["./publish-release", "branch"], remote_head=original)
         self.assertEqual(branch.returncode, 0, branch.stderr)
-        branch_ref = "push --no-follow-tags origin refs/heads/main:refs/heads/main"
+        branch_ref = "push --no-follow-tags origin " + run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip() + ":refs/heads/main"
         self.assertEqual(self.push_log.read_text().splitlines(), [branch_ref])
 
         late = self.script(["./publish-release", "tag"], remote_head=original)
@@ -182,7 +178,7 @@ class ReleaseScriptTests(unittest.TestCase):
         green = self.script(["./publish-release", "tag"])
         self.assertEqual(green.returncode, 0, green.stderr)
         self.assertEqual(self.push_log.read_text().splitlines(), [
-            branch_ref, "push --no-follow-tags origin refs/tags/0.11.1:refs/tags/0.11.1",
+            branch_ref, "push --no-follow-tags origin " + run(["git", "rev-parse", "0.11.1"], self.repo).stdout.strip() + ":refs/tags/0.11.1",
         ])
         self.assertEqual(run(["git", "cat-file", "-t", "0.11.1"], self.repo).stdout, "tag\n")
 
@@ -212,6 +208,44 @@ class ReleaseCITests(unittest.TestCase):
             CI.require_green("main", sha, [runs[0], dict(runs[1], status="queued", conclusion=None)])
 
 
+    def test_strict_full_ref_identity_latest_attempt_and_legacy_boundary(self):
+        sha = 'a' * 40
+        runs = [{'event':'push','head_branch':'main','head_sha':sha,'path':path,
+                 'display_title':'HA Ops CI | refs/heads/main', 'id':index+1,
+                 'run_number':1,'run_attempt':1,'status':'completed','conclusion':'success',
+                 'html_url':'https://github.com/example/repo/actions/runs/'+str(index+1)}
+                for index,path in enumerate(sorted(CI.EXPECTED_WORKFLOWS))]
+        self.assertEqual(CI.strict_status('refs/heads/main',sha,runs)['status'],'green')
+        self.assertEqual(CI.strict_status('refs/tags/main',sha,runs)['status'],'pending')
+        historical=[dict(run,display_title='Old title') for run in runs]
+        CI.require_green('main',sha,historical)
+        self.assertEqual(CI.strict_status('refs/heads/main',sha,historical)['status'],'pending')
+        for changed in ({'head_sha':'b'*40},{'event':'pull_request'},{'display_title':'HA Ops CI | refs/tags/main'}, {'path':'unknown.yml'}):
+            self.assertEqual(CI.strict_status('refs/heads/main',sha,[runs[0],dict(runs[1],**changed)])['status'],'pending')
+        newer=dict(runs[0],run_attempt=2,status='queued',conclusion=None)
+        self.assertEqual(CI.strict_status('refs/heads/main',sha,[*runs,newer])['status'],'pending')
+        newer.update(status='completed',conclusion='failure')
+        self.assertEqual(CI.strict_status('refs/heads/main',sha,[*runs,newer])['status'],'failed')
+        newer['conclusion']='success'
+        self.assertEqual(CI.strict_status('refs/heads/main',sha,[*runs,newer])['status'],'green')
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            CI.strict_status('refs/heads/main',sha,[*runs,dict(runs[0],run_number=2)])
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            CI.strict_status('refs/heads/main',sha,[*runs,dict(runs[0],id=99)])
+        with self.assertRaisesRegex(ValueError,'duplicate'):
+            CI.strict_status('refs/heads/main',sha,[*runs,runs[0]])
+
+    def test_wait_deadline_preserves_pending_links_and_quiet_identical_states(self):
+        from unittest.mock import patch
+        states=[]
+        with patch.object(CI.time,'monotonic',side_effect=[0,0,0,1]), patch.object(CI.time,'sleep') as sleep, patch.object(CI,'push_runs',return_value=[]):
+            with self.assertRaises(TimeoutError):
+                CI.wait_for_ci('refs/heads/main','a'*40,0.5,report=states.append)
+            self.assertEqual(len(states),1)
+            self.assertEqual(states[0]['status'],'pending')
+            sleep.assert_called_once_with(0.5)
+
+
 class PublisherProofTests(unittest.TestCase):
     """All pushes/receive hooks belong to a disposable local bare remote."""
 
@@ -237,11 +271,17 @@ class PublisherProofTests(unittest.TestCase):
             '#!/bin/sh\n'
             'if [ "$1" = remote ] && [ "$2" = get-url ]; then\n'
             '  echo git@github.com:alex-ander-is/ha-ops-addon.git; exit 0; fi\n'
+            'if [ "$1" = push ] && [ "${MUTATE_SOURCE:-}" = branch ]; then\n'
+            f'  "{actual_git}" commit --allow-empty -m "Concurrent owned commit" >/dev/null; fi\n'
+            'if [ "$1" = push ] && [ "${MUTATE_SOURCE:-}" = tag ]; then\n'
+            f'  "{actual_git}" tag -fa 0.11.1 -m "Concurrent owned annotation" >/dev/null; fi\n'
+            'if [ "$1" = push ] && [ "${AMBIGUOUS_PUSH:-}" = yes ]; then\n'
+            f'  "{actual_git}" "$@"; exit 7; fi\n'
             f'exec "{actual_git}" "$@"\n'
         )
         (self.bin / 'python3').write_text(
             '#!/bin/sh\n'
-            'case "$1" in *release-ci.py) [ "$CI_GREEN" = yes ]; exit $?;; esac\n'
+            'case "$1" in *release-ci.py) state=green; [ "$CI_GREEN" = yes ] || state=failed; [ "$CI_GREEN" != pending ] || state=pending; while [ $# -gt 0 ]; do if [ "$1" = --status-file ]; then shift; printf \'{"status":"%s","runs":[]}\\n\' "$state" > "$1"; fi; shift; done; [ "$state" = green ]; exit $?;; esac\n'
             'if [ "$1" = -m ]; then\n'
             '  printf "%s\\n" "$*" >> "$SUITE_LOG"\n'
             '  mkdir -p "$(git rev-parse --absolute-git-dir)/ha-ops-release-proof/ha-ops-pytest-cache/v"\n'
@@ -263,7 +303,7 @@ class PublisherProofTests(unittest.TestCase):
         self.assertEqual(run(['git', 'add', '.'], self.repo).returncode, 0)
         self.assertEqual(run(['git', 'commit', '-m', 'Instrument owned publisher fixture'], self.repo).returncode, 0)
         receive = self.remote / 'hooks/pre-receive'
-        receive.write_text(f'#!/bin/sh\n[ ! -e "{self.reject}" ]\n')
+        receive.write_text('#!/bin/sh\n' + 'grep -q \'"status": "push-started"\' "' + str(self.repo) + '/.git/ha-ops-publication/checkpoint.json" || exit 9\n' + '[ ! -e "' + str(self.reject) + '" ]\n')
         receive.chmod(0o755)
 
     script = ReleaseScriptTests.script
@@ -275,8 +315,13 @@ class PublisherProofTests(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertEqual(len(self.counter.read_text().splitlines()), 1, rejected.stderr)
         self.reject.unlink()
-        retry = self.script(['./publish-release', 'branch'])
+        self.env['AMBIGUOUS_PUSH'] = 'yes'
+        retry = self.script(['./publish-release', 'branch', '--retry'])
         self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.env.pop('AMBIGUOUS_PUSH')
+        resumed = self.script(['./publish-release', 'resume'])
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(len(self.hook_log.read_text().splitlines()), 2)
         self.assertIn('Reusing successful', retry.stdout)
         self.assertEqual(len(self.counter.read_text().splitlines()), 1)
         prepared = self.script(['./release', '--kind', 'patch'],
@@ -300,6 +345,73 @@ class PublisherProofTests(unittest.TestCase):
         self.assertEqual(remote, head)
         expected = '-m pytest -n auto -o cache_dir=' + str(self.repo.resolve() / '.git/ha-ops-release-proof/ha-ops-pytest-cache') + ' ha-ops/tests'
         self.assertEqual(self.counter.read_text().splitlines(), [expected, expected])
+
+
+    def test_failed_ci_allows_deliberate_fix_but_pending_blocks_new_intent(self):
+        import json
+        self.env['CI_GREEN'] = 'red'
+        failed = self.script(['./publish-release', 'branch'])
+        self.assertNotEqual(failed.returncode, 0)
+        checkpoint = self.repo / '.git/ha-ops-publication/checkpoint.json'
+        self.assertEqual(json.loads(checkpoint.read_text())['ci']['status'], 'failed')
+        (self.repo / 'fix.txt').write_text('reviewed correction')
+        self.assertEqual(run(['git', 'add', '.'], self.repo).returncode, 0)
+        self.assertEqual(run(['git', 'commit', '-m', 'Fix red CI fixture'], self.repo).returncode, 0)
+        self.env['CI_GREEN'] = 'yes'
+        corrected = self.script(['./publish-release', 'branch'])
+        self.assertEqual(corrected.returncode, 0, corrected.stderr)
+        (self.repo / 'next.txt').write_text('pending change')
+        run(['git', 'add', '.'], self.repo)
+        run(['git', 'commit', '-m', 'Pending fixture'], self.repo)
+        self.env['CI_GREEN'] = 'pending'
+        self.assertNotEqual(self.script(['./publish-release', 'branch']).returncode, 0)
+        before = self.hook_log.read_text()
+        (self.repo / 'next.txt').write_text('later commit')
+        run(['git', 'add', '.'], self.repo)
+        run(['git', 'commit', '-m', 'Must wait pending fixture'], self.repo)
+        blocked = self.script(['./publish-release', 'branch'])
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn('unresolved', blocked.stderr)
+        self.assertEqual(self.hook_log.read_text(), before)
+
+
+    def test_concurrent_local_branch_move_refuses_immutable_candidate(self):
+        import json
+        captured = run(['git','rev-parse','HEAD'], self.repo).stdout.strip()
+        original = run(['git','rev-parse','main'], self.remote).stdout.strip()
+        self.env['MUTATE_SOURCE'] = 'branch'
+        result = self.script(['./publish-release','branch'])
+        self.assertNotEqual(result.returncode,0)
+        state = json.loads((self.repo/'.git/ha-ops-publication/checkpoint.json').read_text())
+        self.assertEqual(state['sha'],captured)
+        self.assertEqual(run(['git','rev-parse','main'],self.remote).stdout.strip(),original)
+        self.assertIn('candidate is no longer HEAD', result.stdout + result.stderr)
+        self.assertFalse(self.counter.exists())
+
+    def test_concurrent_tag_replacement_refuses_captured_annotation(self):
+        self.assertEqual(self.script(['./publish-release','branch']).returncode,0)
+        prepared=self.script(['./release','--kind','patch'],input='Correction fixture\n- Retain exact object.\n.\ny\n')
+        self.assertEqual(prepared.returncode,0,prepared.stderr)
+        self.assertEqual(self.script(['./publish-release','branch']).returncode,0)
+        self.env['MUTATE_SOURCE']='tag'
+        result=self.script(['./publish-release','tag'])
+        self.assertNotEqual(result.returncode,0)
+        remote=run(['git','show-ref','--verify','refs/tags/0.11.1'],self.remote)
+        self.assertNotEqual(remote.returncode,0)
+        self.assertIn('one new annotated release tag',result.stdout+result.stderr)
+
+
+    def test_active_publication_lock_refuses_without_transport(self):
+        import fcntl
+        private = self.repo / '.git/ha-ops-publication'
+        private.mkdir(mode=0o700)
+        with (private / 'lock').open('w') as lock:
+            (private / 'lock').chmod(0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.script(['./publish-release', 'branch'])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.hook_log.exists())
+            self.assertFalse((private / 'checkpoint.json').exists())
 
 
     def test_runtime_bytes_attributes_and_direct_push_context_invalidate(self):
@@ -414,6 +526,31 @@ class PublisherProofTests(unittest.TestCase):
         self.assertFalse(receipt.exists())
         self.assertEqual(run(command, self.repo, env=env).returncode, 0)
         self.assertEqual(len(self.counter.read_text().splitlines()), 6)
+
+
+class PublicationStatusTests(unittest.TestCase):
+    def test_interrupted_wait_preserves_bounded_linked_status(self):
+        import json
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('release_publication', ROOT / 'release-publication.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            publication = module.Publication.__new__(module.Publication)
+            publication.private = Path(directory)
+            publication.path = publication.private / 'checkpoint.json'
+            publication.poll = 1
+            publication.state = {'ref':'refs/heads/main','sha':'a'*40}
+            linked = {'status':'pending','runs':[{'workflow':'expected','status':'queued','url':'https://github.com/example/repo/actions/runs/1'}]}
+            def interrupted(*args, **kwargs):
+                (publication.private / 'ci-status.json').write_text(json.dumps(linked))
+                raise subprocess.TimeoutExpired('CI wait', 1)
+            with patch.object(publication, 'remaining', return_value=1), patch.object(publication, 'command', side_effect=interrupted):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    publication.wait()
+            saved = json.loads(publication.path.read_text())
+            self.assertEqual(saved['ci'], linked)
+            self.assertEqual(saved['status'],'waiting')
 
 
 if __name__ == "__main__":
