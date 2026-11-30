@@ -89,7 +89,7 @@ const css = () => '', html = () => '', nothing = null;
  lateReview.runCommand=()=>new Promise(resolve=>{finishReview=resolve;});const pendingReview=lateReview.reviewSave();lateReview.disconnectedCallback();finishReview({native_result:{review_id:'stale'}});await pendingReview;assert.equal(lateReview.saveReview,null);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert '<span>Git patch</span>' not in component
     assert '<div class="patch-heading"><vaadin-button' in component
@@ -138,7 +138,7 @@ globalThis.fetch = () => new Promise(resolve => { settle = resolve; });
   assert.equal(component.openFiles.size, 0);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
@@ -207,7 +207,7 @@ const reply = data => ({ok:true, json:async () => ({ok:true, ...data})});
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
 
 
@@ -243,7 +243,7 @@ snapshot();
 assert.equal(visible().filter(row => row === 'new').length, 1);
 assert.equal(visible().length, 5);
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
@@ -274,7 +274,7 @@ const css = () => '', html = () => '', nothing = null;
  n.history={commits:[{commit:'old'}]};n.connection='unknown';let sent=0;n.runCommand=async()=>{sent++;};await n.chooseHistory('old');assert.equal(sent,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert 'Confirm exact Restore' in component and 'Restore Preview' in component
     assert 'unsafeHTML' not in component
@@ -310,7 +310,7 @@ class App {
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    result=subprocess.run(['node', '--input-type=commonjs', '-'], input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
 
 
@@ -347,7 +347,7 @@ function snapshot(status='running',revision=1){
 function application(){const app=new HaOpsApp();app.directMode=true;app.directCsrf='existing-csrf';app.shouldReconnect=true;app.connection='http';app.applyBaseline(snapshot());return app;}
 """
     script=setup+selector+component+app+"\n(async()=>{\n"+body+"\n})().catch(error=>{console.error(error);process.exitCode=1;});"
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    result=subprocess.run(['node', '--input-type=commonjs', '-'], input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
 
 
@@ -666,7 +666,7 @@ const reply = data => ({ok:true,json:async()=>({ok:true,...data})});
  n.treeInventory={complete:true,addons:{}};assert.match(n.treeDetails(app('other')),/No matching installed App/);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
 
 
@@ -700,7 +700,7 @@ const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
  assert.equal(n.treeBranches.get(path).error,null);assert.equal(n.treeBranches.get(path).items[0].path,`${path}/file-99`);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
 
 
@@ -770,7 +770,7 @@ const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
  await root.refreshTree();assert.equal(focused,1);delete globalThis.document;
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
 
 
@@ -823,7 +823,7 @@ const renderLit=(_template,root)=>{if(root.cell&&!root.toggle)root.toggle=new To
  await focus.refreshTree();assert.equal(hidden,0);assert.equal(visible,1);delete globalThis.document;
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
 
 
@@ -861,7 +861,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const stale=n.staleTreeRow(row(123));assert.equal(stale.path,'homeassistant');assert.equal(stale.size_info.bytes,null);assert.equal(stale.size_info.status,'unavailable');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
     assert 'header="Size"' in component
     assert 'data-size-path=${row.path}' in component
@@ -912,7 +912,7 @@ const handler=(template,name)=>template.values[template.strings.findIndex(part=>
  assert.equal(templates(empty).filter(t=>t.strings.join('')==='<p>(none)</p>').length,4);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
     assert 'unsafeHTML' not in component and 'innerHTML' not in component
     assert '.folder-path { display:block; white-space:pre-wrap; overflow-wrap:anywhere;' in component
@@ -946,7 +946,7 @@ const css=()=>'',html=()=>'',nothing=null,live=value=>value;
  assert.deepEqual(body.payload.selected,['homeassistant/small']);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
     assert '|| command === "native_review_save"' in source
     assert 'file-ineligible-reason' in component and 'background:#e9ecef' in component
@@ -966,7 +966,7 @@ const valueAfter=(template,attribute)=>template.values[template.strings.findInde
 const jsonResponse=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 const validFile=path=>({path,patch:'raw patch',metadata:{before:null,after:{uid:0,gid:0,mode:'0644'}},parents:[]});
 """
-    result = subprocess.run(['node', '-e', setup + component + '\n(async()=>{\n' + body + '\n})().catch(error=>{console.error(error);process.exitCode=1;});'], capture_output=True, text=True, timeout=8)
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=setup + component + '\n(async()=>{\n' + body + '\n})().catch(error=>{console.error(error);process.exitCode=1;});', capture_output=True, text=True, timeout=8)
     assert result.returncode == 0, result.stderr
 
 
@@ -1054,6 +1054,6 @@ let loaded=[];n.loadFile=p=>loaded.push(p);n.expandAllFiles(true);assert.deepEqu
 let payload;n.runCommand=async(c,p)=>{payload=p;return {native_result:{review_id:'ok'}}};
 (async()=>{await n.reviewApply();assert.deepEqual(payload.selected,['file']);assert.deepEqual(payload.selected_directories,['directory']);})().catch(e=>{console.error(e);process.exitCode=1;});
 '''
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    result=subprocess.run(['node', '--input-type=commonjs', '-'], input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
     assert 'Associated parent metadata' not in component

@@ -199,7 +199,7 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
  assert(!rendered.includes('restart Core once'));assert(!rendered.includes('Leave as Is'));assert(!rendered.includes('>Verify Apply<'));assert(!rendered.includes('>Reboot HA<'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    result=subprocess.run(['node', '--input-type=commonjs', '-'], input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
 
 
