@@ -389,68 +389,79 @@ or a quality claim.
 
 ## Selectable groups
 
-Every Python test file belongs to one of these groups. Counts are collected
-pytest items at the accepted native-only cutover baseline, including preview
-decision guards (989 historical items; current collection is not claimed). New
-lease/helper regressions remain in the Native workflow group; remaining
-`subTest` loops exercise additional cases within some items.
-
-| Group | Files under `ha-ops/tests/` | Items | Coverage |
-| --- | --- | ---: | --- |
-| Server and workflows | `test_server.py` | 164 | Current tool/state/transport/startup/auth contracts, diagnostics and local harness safety; obsolete main Git positives are mapped and retired |
-| Backups | `test_backup_continuation.py` | 22 | Shared backup classification, inventory and creation policy retained by native Apply and registry tools |
-| Client commands | `test_client_contract.py` | 8 | Current durable command claims, concurrency, startup/recovery and retained tool selections |
-| Preview decisions | `test_preview_decisions.py` | 37 | Historical runner resource-acquisition/cleanup guards with inert browser/process/filesystem adapters; no actual browser is opened |
-| Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | 5 | Semantic registry diffs, root heap discovery and retained layout/settings guards |
-| Native workflow | `test_native_only.py`, `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py`, `test_native_ui.py` | 731 | Native-only admission, preserved tools/startup and repository/path framing, confirmed recursive scope, numeric metadata, index/ignore preparation, read-only public Preview, Git intraline byte parsing, page-local file choices and isolated configured SSH identity/fetch and reviewed Save/publication/recovery; isolated local fixtures, no live HA |
-| Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | 22 | Release metadata, historical changelog placement, terminology, hook gate, release classification, tags, and failure rollback |
+Choose prerequisites explicitly; readiness never runs tests or starts resources.
+Create a new scratch parent, set its primary group before fixtures, canonicalize
+its path and keep evidence outside it. Use the same `TMPDIR` and a fresh basetemp
+for readiness and the protected runner:
 
 ```sh
-# Server and workflows
-python3 -m pytest -n auto ha-ops/tests/test_server.py
-# Backups
-python3 -m pytest -n auto ha-ops/tests/test_backup_continuation.py
-# Client commands
-python3 -m pytest ha-ops/tests/test_client_contract.py
-# Preview decisions (requires Node)
-python3 -m pytest ha-ops/tests/test_preview_decisions.py
-# Registry and layout
-python3 -m pytest ha-ops/tests/test_registry_diff.py ha-ops/tests/test_heap_layout.py
-# Native workflow inventory (select relevant guarantees for local work)
-python3 -m pytest -n auto ha-ops/tests/test_native_only.py ha-ops/tests/test_native_transition.py ha-ops/tests/test_native_history.py ha-ops/tests/test_native_apply.py ha-ops/tests/test_native_save.py ha-ops/tests/test_native_auth.py ha-ops/tests/test_native_git.py ha-ops/tests/test_native_scope.py ha-ops/tests/test_native_metadata.py ha-ops/tests/test_native_preview.py ha-ops/tests/test_native_workflow.py ha-ops/tests/test_native_ui.py
-# Release safeguards
-python3 -m pytest ha-ops/tests/test_release_readiness.py ha-ops/tests/test_pre_push_hook.py ha-ops/tests/test_release_script.py
+ha_ops_scratch="$(mktemp -d "${TMPDIR:-/tmp}/ha-ops-tests.XXXXXX")"
+chgrp "$(id -g)" "$ha_ops_scratch"
+ha_ops_scratch="$(cd "$ha_ops_scratch" && pwd -P)"
+python3 dev/check_env.py --group native-files --tmp-root "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- \
+  --basetemp="$ha_ops_scratch/pytest-selected" ha-ops/tests/test_native_metadata.py
 ```
 
-The smaller groups omit worker startup overhead. Each command can run alone
-in a fresh Python process. For narrower iteration, select a class or name:
+The checker prints an exact scoped follow-on command, so an unrelated ambient
+`TMPDIR` is not silently reused. It verifies actual probe-file UID/primary GID,
+readback and safe cleanup; it never repairs a supplied path. After the runner
+exits, retain evidence, verify the scratch inode/ownership against the identity
+you recorded at creation, then remove only that owned scratch. Never reuse an
+existing basetemp: pytest clears it. Independent selected readiness checks can
+overlap development with separate owned roots.
+
+| Behavior group | Files under `ha-ops/tests/` | Prerequisite | Automated proof boundary |
+| --- | --- | --- | --- |
+| Server and workflows | `test_server.py` | `native-files` | State/transport/startup/auth and harness safety |
+| Backups | `test_backup_continuation.py` | `python` | Backup policy and continuation contracts |
+| Client and retained access | `test_client_contract.py`, `test_direct_access.py` | `node` for Node-bearing cases | Command claims, native status, direct HTTPS and auth; TLS cases also require OpenSSL |
+| Preview decisions | `test_preview_decisions.py` | `node` | Inert cleanup/source guards; no rendered browser |
+| Registry and layout | `test_registry_diff.py`, `test_heap_layout.py` | `python` | Semantic registry and heap/layout policy |
+| Native workflow | `test_native_only.py`, `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py` | `native-files` | Select affected real-Git/filesystem/recovery guarantees |
+| Native sizes and large files | `test_native_sizes.py`, `test_native_large_files.py` | `native-files` | File boundaries, two 6 MiB Save/Apply/restart/rollback, review limits, growth and cleanup |
+| Native UI logic | `test_native_ui.py` | `node` | Production UI methods; rendered evidence remains separate |
+| Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | `native-files` and `node` | Metadata, local proof reuse and publication guards |
+| Development prerequisites | `test_preflight.py` | `python` | Inert preflight and protected-runner contracts |
+
+Select exact files/nodeids or a behavior expression through the existing runner:
 
 ```sh
-# Fast policy matrix without real Git Apply fixtures
-python3 -m pytest ha-ops/tests/test_backup_continuation.py::BackupPolicyTests
-# Save and Apply behavior inside the larger server group
-python3 -m pytest -n auto ha-ops/tests/test_server.py -k 'save or apply'
-# One independently collected backup counterexample (quote spaces/brackets)
-python3 -m pytest 'ha-ops/tests/test_backup_continuation.py::test_real_retry_rejects_ambiguous_post_creation_inventory_in_either_order[duplicate slug before]'
+python3 dev/check_env.py --group node --tmp-root "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- \
+  --basetemp="$ha_ops_scratch/pytest-large-ui" ha-ops/tests/test_native_ui.py \
+  -k 'ineligible_files or large_display or diff_row or diff_http or malformed_diff or single_patch'
+# Execute these inside an already prepared native Linux runtime, when affected:
+python3 dev/check_env.py --group linux-node --tmp-root "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- \
+  --basetemp="$ha_ops_scratch/pytest-linux-node" \
+  ha-ops/tests/test_native_ui.py ha-ops/tests/test_preview_decisions.py
 ```
 
-Current native lifecycle methods are checked in `test_native_ui.py`; actual
-rendering uses the one affected Shared MCP flow. The retained 37 runner cleanup
-cases use inert browser/process/filesystem adapters and open no browser. They do
-not establish product DOM behavior. Retired legacy preview-decision positives
-were removed with their production components.
+Linux readiness requires actual Linux plus the pinned Python dependencies, Git
+and working Node builtins/VM. The cached Colima test image is Python-only; it is
+not a Linux Node route. Missing prepared capability remains unqualified; do not
+start/build/install through `ha_ops_dev.py run` as a preflight workaround. When
+client/access Node behavior changes, add the existing
+`test_client_contract.py::test_lovelace_review_and_recovery_use_existing_vaadin_without_yaml_resolution_bypass`,
+`test_direct_access.py::test_direct_secondary_controls_and_top_level_enrollment`
+or `test_direct_access.py::test_recovery_countdown_confirmation_and_opt_in_logs_production_methods`
+nodeids as appropriate.
 
-The native `ha-ops/tests/browser/native-preview.mjs` preflight covers real Git,
-API and WebSocket behavior only. Its actual rendered verification uses Shared
-Playwright MCP, following the browser README; the preflight itself opens no browser.
+For visual large-file behavior, retain existing folder selection and confirmation,
+then run [large-file-preview.mjs](ha-ops/tests/browser/large-file-preview.mjs) as
+its async function through Shared Playwright MCP on a fresh owned fixture page.
+It seeds only `__dev_harness__/large-file-scenario` and checks Change List,
+Preview/Review, file limits and unchanged ordinary index. See the
+[browser instructions](ha-ops/tests/browser/README.md) for separate cheap
+`browser-fixture` readiness and actual rendered proof. `native-preview.mjs` is
+an affected API/Git/WebSocket integration, not a cheap prerequisite probe.
 
-Browser smoke tests are a separate visual layer and are not collected by
-pytest. `ha-ops/tests/browser/run.mjs` covers the local client/harness,
-`ha-ops/tests/browser/backup-continuation.mjs` covers the backup footer flow,
-and `ha-ops/tests/browser/preview-decisions.mjs` covers preview decisions.
-See [browser instructions](ha-ops/tests/browser/README.md) for commands and
-session behavior. Run the affected browser flow for visual changes; source
-contract assertions alone cannot establish rendered behavior.
+`lab` checks only the exact existing HA Ops Lab identity/status and documented
+guest listener; it starts nothing and never qualifies authenticated App behavior.
+Use installed Lab proof only when real HA/Supervisor/mount/Core lifecycle
+integration changes. Ordinary local source/large-file UI work does not select it.
+The complete publication/pre-push and remote CI gates remain required.
 
 ## Inventory review and parallelism
 
@@ -602,7 +613,7 @@ in a child directory; write the log outside the scratch parent:
 ha_ops_scratch="$(mktemp -d "${TMPDIR:-/tmp}/ha-ops-tests.XXXXXX")"
 ha_ops_log="$(mktemp "${TMPDIR:-/tmp}/ha-ops-test-log.XXXXXX")"
 chgrp "$(id -g)" "$ha_ops_scratch"
-TMPDIR="$ha_ops_scratch" python3 -m pytest -p no:cacheprovider \
+TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- -p no:cacheprovider \
   --basetemp="$ha_ops_scratch/pytest" ha-ops/tests/test_native_apply.py >"$ha_ops_log" 2>&1
 ```
 

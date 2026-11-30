@@ -1,100 +1,59 @@
-# HA Ops local browser smoke
+# HA Ops owned browser fixtures and Shared MCP
 
-Run:
+Cheap prerequisites, API integration and rendered proof are separate selections.
+The preflight never opens a browser, starts a harness, stops a supplied PID or
+removes its root. Start a harness only when the affected rendered flow needs it.
+Use a new primary-GID scratch parent as described in `TESTING.md`, then record
+its new child root and the harness tool session:
 
-```bash
-PLAYWRIGHT_SHARED_ROOT=/Users/purportex/Applications/Playwright node ha-ops/tests/browser/run.mjs
+```sh
+ha_ops_fixture_root="$ha_ops_scratch/harness"
+TMPDIR="$ha_ops_scratch" python3 "$(pwd)/ha-ops/dev_harness.py" --root "$ha_ops_fixture_root" --port 0 --print-json
 ```
 
-The runner starts `ha-ops/dev_harness.py` on `127.0.0.1` with an ingress-like
-base URL, temporary `data/`, `homeassistant/`, `addon_configs/`, a fake Git
-remote, and a fake Supervisor. Scenarios use HA Ops host-level test IDs and
-accessible names to cover Lit/Vaadin bootstrap, WebSocket preview submission,
-state revision replay, reconnect, lazy per-file `diff-get`, debug snapshot
-redaction, disabled/running UI, mobile layout, and HTTP dispatch when WebSocket
-is unavailable before send.
+Keep the process in its owned tool session and save its first printed JSON object
+to an owned small file outside the fixture root (`ha_ops_fixture_info`). It binds
+PID, root and exact loopback ingress URL. Check only this fixture:
 
-Out of scope for this smoke: real Supervisor ingress proxying, live Home
-Assistant backups, Core restart/reload, App lifecycle changes, and writes to
-the real HA config or user Git remotes.
-
-## Backup continuation flow
-
-Run the focused visible-browser flow with the shared Playwright runtime:
-
-```bash
-/Users/purportex/Applications/Playwright/bin/playwright-node ha-ops/tests/browser/backup-continuation.mjs
+```sh
+python3 dev/check_env.py --group browser-fixture --tmp-root "$ha_ops_scratch" \
+  --fixture-info "$ha_ops_fixture_info"
 ```
 
-It uses the shared persistent Chrome profile, preserves existing pages, and
-closes only its recorded task-owned tabs and temporary harness after inspection,
-while preserving existing pages and the browser profile. Ownership is recorded
-before querying tab IDs. Initialization or tab-close failures still stop the owned
-harness and attempt cleanup of every acquired tab independently. Cleanup failures
-produce a nonzero exit and details in `cleanup.json`; the exact temporary fixture
-root is removed only after the owned harness exits. Browser/page/session acquisition,
-identity queries, fixture requests and teardown have bounded waits. Late owned
-page/session replies are cleaned during a one-second grace. An unresolved reply
-after grace records `pendingOperations` and `cleanupIncomplete` and fails the run;
-it never claims complete cleanup or closes the shared browser context. If that profile
-is already running with CDP enabled, set `HA_OPS_BROWSER_CDP_URL` to its local
-endpoint. Screenshots and DOM evidence are written to the temporary directory printed
-by the runner (override with `HA_OPS_BROWSER_ARTIFACTS_DIR`). The fixture simulates missing/stale/fresh policy
-results and configured freshness limits; the real backup gate and Apply job are covered by
-`test_backup_continuation.py` using temporary local Git/config fixtures.
+The check requires Python pins, Git, working Node, `ps` and `lsof`; it verifies
+owned process arguments and numeric `lsof -nP` PID/listener binding before bounded ingress state
+and shipped bundle GETs. Missing host visibility is NOT READY, never permission
+to adopt an unknown listener. It rejects redirects and arbitrary URLs. It does
+not establish Shared MCP availability, authentication or rendered behavior.
 
-The browser flow verifies all four status/version/backup badge sites through their
-native Vaadin shadow roots: original title-row geometry, distinct version tints,
-HA theme inheritance, severity changes, literal labels, desktop/mobile bounds,
-and forced colors. Explicit HA dark variables are changed after mounting. Set
-`HA_OPS_BROWSER_BUNDLE_OVERRIDE` and optional `HA_OPS_BROWSER_CSS_OVERRIDE` to
-serve disposable historical assets for regression proof without editing App files.
+For rendering, use only Shared Playwright MCP, preserve unrelated sessions and
+pages, reuse your owned initial blank, and record session/tab IDs. Open the
+printed ingress URL. Pass the affected async `(page) => {...}` script contents
+as Shared MCP `browser_run_code` code on that owned page:
 
-The browser flow exercises refusal, normal Retry, fresh Retry, and one-attempt
-acknowledgement over WebSocket and HTTP fallback, plus retained decisions,
-visible WARNING after reload and in a new tab without actionable continuation,
-connection blocking, native Vaadin badge/controls, footer layout, and disabled
-styles. It makes no live Supervisor or user Git remote calls.
+- `large-file-preview.mjs`: existing folder selection and confirmation, unchanged
+  ordinary index, large-file Change List/Preview/Review, limits and HTTP routing.
+  Its POST to `__dev_harness__/large-file-scenario` seeds only this fresh fixture.
+- `directional-preview.mjs`, `tracked-structure.mjs` and
+  `folder-configuration.mjs`: their respective affected actual Vaadin flows.
 
-## Preview decision continuity
+`run.mjs`, `backup-continuation.mjs` and `preview-decisions.mjs` retain historical
+direct-runtime wrappers; do not launch those wrappers or attach via CDP. Use the
+relevant scenario expectations through the owned Shared MCP page instead. Direct
+Playwright imports are not a fallback when MCP is unavailable. Backup continuation
+checks include refusal/retry/acknowledgement, warning persistence, native badges,
+disabled controls and HTTP/WebSocket continuity; preview decisions include
+selection, focus, expanded diff continuity and reload-empty decisions.
 
-Run the focused rendered regression with the shared Playwright runtime:
-
-```bash
-/Users/purportex/Applications/Playwright/bin/playwright-node ha-ops/tests/browser/preview-decisions.mjs
-```
-
-The flow covers Apply and Save selection and HA/Git choices over WebSocket and
-HTTP, mounted expanded diff continuity, mutation fencing, focus settlement and
-content invalidation. It uses disposable local fixtures and the shipped static
-bundle. Set `HA_OPS_BROWSER_CDP_URL` to reuse an already running shared browser.
-It preserves existing pages and leaves the temporary harness and browser open.
-Screenshots and DOM evidence go to the printed temporary directory; override
-it with `HA_OPS_BROWSER_ARTIFACTS_DIR`. `HA_OPS_BROWSER_BUNDLE_OVERRIDE` serves a
-disposable historical bundle for regression proof without changing App files.
-
-The separate `test_preview_decisions.py` group runs nine complete-module Node
-scenarios with inert Lit/Vaadin imports. It explicitly skips when Node is
-unavailable and does not replace this rendered flow. Use
-`HA_OPS_FRONTEND_SOURCE` to select a disposable historical source for those
-logic regressions.
-
-The decision runner uses fresh disposable previews and the shipped static bundle.
-It verifies local native checkbox and HA/Git controls, immediate Confirm state,
-zero edit dispatch or transport, retained expanded semantic/raw diff nodes,
-two-axis scroll, keyboard focus and Save subject, reload-empty decisions, and
-one complete final Apply/Save batch over WebSocket and HTTP. Real final commands
-are held by the local harness to inspect mounted disabled review content.
-
-The backup runner verifies mounted local review through a typed refusal,
-local-edit dismissal, empty reload decisions with no actionable old continuation,
-normal Retry, fresh Retry and acknowledgement. Existing shared pages and profile
-are retained. Each runner records its exact harness PID/root and page ownership
-in `runtime.json`; preserve evidence before stopping only its recorded fixture.
+Preserve screenshots/DOM evidence outside release inputs. Close only owned MCP
+tabs and verify `browser_session status`; stop only the harness process whose
+ownership you recorded, wait for exit, then verify its exact root identity before
+cleanup. An existing supplied fixture stays under its owner's lifecycle control.
+No live HA, actual Supervisor/Core/App lifecycle or user Git remote is covered.
 
 ## Native local pilot: real Git and Shared MCP
 
-Run the actual App API/real Git fixture preflight:
+Run the affected App API/real Git integration only when that behavior changes:
 
 ```sh
 node ha-ops/tests/browser/native-preview.mjs
@@ -107,8 +66,7 @@ to the printed evidence directory. It imports no browser runtime and does not
 claim rendered coverage. The existing `runtime.mjs` on this host imports direct
 Playwright; do not use it as a substitute for Shared Playwright MCP.
 
-For rendered verification, start `python3 ha-ops/dev_harness.py --port 0
---print-json`, record its tool session/PID/root and printed base URL, then use
+For rendered verification, use the explicitly rooted harness above, record its tool session/PID/root and printed base URL, then use
 Shared Playwright MCP in headless mode. Reuse the MCP-owned initial blank and
 record session/tab IDs. Open only the task's fixture URL and perform:
 
@@ -142,8 +100,7 @@ native Save/Apply is covered by this local pilot.
 
 ## Directional Preview and Apply log
 
-Start a fresh local harness with `python3 ha-ops/dev_harness.py --port 0
---print-json`. Populate the printed disposable fixture root with the protected
+Start a fresh explicitly rooted local harness as described above. Populate the printed disposable fixture root with the protected
 folder and 36 empty directories before opening its ingress URL in an owned
 Shared Playwright MCP tab.
 

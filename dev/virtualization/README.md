@@ -28,7 +28,7 @@ repository input into an owned disposable directory, mounts that copy read-only,
 disables container networking, and provides a separate writable output mount:
 
 ```sh
-python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 -m pytest -q ha-ops/tests/EXAMPLE.py
+python3 dev/virtualization/ha_ops_dev.py run --input . -- python3 dev/test_runner.py -- ha-ops/tests/EXAMPLE.py
 ```
 
 The command above is an example for later implementation work. For a review
@@ -41,6 +41,28 @@ The archive branch `codex/archive-main-before-6x` retains the original runner
 and detailed environment evidence. Only its generic VM and fixture mechanisms
 were carried forward here; archived 6.x feature tests are not MVP requirements.
 
+## Selected Linux Node prerequisite
+
+`linux-node` runs inside an already prepared native Linux runtime. It checks
+actual Linux, current-interpreter requirements pins, Git and working Node/VM
+builtins; it does not provision a runtime:
+
+```sh
+python3 dev/check_env.py --group linux-node --tmp-root "$ha_ops_scratch"
+TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- \
+  --basetemp="$ha_ops_scratch/pytest-linux-node" \
+  ha-ops/tests/test_native_ui.py ha-ops/tests/test_preview_decisions.py
+```
+
+Select smaller nodeids/expressions from `TESTING.md` when only those behaviors
+changed. The current cached Colima Dockerfile/image has Python dependencies and
+no Node, so it cannot qualify this group. If no prepared Linux Node runtime is
+available, report the capability gap; host Node or inert dispatch tests do not
+prove Linux execution. Do not inject Node, rebuild images, install tools or call
+`ha_ops_dev.py run` to make this prerequisite green. That command calls setup and
+can start/install/build. These require their own authorized environment work.
+No Linux, browser or Lab check runs when only `python` is selected.
+
 ## UTM laboratories
 
 `HA Ops Lab` and `HAUI Lab` are separate UTM VMs with their own disks. Use the
@@ -52,6 +74,22 @@ credentials remain in the ignored Colima share at
 `haops-lab-credentials.json` (mode `0600`); never print, copy into a fixture,
 or commit that file. Rebuild the guest App deliberately after changing its
 source, and shut down the guest cleanly before changing its VM configuration.
+
+Readiness is explicit and read-only:
+
+```sh
+python3 dev/check_env.py --group lab
+```
+
+Run through the product-approved host path. The checker verifies only **HA Ops
+Lab**, UUID `298B63B5-0B7E-46FD-BB16-C90A215D85A2`, using official `utmctl list`
+and `status`, then bounds a request to the documented Core listener. A 200 or
+unauthenticated listener response does not establish authenticated App readiness,
+version or installed-source qualification. Sandbox denial is host-access-limited,
+not VM failure. The check never starts/stops/rebuilds a guest, reads credentials,
+probes arbitrary ports, adopts HAUI Lab or contacts live Home Assistant. Installed
+App/Supervisor/mount/Core lifecycle qualification is required only when that
+integration changes; local source/UI fixture work remains independent.
 
 ## Available-old-container SSH handoff
 
