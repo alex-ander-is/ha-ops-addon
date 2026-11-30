@@ -106,7 +106,7 @@ async (page) => {
       .map(request => JSON.parse(request.from).payload.direction);
     check(intents.join(',') === 'save,apply', 'Each action sends its own Preview direction');
     check(await changes.getByTestId('native-review-save').count() === 0, 'Apply Preview only shows Apply actions');
-    await row.locator('vaadin-details-summary').first().click();
+    await row.getByRole('button', {name: 'Expand diff for ' + path, exact: true}).click();
     await row.getByText('Raw Git patch:', {exact: false}).waitFor();
     check((await row.innerText()).includes('UID'), 'Expandable file detail includes numeric metadata');
     const detailRequests = requests.filter(request => request.url.includes('/native-preview-file'));

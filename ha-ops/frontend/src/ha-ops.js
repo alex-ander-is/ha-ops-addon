@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
-import { mdiFileOutline, mdiFolder } from "@mdi/js";
+import { mdiFileOutline, mdiFolder, mdiChevronRight, mdiChevronDown } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -734,12 +734,18 @@ class HaOpsNativePreview extends LitElement {
     }
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
-    .file-row { border-top:1px solid var(--ha-border, #d7dce0); display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; align-items:start; padding-block:4px; }
+    .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
+    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr); gap:8px; align-items:start; }
+    .file-disclosure { width:40px; min-width:40px; height:40px; margin:0; padding:0; }
+    .file-disclosure svg { width:24px; height:24px; fill:currentColor; }
+    .file-disclosure-space { width:40px; height:40px; }
+    .file-name, .file-content { min-width:0; }
+    .file-path { display:block; user-select:text; cursor:text; white-space:pre-wrap; overflow-wrap:anywhere; }
     .file-row.ineligible { color:var(--ha-muted, #56616b); }
     .file-ineligible-reason { display:block; color:var(--ha-muted, #56616b); }
     .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
     .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
-    .file-row > vaadin-checkbox { margin-top:5px; }
+    .file-row-header > vaadin-checkbox { margin-top:5px; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
     .file-kind { color:var(--ha-muted, #56616b); padding-inline-start:6px; }
@@ -771,6 +777,9 @@ class HaOpsNativePreview extends LitElement {
     this.treeErrors = new Map();
     this.treeEpoch = 0;
     this.treeQueue = Promise.resolve();
+    HaOpsNativePreview.diffRegionSequence = (HaOpsNativePreview.diffRegionSequence || 0) + 1;
+    this.diffRegionPrefix = `native-diff-${HaOpsNativePreview.diffRegionSequence}`;
+    this.nativeReadStatuses = new WeakMap();
     this.treeBranches = new Map(); this.treeExpanded = new Set(); this.treeInventory = null; this.treeRefreshing = false; this.treeExtents = new Map();
   }
   get result() { return this._result; }
@@ -828,17 +837,32 @@ class HaOpsNativePreview extends LitElement {
     const values = value => value ? `UID ${value.uid}, GID ${value.gid}, mode ${value.mode}` : 'unavailable';
     return `before ${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
   }
+  fileRegionId(path) {
+    return `${this.diffRegionPrefix}-${Array.from(path, character => character.codePointAt(0).toString(16)).join('-')}`;
+  }
   fileRows() {
     return (this.result?.patches || []).map(({path, kind, eligible = true, reason = ''}) => {
       const detail = this.fileDetails.get(path);
+      const open = this.openFiles.has(path);
+      const region = this.fileRegionId(path);
       return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
-        <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
-          @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
-        <vaadin-details .opened=${live(this.openFiles.has(path))} @opened-changed=${event => this.expandFile(path, event.detail.value)}>
-          <vaadin-details-summary slot="summary"><code>${path}</code> <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}</vaadin-details-summary>
-          ${!eligible ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
-            <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : this.openFiles.has(path) ? html`<p role="status">Loading diff…</p>` : nothing}
-        </vaadin-details>
+        <div class="file-row-header">
+          ${eligible ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
+            aria-label=${`${open ? 'Collapse' : 'Expand'} diff for ${path}`} aria-expanded=${String(open)} aria-controls=${region}
+            @click=${() => this.expandFile(path, !this.openFiles.has(path))}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${open ? mdiChevronDown : mdiChevronRight}></path></svg>
+          </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
+          <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
+            @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
+          <div class="file-name"><code class="file-path" data-file-name=${path}>${path}</code>
+            <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>
+            ${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}
+          </div>
+        </div>
+        ${eligible ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
+          ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
+            <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : html`<p role="status">Loading diff…</p>`}
+        </div>` : nothing}
       </section>`;
     });
   }
@@ -887,17 +911,54 @@ class HaOpsNativePreview extends LitElement {
     details.delete(path);
     this.fileDetails = details;
   }
-  async readNativeJson(url, controller, unavailable) {
+  responseObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+      [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  }
+  safeResponseMessage(value) {
+    if (typeof value !== 'string') return '';
+    const message = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    if (/https?:\/\/|[?&](?:access_token|token|key|authorization|auth|code)=|bearer\s|<!|<\/?[a-z][^>]*>|^[{[]/i.test(message)) return '';
+    return message.slice(0, 512);
+  }
+  invalidNativeResponse(kind, status) {
+    return `Invalid ${kind} response${status ? ` (HTTP ${status})` : ''}. ${kind === 'folder' ? 'Retry loading this branch.' : 'Retry this file.'}`;
+  }
+  async readNativeJson(url, controller, unavailable, kind = 'legacy') {
     const {signal} = controller;
+    if (signal.aborted) throw Error(unavailable);
     let rejectRead;
     const aborted = new Promise((_, reject) => {rejectRead = () => reject(Error(unavailable));});
     signal.addEventListener('abort', rejectRead, {once:true});
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
       const reading = (async () => {
-        const response = await fetch(url, {cache:'no-store', signal});
-        const value = await response.json();
-        if (!response.ok || !value.ok) throw Error(value.message || unavailable);
+        let response;
+        const retry = kind === 'folder' ? 'Retry loading this branch.' : 'Retry this file.';
+        try { response = await fetch(url, {cache:'no-store', signal}); }
+        catch (error) {
+          if (kind !== 'diff') throw error;
+          throw Error(signal.aborted ? unavailable : `No response from the server. ${retry}`);
+        }
+        if (kind !== 'diff') {
+          const value = await response.json();
+          if (!response.ok || !value.ok) throw Error(value.message || unavailable);
+          return value;
+        }
+        const status = Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : null;
+        const prefix = status ? `HTTP ${status}: ` : '';
+        const media = response.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase();
+        if (media && media !== 'application/json' && !/^application\/[a-z0-9.+-]+\+json$/.test(media)) {
+          throw Error(`${prefix}The server returned a non-JSON response. ${retry}`);
+        }
+        let value;
+        try { value = await response.json(); }
+        catch { throw Error(signal.aborted ? unavailable : response.ok ? this.invalidNativeResponse(kind, status) : `${prefix}The server returned invalid JSON. ${retry}`); }
+        if (!this.responseObject(value) || typeof value.ok !== 'boolean') throw Error(this.invalidNativeResponse(kind, status));
+        if (!response.ok || value.ok !== true) {
+          throw Error(prefix + (this.safeResponseMessage(value.message) || `The server refused the request. ${retry}`));
+        }
+        this.nativeReadStatuses.set(value, status);
         return value;
       })();
       return await Promise.race([reading, aborted]);
@@ -905,6 +966,25 @@ class HaOpsNativePreview extends LitElement {
       clearTimeout(timer);
       signal.removeEventListener('abort', rejectRead);
     }
+  }
+  validateFileResponse(value) {
+    const file = value.file;
+    const invalid = () => { throw Error(this.invalidNativeResponse('diff', this.nativeReadStatuses.get(value))); };
+    const attributes = entry => entry == null || this.responseObject(entry) &&
+      Number.isSafeInteger(entry.uid) && entry.uid >= 0 && Number.isSafeInteger(entry.gid) && entry.gid >= 0 && typeof entry.mode === 'string' && /^[0-7]{4}$/.test(entry.mode);
+    const metadata = row => this.responseObject(row) && attributes(row.before) && attributes(row.after);
+    if (!this.responseObject(file) || typeof file.patch !== 'string' || !metadata(file.metadata) ||
+        !Array.isArray(file.parents) || !file.parents.every(row => metadata(row) && typeof row.path === 'string')) invalid();
+    const intraline = file.intraline;
+    if (intraline !== undefined && (!this.responseObject(intraline) ||
+        !['available','unavailable','unchanged'].includes(intraline.status) ||
+        intraline.status === 'available' && (!Array.isArray(intraline.hunks) || !intraline.hunks.every(hunk =>
+          this.responseObject(hunk) && typeof hunk.label === 'string' && Array.isArray(hunk.runs) && hunk.runs.every(run =>
+            this.responseObject(run) && ['context','added','removed','newline'].includes(run.kind) && typeof run.text === 'string'))))) {
+      return {...file, intraline:{status:'unavailable',reason:'Optional intraline response was invalid; inspect the raw Git patch.',hunks:[]}};
+    }
+    if (intraline && typeof intraline.reason !== 'string') return {...file, intraline:{...intraline,reason:'Inspect the raw Git patch.'}};
+    return file;
   }
   loadFile(path, retry = false) {
     const display = this.result;
@@ -920,11 +1000,11 @@ class HaOpsNativePreview extends LitElement {
       url.search = new URLSearchParams({ticket:display.ticket, direction:display.intent, path});
       let detail;
       try {
-        const value = await this.readNativeJson(url, request.controller, 'Diff request timed out. Retry this file.');
-        if (value.ticket !== display.ticket || value.intent !== display.intent || value.file?.path !== path) {
+        const value = await this.readNativeJson(url, request.controller, 'Diff request timed out. Retry this file.', 'diff');
+        if (value.ticket !== display.ticket || value.intent !== display.intent || this.responseObject(value.file) && value.file.path !== path) {
           throw Error('The diff no longer matches this Preview. Run a fresh Preview.');
         }
-        detail = {file:value.file};
+        detail = {file:this.validateFileResponse(value)};
       } catch (error) {
         detail = {error:error.message};
       }

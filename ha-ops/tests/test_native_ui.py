@@ -180,7 +180,7 @@ const reply = data => ({ok:true, json:async () => ({ok:true, ...data})});
       fileSignal = signal;
       return new Promise(resolve => { oldFile = resolve; });
     }
-    return reply({ticket:'preview', intent:'apply', file:{path, patch:'fresh'}});
+    return reply({ticket:'preview', intent:'apply', file:{path, patch:'fresh', metadata:{before:null,after:null}, parents:[]}});
   };
   diff.expandFile(paths[0], true);
   await flush();
@@ -947,3 +947,88 @@ const css=()=>'',html=()=>'',nothing=null,live=value=>value;
     assert result.returncode == 0, result.stderr
     assert '|| command === "native_review_save"' in source
     assert 'file-ineligible-reason' in component and 'background:#e9ecef' in component
+
+
+def _diff_row_js(body):
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    setup = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,live=value=>value;
+const mdiChevronDown='down',mdiChevronRight='right',mdiFolder='folder',mdiFileOutline='file';
+const baseUrl=()=> 'http://127.0.0.1/';
+const allTemplates=value=>Array.isArray(value)?value.flatMap(allTemplates):value?.strings?[value,...value.values.flatMap(allTemplates)]:[];
+const eventHandler=(template,event)=>template.values[template.strings.findIndex(part=>part.includes('@'+event+'='))];
+const valueAfter=(template,attribute)=>template.values[template.strings.findIndex(part=>part.endsWith(attribute+'='))];
+const jsonResponse=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
+const validFile=path=>({path,patch:'raw patch',metadata:{before:null,after:{uid:0,gid:0,mode:'0644'}},parents:[]});
+"""
+    result = subprocess.run(['node', '-e', setup + component + '\n(async()=>{\n' + body + '\n})().catch(error=>{console.error(error);process.exitCode=1;});'], capture_output=True, text=True, timeout=8)
+    assert result.returncode == 0, result.stderr
+
+
+def test_native_diff_row_independent_disclosure_and_safe_region_identity():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;n.pending=false;
+ const path='homeassistant/space <tag>&"quotes"/žluťoučký.yaml';
+ const other='homeassistant/space-tag/other.yaml';
+ n.result={ticket:'bound',intent:'save',patches:[{path,eligible:true},{path:other,eligible:true},{path:'homeassistant/big',eligible:false,reason:'File is too large'}]};
+ const requests=[];n.loadFile=path=>requests.push(path);
+ const row=n.fileRows()[0];eventHandler(row,'change')({target:{checked:true}});
+ assert(n.selectedFiles.has(path));assert(!n.openFiles.has(path));assert.equal(requests.length,0);
+ const arrow=allTemplates(row).find(template=>template.strings.join('').includes('class="file-disclosure"'));
+ assert(arrow);assert.equal(valueAfter(arrow,'aria-expanded'),'false');
+ const id=valueAfter(arrow,'aria-controls');assert.equal(id,n.fileRegionId(path));assert.match(id,/^[a-z0-9-]+$/);
+ assert.notEqual(id,n.fileRegionId(other));assert.notEqual(id,new HaOpsNativePreview().fileRegionId(path));assert.equal(id,n.fileRegionId(path));
+ eventHandler(arrow,'click')();assert(n.openFiles.has(path));assert(n.selectedFiles.has(path));assert.deepEqual(requests,[path]);
+ const opened=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-disclosure"'));
+ assert.equal(valueAfter(opened,'aria-expanded'),'true');assert.equal(valueAfter(opened,'aria-controls'),id);
+ const region=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-content"'));
+ assert.equal(valueAfter(region,'id'),id);assert.equal(valueAfter(region,'?hidden'),false);
+ eventHandler(opened,'click')();assert(!n.openFiles.has(path));assert.deepEqual(requests,[path]);
+ const closedRegion=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-content"'));
+ assert.equal(valueAfter(closedRegion,'?hidden'),true);
+ assert(!allTemplates(n.fileRows()[2]).some(template=>template.strings.join('').includes('class="file-disclosure"')));
+ const templates=allTemplates(n.fileRows()[0]);
+ assert(templates.some(template=>template.values.includes(path)&&template.strings.join('').includes('class="file-path"')));
+ assert(!templates.some(template=>/<(?:section|code|div)[^>]*@(?:click|keydown)=/.test(template.strings.join(''))));
+ assert(!templates.some(template=>template.strings.join('').includes('@opened-changed=')));
+ """)
+
+
+def test_diff_http_failures_are_bounded_transport_errors_not_registry_parse_errors():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();
+ const read=()=>n.readNativeJson(new URL(baseUrl()),new AbortController(),'timed out','diff');
+ const reject=async(response,expected)=>{fetch=async()=>response;await assert.rejects(read(),error=>error.message===expected);};
+ await reject(new Response('<html>private upstream login</html>',{status:502,headers:{'Content-Type':'text/html'}}),'HTTP 502: The server returned a non-JSON response. Retry this file.');
+ await reject(new Response('upstream unavailable',{status:503,headers:{'Content-Type':'text/plain'}}),'HTTP 503: The server returned a non-JSON response. Retry this file.');
+ await reject(new Response('{',{status:200,headers:{'Content-Type':'application/json'}}),'Invalid diff response (HTTP 200). Retry this file.');
+ await reject(new Response('{',{status:502,headers:{'Content-Type':'application/json'}}),'HTTP 502: The server returned invalid JSON. Retry this file.');
+ for(const value of [null,[],true,42,'text',{ok:'true'},{}])await reject(jsonResponse(value),'Invalid diff response (HTTP 200). Retry this file.');
+ await reject(jsonResponse({ok:false,message:'Preview is stale; run a fresh Preview.'},409),'HTTP 409: Preview is stale; run a fresh Preview.');
+ await reject(jsonResponse({ok:false,message:'Explicit refusal'},200),'HTTP 200: Explicit refusal');
+ for(const message of [{secret:'body'},'<html>private body</html>','https://example.invalid/?token=private','/relative/login?token=private','<!doctype html>','{"registry":"body"}'])await reject(jsonResponse({ok:false,message},500),'HTTP 500: The server refused the request. Retry this file.');
+ fetch=async()=>jsonResponse({ok:false,message:'x'.repeat(2000)},400);await assert.rejects(read(),error=>error.message==='HTTP 400: '+'x'.repeat(512));
+ fetch=async()=>{throw Error('network https://example.invalid/?token=private');};await assert.rejects(read(),error=>error.message==='No response from the server. Retry this file.');
+ fetch=async()=>jsonResponse({ok:true,value:'safe'});assert.equal((await read()).value,'safe');
+ fetch=async()=>new Response(JSON.stringify({ok:true}),{status:200,headers:{'Content-Type':'application/problem+json'}});assert.equal((await read()).ok,true);
+ const controller=new AbortController();fetch=()=>new Promise(()=>{});const aborted=n.readNativeJson(new URL(baseUrl()),controller,'request aborted','diff');controller.abort();await assert.rejects(aborted,/request aborted/);
+ // The adjacent tree reader retains its existing error contract.
+ fetch=async()=>{throw Error('existing folder error');};await assert.rejects(n.readNativeJson(new URL(baseUrl()),new AbortController(),'folder timeout'),/existing folder error/);
+ """)
+
+
+def test_malformed_diff_details_retry_and_optional_intraline_raw_fallback():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview(),path='homeassistant/small.yaml';
+ n.result={ticket:'bound',intent:'save',patches:[{path,eligible:true}]};n.openFiles=new Set([path]);n.selectedFiles=new Set([path]);
+ const envelope=file=>({ok:true,ticket:'bound',intent:'save',file});
+ const malformed=[null,[],{...validFile(path),patch:7},{...validFile(path),metadata:null},{...validFile(path),metadata:{before:'bad',after:null}},{...validFile(path),parents:null},{...validFile(path),parents:[null]},{...validFile(path),parents:[{path:'parent',after:{uid:0,gid:0,mode:{}}}]}];
+ for(const file of malformed){n.fileDetails=new Map();fetch=async()=>jsonResponse(envelope(file));n.loadFile(path);await n.detailQueue;assert.equal(n.fileDetails.get(path).error,'Invalid diff response (HTTP 200). Retry this file.');assert(n.selectedFiles.has(path));}
+ for(const bad of [{ticket:'other'},{intent:'apply'},{file:{...validFile(path),path:'other'}}]){n.fileDetails=new Map();fetch=async()=>jsonResponse({...envelope(validFile(path)),...bad});n.loadFile(path);await n.detailQueue;assert.match(n.fileDetails.get(path).error,/no longer matches this Preview/);}
+ for(const intraline of [null,42,{status:'available',hunks:null},{status:'available',hunks:[{label:'hunk',runs:null}]},{status:'available',hunks:[{label:'hunk',runs:[{kind:'added',text:42}]}]}]){n.fileDetails=new Map();fetch=async()=>jsonResponse(envelope({...validFile(path),intraline}));n.loadFile(path);await n.detailQueue;assert.equal(n.fileDetails.get(path).file.patch,'raw patch');assert.equal(n.fileDetails.get(path).file.intraline.status,'unavailable');n.fileDetailTemplate(n.fileDetails.get(path).file);}
+ n.fileDetails=new Map();let calls=0;fetch=async()=>{calls++;return calls===1?new Response('<html>gateway</html>',{status:502,headers:{'Content-Type':'text/html'}}):jsonResponse(envelope(validFile(path)));};
+ n.loadFile(path);await n.detailQueue;assert.equal(calls,1);assert.match(n.fileDetails.get(path).error,/HTTP 502/);
+ n.loadFile(path,true);await n.detailQueue;assert.equal(calls,2);assert.equal(n.fileDetails.get(path).file.patch,'raw patch');assert(n.selectedFiles.has(path));
+ """)
