@@ -1522,19 +1522,22 @@ def test_lovelace_postwrite_wait_drift_prevents_next_effect_and_retains_snapshot
     assert (root/'homeassistant/.storage/lovelace').read_bytes()==after
 
 
-@pytest.mark.parametrize('drift',[False,True])
-def test_lovelace_approved_existing_parent_metadata_is_stopped_guarded(lovelace_fixture,drift):
+def test_lovelace_file_selection_does_not_grant_existing_parent_metadata(lovelace_fixture):
     from native_metadata import Manifest,Record
     ctx,w,root,remote,calls,state,before,after=lovelace_fixture;source=remote.parent/'source';path=root/'homeassistant/.storage/lovelace';info=path.stat()
     metadata=Manifest((Record(b'homeassistant','directory',info.st_uid,info.st_gid,0o755),Record(b'homeassistant/.storage','directory',info.st_uid,info.st_gid,0o750),Record(b'homeassistant/.storage/lovelace','file',info.st_uid,info.st_gid,0o640)))
     (source/'.ha-ops/permissions.json').write_bytes(metadata.encode());git(source,'add','.');git(source,'commit','-m','Parent metadata fixture');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
-    if drift:
-        original=w.apply._parent_attrs
-        def changed(*args,**kwargs):state['core']='running';return original(*args,**kwargs)
-        w.apply._parent_attrs=changed
-    review=_lovelace_review(ctx);result=command(ctx,'native_apply',dict(review_id=review['review_id'],metadata_ack=False,backup_ack=False,parents_ack=True))
-    if drift:assert not result['ok'] and path.parent.stat().st_mode&0o7777==0o700 and 'start' not in calls
-    else:assert result['ok'] and path.parent.stat().st_mode&0o7777==0o750,result
+    displayed=command(ctx,'native_preview',{'direction':'apply'})
+    assert displayed['ok'],displayed
+    directory=next(row for row in displayed['native_result']['patches'] if row['path']=='homeassistant/.storage')
+    assert directory['entry_kind']=='directory' and not directory['eligible'] and 'storage' in directory['reason']
+    assert not command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant/.storage']))['ok']
+    assert command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant/.storage'],subject='Record known storage folder'))['ok']
+    review=_lovelace_review(ctx)
+    with mock.patch.object(w.apply,'_parent_attrs',side_effect=AssertionError('File checkbox granted folder mutation')):
+        result=command(ctx,'native_apply',dict(review_id=review['review_id'],metadata_ack=False,backup_ack=False,parents_ack=True))
+    assert result['ok'] and path.parent.stat().st_mode&0o7777==0o700,result
+    assert calls==['stop','check','start']
 
 
 def test_lovelace_rollback_unknown_child_or_running_drift_preserves_bytes(lovelace_fixture):
@@ -2372,3 +2375,345 @@ def test_app_service_r1_compatible_unreviewed_output_after_git_is_not_adopted(ap
     result=_apply(ctx,_creation_review(ctx,[path]))
     assert changed
     assert not result["ok"] and calls==["stop"],(result,calls,target.read_bytes())
+
+
+def test_selected_directory_only_apply_restart_recovery_exact(apply_fixture):
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    ctx,w,root,remote,calls=apply_fixture
+    _source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    before={p.name:p.read_bytes() for p in folder.iterdir() if p.is_file()};index=w._index()
+    preview=command(ctx,'native_preview',{'direction':'apply'})
+    assert preview['ok'],preview
+    row=next(row for row in preview['native_result']['patches'] if row['path']=='homeassistant')
+    assert row['entry_kind']=='directory' and row['eligible']
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant'],preview_ticket=preview['native_result']['ticket']))
+    assert reviewed['ok'],reviewed
+    assert reviewed['native_result']['paths']==[] and reviewed['native_result']['patch']==''
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('directory validation failure'))
+    result=_apply(ctx,reviewed['native_result'])
+    assert not result['ok'],result
+    assert folder.stat().st_mode&0o7777==0o755
+    operation=ctx.read_state()['active_operation'];assert operation['evidence']['selected_directories']==['homeassistant']
+    fresh=NativeWorkflow(w.data,root,remote)
+    ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
+    ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.core_disposition=lambda:'running'
+    ctx2.do_core_check=lambda:None;ctx2.core_reload_yaml=lambda:None
+    ctx2.repair_startup_state()
+    inspected=command(ctx2,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert inspected['ok'] and inspected['native_result']['rollback_available'],inspected
+    rolled=command(ctx2,'native_rollback_apply',dict(operation_id=operation['command_id']))
+    assert rolled['ok'],rolled
+    assert folder.stat().st_mode&0o7777==0o750 and w._index()==index
+    assert {p.name:p.read_bytes() for p in folder.iterdir() if p.is_file()}==before
+
+
+def test_file_selection_never_grants_existing_directory_metadata(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=['homeassistant/configuration.yaml']))
+    assert reviewed['ok'],reviewed
+    with mock.patch('native_apply.os.fchown',wraps=os.fchown) as chown:
+        result=command(ctx,'native_apply',dict(review_id=reviewed['native_result']['review_id'],metadata_ack=False,backup_ack=False,parents_ack=True))
+    assert result['ok'],result
+    assert folder.stat().st_mode&0o7777==0o750
+    assert chown.call_count==1  # file attributes only; no parent mutation
+
+
+@pytest.mark.parametrize('fault',['after_chown','after_chmod'])
+def test_selected_directory_partial_attribute_journal_recovers(apply_fixture,fault):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant']))
+    assert reviewed['ok'],reviewed
+    original=os.fchown if fault=='after_chown' else os.fchmod
+    once=[False]
+    def fail(fd,*args):
+        original(fd,*args)
+        if not once[0]:once[0]=True;raise OSError('injected after successful attribute syscall')
+    with mock.patch('native_apply.os.'+('fchown' if fault=='after_chown' else 'fchmod'),side_effect=fail):
+        result=_apply(ctx,reviewed['native_result'])
+    assert not result['ok'],result
+    operation=ctx.read_state()['active_operation'];assert operation
+    inspected=command(ctx,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert inspected['ok'] and inspected['native_result']['rollback_available'],inspected
+    assert command(ctx,'native_rollback_apply',dict(operation_id=operation['command_id']))['ok']
+    assert folder.stat().st_mode&0o7777==0o750
+
+
+@pytest.mark.parametrize('fault',['chown','chmod','publish'])
+def test_directory_pending_syscall_survives_fresh_context(apply_fixture,fault):
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant']))
+    assert reviewed['ok'],reviewed
+    original_chown=os.fchown;original_chmod=os.fchmod;update=ctx.operation_store.update_native_apply_operation
+    def chown(fd,*args):
+        original_chown(fd,*args)
+        if fault=='chown':raise OSError('lost return after successful chown')
+    def chmod(fd,*args):
+        original_chmod(fd,*args)
+        if fault=='chmod':raise OSError('lost return after successful chmod')
+    def store(*args,**kwargs):
+        evidence=args[2]
+        if fault=='publish' and evidence.get('parent_output',{}).get('homeassistant',{}).get('mode')==0o755:
+            raise OSError('output publication denied after chmod')
+        return update(*args,**kwargs)
+    with mock.patch('native_apply.os.fchown',side_effect=chown),mock.patch('native_apply.os.fchmod',side_effect=chmod),mock.patch.object(ctx.operation_store,'update_native_apply_operation',side_effect=store):
+        outcome=_apply(ctx,reviewed['native_result'])
+    assert not outcome['ok'],outcome
+    operation=ctx.read_state()['active_operation'];assert operation['evidence'].get('parent_pending')
+    fresh=NativeWorkflow(w.data,root,remote)
+    ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
+    ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.core_disposition=lambda:'running';ctx2.do_core_check=lambda:None;ctx2.core_reload_yaml=lambda:None
+    ctx2.repair_startup_state()
+    inspected=command(ctx2,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert inspected['ok'] and inspected['native_result']['rollback_available'],inspected
+    result=command(ctx2,'native_rollback_apply',dict(operation_id=operation['command_id']))
+    assert result['ok'],result
+    assert folder.stat().st_mode&0o7777==0o750
+
+
+@pytest.mark.parametrize('change',['metadata','replacement','after_capacity'])
+def test_selected_directory_exact_review_and_late_identity_drift_refused(apply_fixture,change):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant']))
+    assert reviewed['ok'],reviewed
+    if change=='metadata':folder.chmod(0o700)
+    elif change=='replacement':
+        folder.rename(root/'old-homeassistant');folder.symlink_to(root/'old-homeassistant',target_is_directory=True)
+    else:
+        capacity=w.apply._capacity;done=[]
+        def mutate(*args,**kwargs):
+            result=capacity(*args,**kwargs)
+            if not done:done.append(True);folder.chmod(0o700)
+            return result
+        w.apply._capacity=mutate
+    with mock.patch('native_apply.os.fchown',side_effect=AssertionError('stale directory mutated')):
+        outcome=_apply(ctx,reviewed['native_result'])
+    assert not outcome['ok'] and not calls,outcome
+
+
+def test_directory_target_recovery_access_gate_is_fail_closed(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    target=dict(uid=os.getuid(),gid=os.getgid(),mode='0640')
+    with mock.patch('native_apply.os.geteuid',return_value=os.getuid() or 501):
+        assert 'recovering' in w.apply.directory_refusal('homeassistant',target)
+    assert 'App folders' in w.apply.directory_refusal('addon_configs/example',target)
+    assert 'storage' in w.apply.directory_refusal('homeassistant/.storage',target)
+
+
+def test_parent_pending_special_bit_clear_is_exact_not_arbitrary(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture
+    current=w.apply._parent_states(['homeassistant'])['homeassistant']
+    original=dict(current,mode=current['mode']|0o6000)
+    pending=dict(path='homeassistant',identity=current['identity'],outputs=[dict(uid=current['uid'],gid=current['gid'],mode=current['mode'])])
+    record=dict(paths=[],manifest={},parent_manifest={'homeassistant':original},parent_pending=pending)
+    with mock.patch.object(w.apply,'_rollback_before',return_value={}),mock.patch.object(w.apply,'_guard'):
+        assert w.apply._recovery_inputs(ctx,record)[2]['homeassistant']==current
+        (root/'homeassistant').chmod(0o711)
+        with pytest.raises(Exception,match='Unknown changed parent attributes'):w.apply._recovery_inputs(ctx,record)
+
+
+def test_changed_ancestor_outside_selection_does_not_suppress_preview(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    (root/'homeassistant').chmod(0o750)
+    w.confirm(dict(include=['homeassistant/nested'],exclude=[]))
+    result=command(ctx,'native_preview',{'direction':'apply'})
+    assert result['ok'],result
+    assert all(row['path']!='homeassistant' for row in result['native_result']['patches'])
+
+
+def _known_nested_directory(ctx,w,root,remote):
+    from native_metadata import Manifest,Record
+    source=remote.parent/'source';path='homeassistant/nested/stable.yaml'
+    (source/path).write_bytes(b'stable child\n');(root/path).write_bytes(b'stable child\n')
+    info=(root/path).stat()
+    entries=[Record(name.encode(),kind,info.st_uid,info.st_gid,mode) for name,kind,mode in [
+        ('homeassistant','directory',0o755),('homeassistant/nested','directory',0o755),
+        ('homeassistant/configuration.yaml','file',0o644),(path,'file',0o644)]]
+    (source/'.ha-ops').mkdir(exist_ok=True);(source/'.ha-ops/permissions.json').write_bytes(Manifest(tuple(entries)).encode())
+    git(source,'add','.');git(source,'commit','-m','Known nested directory baseline');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
+    (root/'homeassistant').chmod(0o755);(root/'homeassistant/nested').chmod(0o750)
+
+
+def test_mixed_directory_file_apply_rolls_back_exact_after_reconstruction(apply_fixture):
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    ctx,w,root,remote,calls=apply_fixture;_known_nested_directory(ctx,w,root,remote)
+    path=root/'homeassistant/configuration.yaml';before=path.read_bytes();mode=path.stat().st_mode;index=w._index()
+    reviewed=command(ctx,'native_review_apply',dict(selected=['homeassistant/configuration.yaml'],selected_directories=['homeassistant/nested']))
+    assert reviewed['ok'],reviewed
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('mixed validation failure'))
+    result=_apply(ctx,reviewed['native_result']);assert not result['ok'],result
+    assert path.read_bytes()!=before and (root/'homeassistant/nested').stat().st_mode&0o7777==0o755
+    operation=ctx.read_state()['active_operation'];fresh=NativeWorkflow(w.data,root,remote)
+    ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
+    ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.core_disposition=lambda:'running';ctx2.do_core_check=lambda:None;ctx2.core_reload_yaml=lambda:None;ctx2.repair_startup_state()
+    result=command(ctx2,'native_rollback_apply',dict(operation_id=operation['command_id']))
+    assert result['ok'],result
+    assert path.read_bytes()==before and path.stat().st_mode==mode and w._index()==index
+    assert (root/'homeassistant/nested').stat().st_mode&0o7777==0o750
+    assert (root/'homeassistant/nested/stable.yaml').read_bytes()==b'stable child\n'
+
+
+@pytest.mark.parametrize('drift',['ancestor','file'])
+def test_directory_apply_never_blesses_unrecognized_final_output(apply_fixture,drift):
+    ctx,w,root,remote,calls=apply_fixture;_known_nested_directory(ctx,w,root,remote)
+    reviewed=command(ctx,'native_review_apply',dict(selected=['homeassistant/configuration.yaml'],selected_directories=['homeassistant/nested']))
+    assert reviewed['ok'],reviewed
+    original=w.apply._check;changed=[]
+    def check(patch,reverse=False):
+        result=original(patch,reverse)
+        if reverse and not changed:
+            changed.append(True)
+            if drift=='ancestor':(root/'homeassistant').chmod(0o700)
+            else:(root/'homeassistant/configuration.yaml').write_bytes(b'foreign output\n')
+        return result
+    w.apply._check=check
+    result=_apply(ctx,reviewed['native_result']);assert not result['ok'],result
+    operation=ctx.read_state()['active_operation'];assert operation and not calls
+    inspected=command(ctx,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert not inspected['ok'] or not inspected['native_result']['rollback_available'],inspected
+    assert not command(ctx,'native_rollback_apply',dict(operation_id=operation['command_id']))['ok']
+
+
+def test_unknown_post_syscall_mode_is_not_published_as_owned(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;_source_metadata(ctx,w,root,remote)
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant']))
+    assert reviewed['ok'],reviewed
+    chmod=os.fchmod
+    def foreign(fd,mode):chmod(fd,0o777)
+    with mock.patch('native_apply.os.fchmod',side_effect=foreign):result=_apply(ctx,reviewed['native_result'])
+    assert not result['ok'] and 'Unrecognized' in result['message'],result
+    operation=ctx.read_state()['active_operation'];assert operation
+    inspected=command(ctx,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert not inspected['ok'] or not inspected['native_result']['rollback_available'],inspected
+    assert folder.stat().st_mode&0o7777==0o777
+
+
+def test_directory_only_success_samples_target_capacity_and_mutates_child_first(apply_fixture):
+    ctx,w,root,remote,calls=apply_fixture;_known_nested_directory(ctx,w,root,remote)
+    (root/'homeassistant').chmod(0o750)
+    targets=['homeassistant','homeassistant/nested'];inodes={p:(root/p).stat().st_ino for p in targets};index=w._index()
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=targets))
+    assert reviewed['ok'],reviewed
+    capacity=[];mutated=[];fstatvfs=os.fstatvfs;fchown=os.fchown
+    def sample(fd):capacity.append(os.fstat(fd).st_ino);return fstatvfs(fd)
+    def chown(fd,*args):mutated.append(os.fstat(fd).st_ino);return fchown(fd,*args)
+    with mock.patch('native_apply.os.fstatvfs',side_effect=sample),mock.patch('native_apply.os.fchown',side_effect=chown):
+        result=_apply(ctx,reviewed['native_result'])
+    assert result['ok'],result
+    assert set(inodes.values())<=set(capacity) and mutated==[inodes[p] for p in reversed(targets)]
+    assert all((root/p).stat().st_mode&0o7777==0o755 for p in targets)
+    assert w._index()==index and (root/'homeassistant/nested/stable.yaml').read_bytes()==b'stable child\n'
+
+
+def test_mixed_required_creation_and_selected_directory_rollback(creation_fixture):
+    ctx,w,root,remote,calls,selected=creation_fixture
+    (root/'homeassistant').chmod(0o750)
+    reviewed=command(ctx,'native_review_apply',dict(selected=selected,selected_directories=['homeassistant']))
+    assert reviewed['ok'] and reviewed['native_result']['parent_required'],reviewed
+    ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('creation and directory validation failure'))
+    result=_creation_apply(ctx,reviewed['native_result']);assert not result['ok'],result
+    operation=ctx.read_state()['active_operation'];ctx.do_core_check=lambda:None
+    result=command(ctx,'native_rollback_apply',dict(operation_id=operation['command_id']))
+    assert result['ok'],result
+    assert not (root/'homeassistant/new-parent').exists() and (root/'homeassistant').stat().st_mode&0o7777==0o750
+
+
+@pytest.mark.parametrize('boundary',['known_readback','validation','reload','finish_guard'])
+def test_selected_directory_drift_after_final_wait_is_never_owned_or_rolled_back(apply_fixture,boundary):
+    import inspect
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    ctx,w,root,remote,calls=apply_fixture;_known_nested_directory(ctx,w,root,remote)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[] if boundary=='known_readback' else ['homeassistant/configuration.yaml'],selected_directories=['homeassistant/nested']))
+    assert reviewed['ok'],reviewed
+    ancestor=root/'homeassistant';changed=[];completed=[];nested=(root/'homeassistant/nested').stat().st_ino
+    chmod=os.fchmod;expect=w.apply._expect_parents;guard=w.apply._guard
+    def drift():
+        if not changed:ancestor.chmod(0o700);changed.append(True)
+    def wrote(fd,mode):
+        result=chmod(fd,mode)
+        if os.fstat(fd).st_ino==nested:completed.append(True)
+        return result
+    def checked(values):
+        result=expect(values)
+        if boundary=='known_readback' and completed and next(frame.function for frame in inspect.stack() if frame.filename.endswith('/native_apply.py'))=='_execute':drift()
+        return result
+    def guarded(*args,**kwargs):
+        result=guard(*args,**kwargs)
+        if boundary=='finish_guard' and next(frame.function for frame in inspect.stack() if frame.filename.endswith('/native_apply.py'))=='_finish':drift()
+        return result
+    def validate():
+        if boundary=='validation':drift()
+        if boundary=='known_readback':raise RuntimeError('validation failure after verified sample')
+    ctx.do_core_check=validate
+    ctx.core_reload_yaml=lambda:drift() if boundary=='reload' else None
+    with mock.patch('native_apply.os.fchmod',side_effect=wrote),mock.patch.object(w.apply,'_expect_parents',side_effect=checked),mock.patch.object(w.apply,'_guard',side_effect=guarded):
+        result=_apply(ctx,reviewed['native_result'])
+    assert changed and not result['ok'],result
+    operation=ctx.read_state()['active_operation'];assert operation
+    owned=operation['evidence'].get('parent_output',{}).get('homeassistant')
+    assert owned is None or owned['mode']==0o755
+    fresh=NativeWorkflow(w.data,root,remote)
+    ctx2=AppContext(data_dir=w.data.parent,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh)
+    ctx2.load_options=ctx.load_options;ctx2.addon_version=ctx.addon_version;ctx2.core_disposition=lambda:'running';ctx2.do_core_check=lambda:None;ctx2.core_reload_yaml=lambda:None;ctx2.repair_startup_state()
+    inspected=command(ctx2,'native_inspect_apply',dict(operation_id=operation['command_id']))
+    assert not inspected['ok'] or not inspected['native_result']['rollback_available'],inspected
+    assert not command(ctx2,'native_rollback_apply',dict(operation_id=operation['command_id']))['ok']
+    assert ancestor.stat().st_mode&0o7777==0o700
+
+
+@pytest.mark.parametrize('boundary',['chown','chmod'])
+@pytest.mark.parametrize('recovery',[False,True])
+def test_selected_directory_syscall_rechecks_authority_after_final_observations(apply_fixture,boundary,recovery):
+    import inspect
+    from app_context import AppContext
+    from native_workflow import NativeWorkflow
+    ctx,w,root,remote,calls=apply_fixture;_known_nested_directory(ctx,w,root,remote)
+    reviewed=command(ctx,'native_review_apply',dict(selected=[],selected_directories=['homeassistant/nested']))
+    assert reviewed['ok'],reviewed
+    operation_id=None
+    if recovery:
+        ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('retain directory recovery'))
+        assert not _apply(ctx,reviewed['native_result'])['ok']
+        operation_id=ctx.read_state()['active_operation']['command_id']
+        old=ctx;fresh=NativeWorkflow(w.data,root,remote)
+        ctx=AppContext(data_dir=w.data.parent,config_dir=old.config_dir,addon_configs_dir=old.addon_configs_dir,native_workflow=fresh)
+        ctx.load_options=old.load_options;ctx.addon_version=old.addon_version;ctx.core_disposition=lambda:'running';ctx.do_core_check=lambda:None;ctx.core_reload_yaml=lambda:None;ctx.repair_startup_state();w=fresh
+    original=w.apply._expect_parents;chown=os.fchown;chmod=os.fchmod
+    revoked=[];effects=[];captured={};target_mode=0o750 if recovery else 0o755
+    def checked(values):
+        result=original(values)
+        evidence=(ctx.read_state().get('active_operation') or {}).get('evidence') or {}
+        pending=evidence.get('parent_pending')
+        in_attrs=any(frame.function=='_parent_attrs' and frame.filename.endswith('/native_apply.py') for frame in inspect.stack())
+        is_chmod=bool(pending and any(value['mode']==target_mode for value in pending['outputs']))
+        if pending and in_attrs and not revoked and (boundary=='chmod')==is_chmod:
+            captured['index']=w._index();captured['evidence']=evidence
+            captured['attrs']=w.apply._parent_states(['homeassistant/nested'])
+            ctx.operation_store.begin_repair();revoked.append(True)
+        return result
+    def owned_chown(fd,*args):
+        assert not revoked,'fchown dispatched after authority revocation'
+        effects.append('chown');return chown(fd,*args)
+    def owned_chmod(fd,*args):
+        assert not revoked,'fchmod dispatched after authority revocation'
+        effects.append('chmod');return chmod(fd,*args)
+    ownership=ctx.operation_store.native_apply_ownership
+    with mock.patch.object(w.apply,'_expect_parents',side_effect=checked),mock.patch('native_apply.os.fchown',side_effect=owned_chown),mock.patch('native_apply.os.fchmod',side_effect=owned_chmod),mock.patch.object(ctx.operation_store,'native_apply_ownership',wraps=ownership) as owner:
+        result=command(ctx,'native_rollback_apply',dict(operation_id=operation_id)) if recovery else _apply(ctx,reviewed['native_result'])
+    assert revoked and not result['ok'] and 'ownership' in result['message'].lower(),result
+    assert effects==(['chown'] if boundary=='chmod' else [])
+    assert w._index()==captured['index'] and w.apply._parent_states(['homeassistant/nested'])==captured['attrs']
+    evidence=captured['evidence'];expected_worker=ctx.read_state()['operation_generation']
+    assert any(call.args==(evidence['operation_id'],evidence['generation'],expected_worker) for call in owner.call_args_list)
+    assert ctx.read_state()['active_operation']
+    if boundary=='chmod':assert evidence['parent_output']['homeassistant/nested']==captured['attrs']['homeassistant/nested']

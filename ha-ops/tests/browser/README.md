@@ -179,8 +179,11 @@ Verify eligible changed rows remain visible, including changes to metadata
 with empty content patches.
 Git intraline fragments must show several added/removed spans without executing
 markup; binary/newline-only/unsupported presentation must retain an honest raw
-patch fallback. Expand **Raw Git patch: path** and **Associated parent metadata
-(observation only)** and inspect exact numeric values and missing history.
+patch fallback. The single **Git patch** view has its Wrap/Unwrap button beside
+the heading and a separate Before/After note for missing final line breaks.
+Inspect verified numeric transitions on collapsed rows; unavailable history must
+not claim a permissions change. Known changed folders have independent metadata
+choices without a content disclosure or implicit changes to their descendants.
 
 All **Include preview file path** controls start unchecked. Choose a content-changing
 file and a metadata-only file: inspect the local selected count, unchanged folder

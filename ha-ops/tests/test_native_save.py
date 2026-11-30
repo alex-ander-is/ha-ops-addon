@@ -340,7 +340,7 @@ def test_declined_existing_parent_changes_preserve_history_and_unselected_file_a
     (root/'homeassistant/new.yaml').chmod(0o600)
     (root/'homeassistant/configuration.yaml').write_text('selected second version\n')
     reviewed=review(ctx,['homeassistant/configuration.yaml'])
-    assert reviewed['parent_changes'] and not reviewed['parent_required']
+    assert not reviewed['parent_changes'] and not reviewed['parent_required']
     assert save(ctx,reviewed,parents=False)['ok']
     after={r.path:r for r in Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json')).entries}
     assert after[b'homeassistant']==before[b'homeassistant']
@@ -794,3 +794,151 @@ def test_unproven_ref_creation_crash_gap_remains_preserved_and_fenced(save_fixtu
     with mock.patch.object(w.git,'remote_tip',side_effect=AssertionError('unproven ref recovery network')):
         assert not command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))['ok']
     assert original(('rev-parse',ref)).strip()==commit.encode() and tip(remote)==source
+
+
+def test_selected_directory_only_save_preserves_child_blobs_and_unselected_parents(save_fixture):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml','homeassistant/new.yaml']))['ok']
+    before=tip(remote);folder=root/'homeassistant';folder.chmod(0o750)
+    index_before=w._index()
+    preview=command(ctx,'native_preview',{'direction':'save'})
+    assert preview['ok'],preview
+    row=next(row for row in preview['native_result']['patches'] if row['path']=='homeassistant')
+    assert row['entry_kind']=='directory' and row['metadata']['before']['mode']!=row['metadata']['after']['mode']
+    assert 'homeassistant/configuration.yaml' not in {r['path'] for r in preview['native_result']['patches']}
+    result=command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant'],subject='Record exact directory metadata',preview_ticket=preview['native_result']['ticket']))
+    assert result['ok'],result
+    assert not result['native_result']['files'] and not result['native_result']['parent_required']
+    assert save(ctx,result['native_result'],parents=False)['ok']
+    assert git(remote,'rev-parse',before+':homeassistant')==git(remote,'rev-parse','main:homeassistant')
+    entries={r.path:r for r in Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json')).entries}
+    assert entries[b'homeassistant'].mode==0o750 and folder.stat().st_mode&0o7777==0o750
+
+
+def test_file_save_parent_ack_does_not_grant_existing_directory(save_fixture):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']))['ok']
+    old=git(remote,'show','main:.ha-ops/permissions.json')
+    (root/'homeassistant').chmod(0o750)
+    (root/'homeassistant/configuration.yaml').write_text('another version\n')
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']),parents=True)['ok']
+    assert git(remote,'show','main:.ha-ops/permissions.json')==old
+
+
+@pytest.mark.parametrize('directories',[['homeassistant/new.yaml'],['homeassistant'],['homeassistant','homeassistant'],['homeassistant/.storage/auth'],['../escape'],False,None])
+def test_directory_review_forgery_refuses_without_writes(save_fixture,directories):
+    ctx,w,root,remote=save_fixture
+    before=fingerprint(root),w._index(),tip(remote)
+    result=command(ctx,'native_review_save',dict(selected=[],selected_directories=directories,subject='Refuse forged directory'))
+    assert not result['ok'],result
+    assert (fingerprint(root),w._index(),tip(remote))==before
+
+
+def test_selected_directory_save_staging_drift_preserves_remote(save_fixture):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']))['ok']
+    folder=root/'homeassistant';folder.chmod(0o750);before=tip(remote)
+    reviewed=command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant'],subject='Record folder'))
+    assert reviewed['ok'],reviewed
+    def drift(phase):
+        if phase=='staged':folder.chmod(0o700)
+    w.save.checkpoint=drift
+    result=save(ctx,reviewed['native_result'])
+    assert not result['ok'] and tip(remote)==before,result
+
+
+def test_mixed_selected_directory_save_keeps_unselected_parent_and_child(save_fixture):
+    ctx,w,root,remote=save_fixture
+    stable='homeassistant/nested/stable.yaml';(root/stable).write_bytes(b'stable child\n')
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml',stable]))['ok']
+    baseline=tip(remote);before={r.path:r for r in Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json')).entries}
+    (root/'homeassistant').chmod(0o700);(root/'homeassistant/nested').chmod(0o750)
+    (root/'homeassistant/configuration.yaml').write_bytes(b'mixed selected change\n')
+    reviewed=command(ctx,'native_review_save',dict(selected=['homeassistant/configuration.yaml'],selected_directories=['homeassistant/nested'],subject='Record exact mixed selection'))
+    assert reviewed['ok'],reviewed
+    result=save(ctx,reviewed['native_result'],parents=True);assert result['ok'],result
+    after={r.path:r for r in Manifest.parse(git(remote,'show','main:.ha-ops/permissions.json')).entries}
+    assert after[b'homeassistant']==before[b'homeassistant']
+    assert after[b'homeassistant/nested'].mode==0o750 and after[stable.encode()]==before[stable.encode()]
+    assert git(remote,'rev-parse',baseline+':'+stable)==git(remote,'rev-parse','main:'+stable)
+    assert (root/stable).read_bytes()==b'stable child\n'
+
+
+@pytest.mark.parametrize('mode',[0o700,0o755])
+def test_directory_display_ticket_rejects_changed_or_disappeared_delta(save_fixture,mode):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']))['ok']
+    (root/'homeassistant').chmod(0o750)
+    displayed=command(ctx,'native_preview',{'direction':'save'})
+    assert displayed['ok'],displayed
+    ticket=displayed['native_result']['ticket']
+    with pytest.raises(GitFailure,match='no content diff'):
+        w.preview_file(ctx.load_options(),ctx.read_state()['operation_generation'],ctx.addon_version(),ticket,'save','homeassistant')
+    (root/'homeassistant').chmod(mode)
+    result=command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant'],subject='Reject stale folder review',preview_ticket=ticket))
+    assert not result['ok'] and any(reason in result['message'] for reason in ('stale','no confirmed attribute change')),result
+
+
+@pytest.mark.parametrize('boundary',['checkpoint','source','owner','route','scope'])
+def test_directory_save_final_publication_gate_refuses_before_dispatch(save_fixture,boundary):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']))['ok']
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant'],subject='Exact final folder witness'))
+    assert reviewed['ok'],reviewed
+    before=tip(remote);index=w._index();changed=[];at_push=[]
+    source=w.save._source_fresh;owner=w.save._owner;route=w.save._bound_route
+    def drift():
+        if changed:return
+        changed.append(True)
+        if boundary=='scope':
+            raw=json.loads(w._read_file(w.data,b'selection.json'));raw['exclude']=['homeassistant/nested']
+            (w.data/'selection.json').write_text(json.dumps(raw))
+        else:folder.chmod(0o700)
+    def checkpoint(phase):
+        if phase=='pushing':
+            at_push.append(True)
+            if boundary in {'checkpoint','scope'}:drift()
+    def fresh(*args,**kwargs):
+        result=source(*args,**kwargs)
+        if at_push and boundary=='source':drift()
+        return result
+    def owned(*args,**kwargs):
+        result=owner(*args,**kwargs)
+        if at_push and boundary=='owner':drift()
+        return result
+    def routed(*args,**kwargs):
+        result=route(*args,**kwargs)
+        if at_push and boundary=='route':drift()
+        return result
+    w.save.checkpoint=checkpoint
+    with mock.patch.object(w.save,'_source_fresh',side_effect=fresh),mock.patch.object(w.save,'_owner',side_effect=owned),mock.patch.object(w.save,'_bound_route',side_effect=routed),mock.patch.object(w.git,'publish_child',side_effect=AssertionError('stale directory was published')) as publish:
+        result=save(ctx,reviewed['native_result'])
+    assert changed and not result['ok'] and not publish.called,result
+    assert tip(remote)==before and w._index()==index and ctx.read_state()['active_operation'] is None
+    assert not w.git._raw(('for-each-ref','--format=%(refname)','refs/ha-ops/native-save/')).strip()
+    if boundary!='scope':assert folder.stat().st_mode&0o7777==0o700
+
+
+@pytest.mark.parametrize('revocation',['readiness','generation'])
+def test_final_directory_witness_cannot_outlive_save_operation_authority(save_fixture,revocation):
+    ctx,w,root,remote=save_fixture
+    assert save(ctx,review(ctx,['homeassistant/configuration.yaml']))['ok']
+    folder=root/'homeassistant';folder.chmod(0o750)
+    reviewed=command(ctx,'native_review_save',dict(selected=[],selected_directories=['homeassistant'],subject='Final operation authority'))
+    assert reviewed['ok'],reviewed
+    before=tip(remote);witness=w.save._expect_directory_witnesses;captured={}
+    def revoke(record):
+        result=witness(record)
+        captured['index']=w._index()
+        captured['refs']=w.git._raw(('for-each-ref','--format=%(refname) %(objectname)','refs/ha-ops/native-save/'))
+        if revocation=='readiness':ctx.operation_store.begin_repair()
+        else:ctx.operation_store.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+        return result
+    with mock.patch.object(w.save,'_expect_directory_witnesses',side_effect=revoke),mock.patch.object(w.git,'publish_child',side_effect=AssertionError('revoked publication dispatched')) as publish,mock.patch.object(w.save,'_restore_if_owned',side_effect=AssertionError('revoked worker reset index')) as restore,mock.patch.object(w.save,'_release_ref',side_effect=AssertionError('revoked worker deleted ref')) as release:
+        result=save(ctx,reviewed['native_result'])
+    assert captured and not result['ok'] and 'ownership' in result['message'].lower(),result
+    assert not publish.called and not restore.called and not release.called
+    assert tip(remote)==before and w._index()==captured['index']
+    assert w.git._raw(('for-each-ref','--format=%(refname) %(objectname)','refs/ha-ops/native-save/'))==captured['refs']
+    assert ctx.read_state()['active_operation'] and folder.stat().st_mode&0o7777==0o750

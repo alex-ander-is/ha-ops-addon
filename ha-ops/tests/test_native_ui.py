@@ -91,8 +91,9 @@ const css = () => '', html = () => '', nothing = null;
 """
     result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert 'Raw Git patch: ${file.path}' in component
-    assert ">${file.patch || 'No content patch.'}</pre>" in component
+    assert '<span>Git patch</span><vaadin-button' in component
+    assert 'Associated parent metadata' not in component
+    assert 'class="raw-file-patch" tabindex="0"' in component
     assert 'unsafeHTML' not in component
     assert 'last_preview_paths' not in component
     assert 'last_save_preview_paths' not in component
@@ -1032,3 +1033,25 @@ def test_malformed_diff_details_retry_and_optional_intraline_raw_fallback():
  n.loadFile(path);await n.detailQueue;assert.equal(calls,1);assert.match(n.fileDetails.get(path).error,/HTTP 502/);
  n.loadFile(path,true);await n.detailQueue;assert.equal(calls,2);assert.equal(n.fileDetails.get(path).file.patch,'raw patch');assert(n.selectedFiles.has(path));
  """)
+
+
+def test_single_patch_exact_fragment_mapping_eof_and_bounded_lines():
+    source=SOURCE.read_text()
+    component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script="const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;"+component+r'''
+const n=new HaOpsNativePreview();
+const patch='diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old <script>\n\\ No newline at end of file\n+new <script>\n\\ No newline at end of file\n';
+const file={patch,intraline:{status:'available',hunks:[{label:'@@ -1 +1 @@',runs:[{kind:'removed',text:'old'},{kind:'added',text:'new'},{kind:'context',text:' <script>'},{kind:'newline',text:'\n'}]}]}};
+const shown=n.patchPresentation(file);assert.equal(shown.highlighted,true);assert.deepEqual(shown.eof,['Before','After']);
+assert.equal(shown.lines.filter(l=>l.runs).map(l=>l.text).join('\n'),'-old <script>\n+new <script>');assert.equal(file.patch,patch);
+file.intraline.hunks[0].runs[0].text='WRONG';const fallback=n.patchPresentation(file);assert.equal(fallback.highlighted,false);assert.ok(fallback.lines.some(l=>l.text==='-old <script>'));
+const huge='x\n'.repeat(5000);const bounded=n.patchPresentation({patch:huge});assert.equal(bounded.raw,huge);assert.equal(bounded.lines.length,0);
+assert.deepEqual(n.patchPresentation({patch:'\\ No newline at end of file\n'}).eof,[]);
+const rows={patches:[{path:'directory',entry_kind:'directory',eligible:true},{path:'file',entry_kind:'file',eligible:true}]};n.result=rows;n.connection='connected';n.blocked=false;n.pending=false;n.dirty=false;
+let loaded=[];n.loadFile=p=>loaded.push(p);n.expandAllFiles(true);assert.deepEqual(loaded,['file']);n.selectAllFiles(true);assert.deepEqual([...n.selectedFiles],['directory','file']);
+let payload;n.runCommand=async(c,p)=>{payload=p;return {native_result:{review_id:'ok'}}};
+(async()=>{await n.reviewApply();assert.deepEqual(payload.selected,['file']);assert.deepEqual(payload.selected_directories,['directory']);})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    assert 'Associated parent metadata' not in component

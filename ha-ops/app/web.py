@@ -710,15 +710,16 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             ctx.update_command(command_id, "running")
             workflow = ctx.native_workflow
             if command == "native_review_save":
-                if set(envelope_payload) not in ({"selected", "subject"}, {"selected", "subject", "preview_ticket"}):
+                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories"}:
                     raise ValueError("Selected files and commit subject required")
+                if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 workflow.apply.clear_review()
                 options = ctx.load_options()
                 version = ctx.addon_version()
                 display = ({"display": workflow.display_preview(options, generation, version,
                             envelope_payload["preview_ticket"], "save")} if "preview_ticket" in envelope_payload else {})
                 result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
-                                              ctx.read_state().get("operation_generation"), version, **display)
+                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
@@ -727,12 +728,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     if set(envelope_payload)!={"commit","selected"}:raise ValueError("Exact historical commit and selected paths required")
                     result=workflow.history.review(ctx,envelope_payload["commit"],envelope_payload["selected"])
             elif command == "native_review_apply":
-                if set(envelope_payload) not in ({"selected"}, {"selected", "preview_ticket"}):
+                if not {"selected"} <= set(envelope_payload) <= {"selected", "preview_ticket", "selected_directories"}:
                     raise ValueError("Exact selected Apply files required")
+                if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 workflow.save.clear_review()
                 display = ({"display": workflow.display_preview(ctx.load_options(), generation, ctx.addon_version(),
                             envelope_payload["preview_ticket"], "apply")} if "preview_ticket" in envelope_payload else {})
-                result = workflow.apply.review(ctx, envelope_payload["selected"], **display)
+                result = workflow.apply.review(ctx, envelope_payload["selected"], selected_directories=envelope_payload.get("selected_directories", []), **display)
             elif command == "native_apply":
                 result = workflow.apply.execute(ctx,envelope_payload,command_id)
             elif command in {'native_verify_apply','native_reboot_host'}:

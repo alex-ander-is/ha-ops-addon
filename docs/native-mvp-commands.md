@@ -490,3 +490,39 @@ independently of `active_operation`, for valid active/uncertain or corrupt fence
 Original-owner native Inspect/rollback/leave and exact Docker resolution keep
 their existing ownership/freshness guards; state/replay remain diagnostic reads.
 No automatic resolution, retry or replay is added.
+
+## Independent directory permissions and patch display (November 30, 2026)
+
+Change List summaries include numeric UID, GID and four-digit mode transitions
+only when both same-source and current records are known and differ. Existing
+known directories have independent, nonrecursive choices. Review Save/Apply
+accept optional `selected_directories: ["exact/path"]` beside `selected` file
+paths; their combined limit is 2,000, with no duplicate or cross-kind choices.
+Directories never enter file content reads, diff requests or Git add commands.
+The permission manifest still requires exactly the parent closure of recorded
+files; orphaned directory choices are refused.
+
+Selecting a file no longer authorizes changes to existing parent permissions,
+even with `parents_ack: true`. Only explicit directory choices change existing
+directory records/attributes. Parent acknowledgement remains necessary for
+required creation metadata. Restore and legacy recovery keep their existing
+contracts. Save preserves unselected historical directory records and child
+blobs. Ordinary HA directory Apply snapshots exact attributes and identity and
+journals bounded known syscall outputs before/after ownership and mode changes.
+Unknown drift stays fenced; explicit rollback can resume after reconstruction.
+
+App and Home Assistant storage folder permission Apply remain unavailable;
+they never fall through to ordinary Apply. Directory Apply with configured Core
+restart is also unavailable. On a non-root worker, target permissions must retain
+the read/search access required by descriptor-based recovery. Unsupported exact
+special modes fail with recovery evidence; host tests do not qualify Linux
+special-mode success or production lifecycle changes.
+
+The file detail shows one escaped Git patch with addition/deletion line colors.
+Bounded Git word fragments decorate a line only when its reconstructed text
+exactly matches that raw hunk line. The operation patch/digest remain unchanged.
+Before/After notes explain missing final line breaks separately. Per-file wrap
+is next to the patch heading; all five bulk controls remain, with diff controls
+restricted to eligible files. At 5,000 lines the display uses one plain patch text
+node with an explicit explanation, limiting DOM growth. Detailed Git fragments
+retain the existing 256 KiB raw, 1 MiB presentation and 50,000-run budgets.

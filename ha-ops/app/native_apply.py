@@ -1,4 +1,5 @@
 """Native exact-patch Apply with explicit owned recovery; no startup effects."""
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -210,7 +211,7 @@ class NativeApply:
         if not self._binding_matches(ctx,record,recovery): raise GitFailure('Apply mounts changed after source check')
         operation = ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
         evidence=operation.get('evidence') or {}
-        if evidence and (evidence.get('phase') != record['phase'] or any(evidence.get(key)!=record.get(key) for key in ('binding','paths','snapshot','ref') if key in evidence)):
+        if evidence and (evidence.get('phase') != record['phase'] or any(evidence.get(key)!=record.get(key) for key in ('binding','paths','selected_directories','directory_inputs','snapshot','ref') if key in evidence)):
             raise GitFailure('Apply phase/evidence changed; obsolete worker refused')
         if record.get('ref_owned'):
             expected_ref='refs/ha-ops/native-apply/'+record['operation_id']
@@ -279,31 +280,50 @@ class NativeApply:
 
     def _capacity(self, ctx, record, sizes):
         # Both object/journal and every selected target filesystem need reserves.
-        for path in [self.w.data,self.w.git.git_dir] + [self.w.git.root / p.rsplit('/',1)[0] for p in record['paths']]:
+        for path in [self.w.data,self.w.git.git_dir] + [self.w.git.root / p.rsplit('/',1)[0] for p in record['paths']] + [self.w.git.root / p for p in record.get('selected_directories',[])]:
             while not path.exists():path=path.parent
             with directory_at(path) as fd:
                 info = os.fstatvfs(fd)
             if info.f_bavail * info.f_frsize < 8*1024*1024 + sizes*3 + len(record['parent_rows'])*max(info.f_frsize,4096)*3 or info.f_favail < (len(record['paths'])+len(record['parent_rows']))*3+32:
                 raise GitFailure('Insufficient blocks/inodes for Apply and recovery')
 
-    def review(self, ctx, selected, display=None):
+    def directory_refusal(self, path, target, restart=False):
+        if path.startswith('addon_configs/'):return 'Folder permissions cannot be applied to App folders'
+        if path == 'homeassistant/.storage' or path.startswith('homeassistant/.storage/'):return 'Folder permissions cannot be applied to Home Assistant storage'
+        if restart:return 'Folder permissions cannot be applied while Core restart is configured'
+        # Recovery reopens descriptors after a process replacement. Do not grant
+        # a mode that removes this worker's ability to read/search its target.
+        uid = os.geteuid()
+        if uid != 0:
+            groups = set(os.getgroups()) | {os.getegid()}
+            shift = 6 if target['uid'] == uid else 3 if target['gid'] in groups else 0
+            if (int(target['mode'], 8) >> shift) & 5 != 5:
+                return 'Folder permissions would prevent this worker from recovering the change'
+        return ''
+
+    def review(self, ctx, selected, display=None, selected_directories=None):
         self.clear_review()
         epoch=self.epoch;version=ctx.addon_version()
-        if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(path,str) for path in selected) or len(set(selected))!=len(selected):
-            raise GitFailure('Choose a bounded nonempty file set')
-        storage=all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
+        directories=self.w.selected_directories(selected, [] if selected_directories is None else selected_directories)
+        if not selected and not directories:raise GitFailure('Choose a bounded nonempty file or directory set')
+        if any(path.startswith('addon_configs/') or path=='homeassistant/.storage' or path.startswith('homeassistant/.storage/') for path in directories):raise GitFailure('Storage/App directory Apply is unqualified and disabled')
+        storage=bool(selected) and all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
         app=bool(len(selected)==1 and path_bytes(selected[0]).startswith(b'addon_configs/'))
+        if directories and (storage or app or any(path.startswith('addon_configs/') or path.startswith('homeassistant/.storage/') for path in selected)):raise GitFailure('Directory Apply cannot mix lifecycle policies')
         binding = self._binding(ctx)
         prepared=self.w._prepared()
         if not prepared:raise GitFailure('Prepare a native source before Apply')
         configuration=ctx.load_options();policy_target=self._policy_target(prepared,configuration)
         service_policy=self._service_policy(configuration,policy_target)
+        for path,row in directories.items():
+            reason=self.directory_refusal(path,row['before'],service_policy['restart'])
+            if reason:raise GitFailure(reason)
         if not storage and not app and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
         self.w.save._source_fresh(ctx,prepared)
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
         generation=ctx.read_state()['operation_generation']
-        if display is not None:self.w.admit_display_paths(display, selected)
+        if display is not None:self.w.admit_display_paths(display, selected + list(directories))
         preview = self.w.preview(ctx.load_options(), exact_paths=selected)
         if preview['source']!=prepared['source']:raise GitFailure('Apply source changed during review')
         rows = {row['path']:row for row in preview['patches']}
@@ -337,6 +357,9 @@ class NativeApply:
             desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
             changes={key:dict(before=current[path][key],after=value) for key,value in desired.items() if current[path] is not None and current[path][key]!=value}
             attributes.append(dict(path=path,current=self._attrs_only(current[path]),target=target,changes=changes,creation=creation,deletion=path.encode() not in tree))
+        for path,row in directories.items():
+            parent_targets[path]=row['before']
+            for ancestor in row['ancestors']:parent_targets.setdefault(ancestor,None)
         parents=self._parent_states(parent_targets)
         parent_rows=[]
         for path,target in sorted(parent_targets.items()):
@@ -344,11 +367,12 @@ class NativeApply:
             if creation and target is None:raise GitFailure('Same-source required parent metadata unavailable; Apply withheld')
             desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
             changes={key:dict(before=parents[path][key],after=value) for key,value in desired.items() if parents[path] is not None and parents[path][key]!=value}
+            if not creation and path not in directories:changes={};target=None
             # Ancestors outside the private tree bind the operation but are never mutation targets.
             if storage and path!='homeassistant/.storage' and not path.startswith('homeassistant/.storage/'):
                 if creation:raise GitFailure('Storage mount ancestor must already exist')
                 target=None;changes={}
-            parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation))
+            parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation,selected_metadata=path in directories))
         patch=b''.join(patches)
         if len(patch)>PATCH_STREAM_LIMIT: raise GitFailure(f'Raw Apply patch exceeds {PATCH_STREAM_LIMIT} bytes; select fewer files or a smaller change')
         if patch:
@@ -384,10 +408,11 @@ class NativeApply:
             self.w.check_display_review(display, selected, rows, digests)
             if self.w.display_binding(ctx.load_options(), generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
-        record=dict(app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+        if self.w.selected_directories(selected, list(directories))!=directories:raise GitFailure('Directory changed during Apply Review')
+        record=dict(selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
-        payload = dict(review_id=record['nonce'],source=prepared['source'],paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
+        payload = dict(review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
                     app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
         if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
             raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
@@ -425,6 +450,13 @@ class NativeApply:
         for row in sorted(record['parent_rows'],key=lambda row:row['path'].count('/')):
             if row['creation']:expected[row['path']]=self._mkdir_owned(ctx,record,row['path'],expected_parents=expected)
 
+    def _known_parents(self, record):
+        known=dict(record['parent_manifest'])
+        known.update({p:dict(v,identity=record['created_parents'][p]) for p,v in record.get('created_parent_states',{}).items()})
+        known.update(record.get('parent_output',{}))
+        for path in record.get('removed_parents',[]):known[path]=None
+        return known
+
     def _parent_attrs(self,ctx,record,path,attrs,recovery=False,expected=None):
         self._guard(ctx,record,recovery)
         if expected is None:expected=self._parent_states([path])[path]
@@ -435,20 +467,43 @@ class NativeApply:
                 elif recovery and record.get('rollback_disposition'):
                     self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents({path:expected}))
                 else:self._guard(ctx,record,recovery);self._expect_parents({path:expected})
+                if record.get('selected_directories'):
+                    self._expect_parents(self._known_parents(record))
                 info=os.fstat(fd)
                 if [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Parent descriptor identity changed')
+                if record.get('selected_directories'):
+                    ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+            def publish(outputs=None, value=None):
+                if not record.get('selected_directories'):return
+                if outputs is not None:
+                    record['parent_pending']=dict(path=path, identity=expected['identity'], outputs=outputs)
+                if value is not None:
+                    record.setdefault('parent_output', {})[path]=dict(value)
+                    record.pop('parent_pending',None)
+                ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
+            def readback(allowed):
+                info=os.fstat(fd)
+                value=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
+                if value['identity']!=expected['identity'] or self._attrs_only(value) not in allowed:
+                    raise GitFailure('Unrecognized directory attribute output; recovery remains fenced')
+                return value
+            check()
+            allowed=[dict(uid=attrs['uid'],gid=attrs['gid'],mode=mode) for mode in {expected['mode'],expected['mode'] & ~0o6000}]
+            publish(allowed)
             check();os.fchown(fd,attrs['uid'],attrs['gid'])
-            info=os.fstat(fd);expected=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
-            self._advance_parent(path,expected)
+            expected=readback(allowed)
+            self._advance_parent(path,expected);publish(value=expected)
+            allowed=[dict(uid=expected['uid'],gid=expected['gid'],mode=mode) for mode in {attrs['mode'],attrs['mode'] & ~0o6000}]
+            publish(allowed)
             check();os.fchmod(fd,attrs['mode'])
-            expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_parent(path,expected);check()
+            expected=readback(allowed);self._advance_parent(path,expected);publish(value=expected);check()
             if expected['mode']!=attrs['mode']:raise GitFailure('Exact parent mode is unsupported by this filesystem/runtime')
             return expected
 
     def _install_apply_parents(self,ctx,record,parents):
         for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
             if record.get('storage') and self.strict and self.strict['parents'][row['path']] is None:continue
-            if not row['creation'] and not (record['parents_ack'] and row['changes']):continue
+            if not row['creation'] and not (row.get('selected_metadata') and row['changes'] or record.get('write_policy')=='restore' and record['parents_ack'] and row['changes']):continue
             if row['creation']:
                 if self._parent_states([row['path']])[row['path']]['identity']!=record['created_parents'].get(row['path']):raise GitFailure('Unknown created parent identity')
                 attrs={key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')}
@@ -904,6 +959,8 @@ class NativeApply:
         parents=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
         for row in record['attributes']:
             if (current[row['path']] is None)!=row['creation']:raise GitFailure('Apply existence precondition changed')
+        for path,value in record.get('directory_inputs',{}).items():
+            if parents[path]!=value:raise GitFailure('Selected directory oldvalues/identity changed')
         if payload['parents_ack']:
             for row in record['parent_rows']:
                 if (parents[row['path']] is None)!=row['creation'] or any(parents[row['path']][key]!=change['before'] for key,change in row['changes'].items()):raise GitFailure('Approved parent oldvalues changed')
@@ -938,6 +995,7 @@ class NativeApply:
             self._core_boundary(ctx,record,'running',check=prewrite_readback)
         self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
         applied_inputs=self._capture(record['paths'])
+        known_files=dict(applied_inputs)
         self._guard(ctx,record)
         for row in record['attributes']:
             self._guard(ctx,record)
@@ -945,14 +1003,24 @@ class NativeApply:
             if row['deletion']:continue
             attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:original[key] for key in ('uid','gid','mode')})
             if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
-            self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=applied_inputs[row['path']])
+            known_files[row['path']]=self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=applied_inputs[row['path']])
             self._guard(ctx,record)
+        if record.get('selected_directories'):
+            known=self._capture(record['paths'])
+            if known!=known_files:raise GitFailure('Known selected-file output changed before directory write')
+            record['output']=self._public_state(known)
+            record['output_ids']={p:None if v is None else v['identity'] for p,v in known.items()}
+            self._phase(ctx,record,record['phase'])
         self._install_apply_parents(ctx,record,parents)
         self._check(review['patch'],True);self._guard(ctx,record)
         output=self._capture(record['paths'])
+        if record.get('selected_directories'):
+            if output!=known_files:raise GitFailure('Known selected-file output changed after directory write')
+            known_parents=deepcopy(self._known_parents(record))
+            self._expect_parents(known_parents)
         record['output']=self._public_state(output)
         record['output_ids']={path:None if value is None else value['identity'] for path,value in output.items()}
-        record['parent_output']=self._parent_states(parents)
+        record['parent_output']=known_parents if record.get('selected_directories') else self._parent_states(parents)
         self._phase(ctx,record,'validating')
         ctx.do_core_check();self._guard(ctx,record)
         if record['service_policy']['restart']:
@@ -968,7 +1036,7 @@ class NativeApply:
                 expected=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:change['after'] for key,change in row['changes'].items()})
                 if any(after[row['path']] is None or after[row['path']][key]!=value for key,value in expected.items()):raise GitFailure('Approved metadata changed during validation')
         parent_after=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
-        if record['parents_ack']:
+        if record['parents_ack'] or record.get('selected_directories'):
             for row in record['parent_rows']:
                 expected=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:change['after'] for key,change in row['changes'].items()})
                 if any(parent_after[row['path']] is None or parent_after[row['path']][key]!=value for key,value in expected.items()):raise GitFailure('Approved parent metadata changed during validation')
@@ -1123,6 +1191,7 @@ class NativeApply:
                 check();os.fchmod(fd,value['mode'])
                 expected['mode']=stat.S_IMODE(os.fstat(fd).st_mode);self._advance_file(path,expected);check()
                 if expected['mode']!=value['mode']:raise GitFailure('Exact file mode is unsupported by this filesystem/runtime')
+                return expected
             finally:os.close(fd)
 
     def _recovery(self,ctx,operation_id):
@@ -1197,6 +1266,8 @@ class NativeApply:
                 output=record.get('parent_output',{}).get(path)
                 allowed_attrs=[self._attrs_only(original)]
                 if output:allowed_attrs.append(self._attrs_only(output))
+                pending=record.get('parent_pending',{})
+                if pending.get('path')==path and pending.get('identity')==value['identity']:allowed_attrs.extend(pending.get('outputs',[]))
                 if self._attrs_only(value) not in allowed_attrs:raise GitFailure('Unknown changed parent attributes')
         self._guard(ctx,record,True)
         return current,before,parents,captured
@@ -1406,6 +1477,12 @@ class NativeApply:
             boot=ctx.host_boot_id();original=record['lifecycle'].get('boot_id')
             if not valid_boot_id(boot) or not valid_boot_id(original) or boot==original:raise GitFailure('Restart may still execute on this host boot; retain recovery until a verified new boot')
         current,before,parents,captured=self._recovery_inputs(ctx,record)
+        if rollback and record.get('selected_directories'):
+            # Only promote the exact states independently recognized by the
+            # original snapshot, per-syscall outputs or durable pending intent.
+            self._expect_parents(parents)
+            record['parent_output']=dict(parents)
+            record.pop('parent_pending',None)
         if rollback:
             disposition=ctx.core_disposition();self._guard(ctx,record,True)
             if record.get('storage') and disposition!='stopped':raise GitFailure('Storage rollback requires positively stopped Core')
@@ -1529,6 +1606,10 @@ class NativeApply:
         if record.get('storage_lifecycle'):proof['storage_lifecycle']=dict(record['storage_lifecycle'])
         if record.get('lifecycle'):proof['lifecycle']=dict(record['lifecycle'])
         if record.get('reboot'):proof['reboot']=dict(record['reboot'])
+        if record.get('selected_directories') and not recovery:
+            # _finish's final ownership/source guard may block after all caller
+            # readbacks. Verify exact known outputs again before completion.
+            self._expect_output(record)
         ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
         # Terminal proof is durable before retiring its sole reachable resource.
         # Failure here retains an owned ref; startup never cleans it by prefix.

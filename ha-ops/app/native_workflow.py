@@ -233,6 +233,31 @@ class NativeWorkflow:
             if not reader.admission(entry, observed):
                 raise GitFailure('File is too large')
 
+    def selected_directories(self, files, directories):
+        if (not isinstance(files, list) or not isinstance(directories, list)
+                or len(files) + len(directories) > MAX_PATHS
+                or any(not isinstance(path, str) for path in files + directories)
+                or len(set(files + directories)) != len(files + directories)):
+            raise GitFailure('Distinct bounded file and directory selections required')
+        if not directories:return {}
+        prepared = self._prepared()
+        if not prepared:raise GitFailure('Refresh Git Source first')
+        tree = self._tree(prepared['source'])
+        manifest = Manifest.parse(self.git._raw(('show', prepared['source'] + ':.ha-ops/permissions.json'))) if b'.ha-ops/permissions.json' in tree else Manifest()
+        known = {entry.path: entry for entry in manifest.entries if entry.kind == 'directory'}
+        result = {}
+        for value in directories:
+            path = path_bytes(value)
+            if refusal(path) or not self.scope.load().selected(path) or path not in known:
+                raise GitFailure('Known selected directory metadata required')
+            identity, current = self._parent_observation(path)
+            old = known[path]
+            if current is None or current == old:raise GitFailure('Directory has no confirmed attribute change')
+            def attrs(entry):return dict(uid=entry.uid, gid=entry.gid, mode=format(entry.mode, '04o'), kind='directory')
+            result[value] = dict(path=value, before=attrs(old), after=attrs(current), identity=identity,
+                                 ancestors={p.decode():self._parent_observation(p)[0] for p in _parents(path)})
+        return result
+
     def display_binding(self, options, generation, version):
         prepared = self._prepared()
         if not prepared or self.git.remote_commit(prepared['branch']) != prepared['source']:
@@ -259,16 +284,26 @@ class NativeWorkflow:
         summaries = []
         for row in payload['patches']:
             attrs = row['metadata']
-            if not row['changed'] and attrs['before'] == attrs['after'] and not any(
-                parent['before'] != parent['after'] for parent in row['parents']
-            ):
+            if not row['changed'] and not (attrs['before'] and attrs['after'] and attrs['before'] != attrs['after']):
                 continue
             kind = evidence['kind'][row['path']]
             if direction == 'apply':
                 kind = {'added': 'deleted', 'deleted': 'added'}.get(kind, kind)
-            summaries.append(dict(path=row['path'], kind=kind if row['changed'] else 'metadata', eligible=row['eligible'], reason=row['reason']))
+            shown = dict(attrs, before=attrs['after'], after=attrs['before']) if direction == 'apply' else attrs
+            summaries.append(dict(path=row['path'], entry_kind='file', metadata=shown, kind=kind if row['changed'] else 'metadata', eligible=row['eligible'], reason=row['reason']))
             details[row['path']] = {key: value for key,value in row.items() if key not in {'patch','intraline'}}
-        size = evidence['display_size']
+        for path, row in self.selected_directories([], [r['path'] for r in payload['metadata']
+                if self.scope.load().selected(r['path']) and not refusal(path_bytes(r['path'])) and r['before'] and r['after'] and r['before']['kind'] == r['after']['kind'] == 'directory' and r['before'] != r['after']]).items():
+            reason = self.apply.directory_refusal(path, row['before'], self.apply._service_policy(options, self.apply._policy_target(self._prepared(), options))['restart']) if direction == 'apply' else ''
+            eligible = not reason
+            attrs = dict(path=path, before=row['before'], after=row['after'])
+            shown = dict(attrs, before=attrs['after'], after=attrs['before']) if direction == 'apply' else attrs
+            summaries.append(dict(path=path, entry_kind='directory', kind='metadata', metadata=shown, eligible=eligible, reason=reason))
+            details[path] = dict(path=path, entry_kind='directory', metadata=attrs, parents=[], eligible=eligible, reason=reason)
+            evidence.setdefault('directories', {})[path] = row
+        if len(summaries) > MAX_PATHS:raise GitFailure('Selected path limit exceeded')
+        size = evidence['display_size'] + len(json.dumps(summaries).encode())
+        if size > MAX_RESULT:raise GitFailure('Encoded Preview result limit exceeded')
         while self.display_previews and (
             len(self.display_previews) >= 4 or sum(r['size'] for r in self.display_previews.values()) + size > MAX_RESULT
         ):
@@ -293,6 +328,11 @@ class NativeWorkflow:
             raise GitFailure(STALE_PREVIEW)
         evidence = record['evidence']
         raw = path_bytes(path)
+        if record['details'][path].get('entry_kind') == 'directory':
+            try:current=self.selected_directories([], [path])[path]
+            except (OSError, ValueError, GitFailure):raise GitFailure(STALE_PREVIEW)
+            if current != evidence.get('directories', {}).get(path):raise GitFailure(STALE_PREVIEW)
+            return
         parents = _parents(raw)
         if (_observe(self.git.root, raw) != evidence['live'][raw]
                 or any(self._parent_observation(p)[0] != evidence['parents'][p] for p in parents)
@@ -310,6 +350,7 @@ class NativeWorkflow:
         record = self.display_preview(options, generation, version, ticket, direction)
         self._check_display_path(record, path)
         saved = record['details'][path]
+        if saved.get('entry_kind') == 'directory':raise GitFailure('Directories have no content diff')
         if not saved['eligible']:
             raise GitFailure(saved['reason'])
         if 'patch' not in saved:
@@ -649,6 +690,15 @@ class NativeWorkflow:
             parent_observations[path] = identity
             if record is not None:
                 current_by_path[path] = record
+        if summary and exact_filter is None:
+            for path, entry in historical.items():
+                if entry.kind != 'directory' or refusal(path) or not selection.selected(path):continue
+                try:
+                    identity, record = self._parent_observation(path)
+                    if record is not None:
+                        parent_observations[path] = identity
+                        current_by_path[path] = record
+                except (OSError, GitFailure, ValueError):continue
         reader = NativePreview(self.git)
         result = reader.read(source, exact, reverse=direction == 'apply', summary=summary)
         metadata = []

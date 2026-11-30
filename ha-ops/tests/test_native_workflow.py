@@ -127,7 +127,7 @@ def test_directional_preview_summary_delivers_only_bound_file_detail(workflow):
     save = adapter.preview_summary({}, 1, '3.0.2', 'save')
     apply = adapter.preview_summary({}, 1, '3.0.2', 'apply')
     assert save['intent'] == 'save' and apply['intent'] == 'apply'
-    assert all(set(row) == {'path', 'kind', 'eligible', 'reason'} for row in apply['patches'])
+    assert all(set(row) == {'path', 'kind', 'entry_kind', 'metadata', 'eligible', 'reason'} for row in apply['patches'])
     assert 'metadata' not in apply and '<script>' not in json.dumps(apply)
     save_file = adapter.preview_file({}, 1, '3.0.2', save['ticket'], 'save', path)['file']
     apply_file = adapter.preview_file({}, 1, '3.0.2', apply['ticket'], 'apply', path)['file']

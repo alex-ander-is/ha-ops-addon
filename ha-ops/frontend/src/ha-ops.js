@@ -735,20 +735,21 @@ class HaOpsNativePreview extends LitElement {
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
-    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr); gap:8px; align-items:start; }
+    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr) minmax(0,auto); gap:8px; align-items:start; }
     .file-disclosure { width:40px; min-width:40px; height:40px; margin:0; padding:0; }
     .file-disclosure svg { width:24px; height:24px; fill:currentColor; }
     .file-disclosure-space { width:40px; height:40px; }
     .file-name, .file-content { min-width:0; }
-    .file-path { display:block; user-select:text; cursor:text; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .file-name { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+    .file-path { display:inline; min-width:0; flex:0 1 auto; user-select:text; cursor:text; white-space:pre-wrap; overflow-wrap:anywhere; }
     .file-row.ineligible { color:var(--ha-muted, #56616b); }
-    .file-ineligible-reason { display:block; color:var(--ha-muted, #56616b); }
+    .file-ineligible-reason { display:block; flex-basis:100%; color:var(--ha-muted, #56616b); }
     .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
     .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
     .file-row-header > vaadin-checkbox { margin-top:5px; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
-    .file-kind { color:var(--ha-muted, #56616b); padding-inline-start:6px; }
+    .file-kind { color:var(--ha-muted, #56616b); }
     .file-detail.unwrap pre { white-space:pre; overflow-wrap:normal; }
     vaadin-grid { display:block; min-width:0; width:100%; }
     vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
@@ -762,6 +763,22 @@ class HaOpsNativePreview extends LitElement {
     vaadin-confirm-dialog.folder-selection-dialog::part(content) { min-height:0; flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; }
     vaadin-confirm-dialog.folder-selection-dialog::part(header), vaadin-confirm-dialog.folder-selection-dialog::part(footer) { flex:none; }
 
+    .entry-icon { flex:none; width:18px; height:18px; fill:currentColor; vertical-align:middle; }
+    .row-metadata { grid-column:4; align-self:center; justify-self:end; text-align:right; font-size:0.85em; overflow-wrap:anywhere; }
+    .patch-heading { display:flex; align-items:center; gap:12px; font-weight:600; }
+    .raw-file-patch { min-width:0; max-height:32rem; overflow:auto; white-space:pre-wrap; scrollbar-color:#748394 #e3e8ed; scrollbar-width:auto; }
+    .unwrap .raw-file-patch { white-space:pre; }
+    .raw-file-patch::-webkit-scrollbar { width:12px; height:12px; }
+    .raw-file-patch::-webkit-scrollbar-thumb { background:#748394; border:2px solid #e3e8ed; border-radius:6px; }
+    .raw-file-patch::-webkit-scrollbar-track { background:#e3e8ed; }
+    .patch-line { display:block; min-height:1.3em; }
+    .patch-line.added { background:#e6f4e9; color:#174b2b; }
+    .patch-line.removed { background:#fce8e8; color:#6f2020; }
+    .patch-line.hunk { background:#e7eff9; color:#244569; }
+    .patch-line.header { color:#536273; font-weight:600; }
+    .patch-line ins { background:#acf0b8; text-decoration:underline; font-weight:600; }
+    .patch-line del { background:#ffbaba; text-decoration:line-through; font-weight:600; }
+    @media(max-width:600px) { .file-row-header { grid-template-columns:40px auto minmax(0,1fr); } .row-metadata { grid-column:3; justify-self:start; text-align:left; } }
     .intraline .added { background:color-mix(in srgb, var(--ha-success, #43a047) 25%, transparent); text-decoration:underline; }
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
@@ -841,47 +858,96 @@ class HaOpsNativePreview extends LitElement {
     return `${this.diffRegionPrefix}-${Array.from(path, character => character.codePointAt(0).toString(16)).join('-')}`;
   }
   fileRows() {
-    return (this.result?.patches || []).map(({path, kind, eligible = true, reason = ''}) => {
+    return (this.result?.patches || []).map(({path, kind, entry_kind = 'file', metadata, eligible = true, reason = ''}) => {
       const detail = this.fileDetails.get(path);
       const open = this.openFiles.has(path);
       const region = this.fileRegionId(path);
       return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
         <div class="file-row-header">
-          ${eligible ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
+          ${eligible && entry_kind !== 'directory' ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
             aria-label=${`${open ? 'Collapse' : 'Expand'} diff for ${path}`} aria-expanded=${String(open)} aria-controls=${region}
             @click=${() => this.expandFile(path, !this.openFiles.has(path))}>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${open ? mdiChevronDown : mdiChevronRight}></path></svg>
           </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
-          <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
+          <vaadin-checkbox aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
             @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
-          <div class="file-name"><code class="file-path" data-file-name=${path}>${path}</code>
+          <div class="file-name"><svg class="entry-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${entry_kind === 'directory' ? mdiFolder : mdiFileOutline}></path></svg><code class="file-path" data-file-name=${path}>${path}</code>
             <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>
             ${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}
           </div>
+          ${metadata?.before && metadata?.after && metadata.before.kind === metadata.after.kind && ['uid','gid','mode'].some(key => metadata.before[key] !== metadata.after[key]) ? html`<span class="row-metadata">${this.metadataText(metadata)}</span>` : nothing}
         </div>
-        ${eligible ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
+        ${eligible && entry_kind !== 'directory' ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
           ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
             <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : html`<p role="status">Loading diff…</p>`}
         </div>` : nothing}
       </section>`;
     });
   }
+  patchPresentation(file) {
+    let newline = -1;
+    for (let lines = 0; lines < 5000; lines++) {
+      newline = file.patch.indexOf('\n', newline + 1);
+      if (newline < 0) break;
+      if (lines === 4999) return {lines:[],eof:[],highlighted:false,raw:file.patch,limited:true};
+    }
+    const raw = (file.patch || '').split('\n');
+    if (raw.at(-1) === '') raw.pop();
+    const groups = new Map();
+    if (file.patch.length <= 256 * 1024 && file.intraline?.status === 'available') {
+      for (const hunk of file.intraline.hunks) {
+        const old = [], next = []; let before = [], after = [], hasBefore = false, hasAfter = false;
+        for (const run of hunk.runs) {
+          if (run.kind === 'newline') {
+            if (hasBefore) old.push(before); if (hasAfter) next.push(after);
+            before = []; after = []; hasBefore = hasAfter = false;
+          } else {
+            if (run.kind !== 'added') { before.push(run); hasBefore = true; }
+            if (run.kind !== 'removed') { after.push(run); hasAfter = true; }
+          }
+        }
+        groups.set(hunk.label, {old,next,oi:0,ni:0});
+      }
+    }
+    let group = null, remaining = null, previous = null, highlighted = false;
+    const eof = new Set(), lines = [];
+    for (const text of raw) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/.exec(text);
+      if (hunk) { group = groups.get(text); remaining = [Number(hunk[2] ?? 1),Number(hunk[4] ?? 1)]; previous = null; lines.push({text,kind:'hunk'}); continue; }
+      if (text === '\\ No newline at end of file' && remaining && previous) {
+        if (previous === '-' || previous === ' ') eof.add('Before');
+        if (previous === '+' || previous === ' ') eof.add('After');
+        previous = null; continue;
+      }
+      const prefix = text[0];
+      if (remaining && remaining.some(value => value > 0) && [' ','+','-'].includes(prefix)) {
+        const before = prefix !== '+', after = prefix !== '-';
+        if (before) remaining[0]--; if (after) remaining[1]--;
+        if (remaining.some(value => value < 0)) { remaining = null; group = null; }
+        let runs;
+        if (group) {
+          const old = before ? group.old[group.oi++] : null, next = after ? group.next[group.ni++] : null;
+          const exact = value => value && value.map(run => run.text).join('') === text.slice(1);
+          if ((!before || exact(old)) && (!after || exact(next))) runs = prefix === ' ' ? undefined : prefix === '-' ? old : next;
+          else group = null;
+        }
+        if (runs?.some(run => run.kind !== 'context')) highlighted = true;
+        lines.push({text,kind:prefix === '+' ? 'added' : prefix === '-' ? 'removed' : 'context',runs}); previous = remaining ? prefix : null;
+      } else { lines.push({text,kind:'header'}); previous = null; remaining = null; group = null; }
+    }
+    return {lines,eof:[...eof],highlighted};
+  }
   fileDetailTemplate(file) {
-    const unwrap = this.unwrappedFiles.has(file.path);
+    const unwrap = this.unwrappedFiles.has(file.path), display = this.patchPresentation(file);
     return html`<div class=${unwrap ? 'file-detail unwrap' : 'file-detail'}>
-      <vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button>
-      <p>${this.metadataText(file.metadata)}</p>
-      <vaadin-details><vaadin-details-summary slot="summary">Associated parent metadata (observation only)</vaadin-details-summary>
-        ${(file.parents || []).map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}
-      </vaadin-details>
-      <p class="muted">${file.intraline?.reason || 'Intraline display unavailable; inspect raw Git patch.'}</p>
-      ${file.intraline?.status === 'available' ? html`<p class="fragment-key">Git fragments: <ins>added</ins>, <del>removed</del>. Background and decoration also mark whitespace changes.</p>
-        <pre class="intraline" aria-label="Git intraline fragments">${file.intraline.hunks.map(hunk => html`<span class="hunk-label">${hunk.label}</span>${hunk.runs.map(run => run.kind === 'added' ? html`<ins class="added" aria-label="Added text">${run.text}</ins>` : run.kind === 'removed' ? html`<del class="removed" aria-label="Removed text">${run.text}</del>` : run.text)}`)}</pre>` : nothing}
-      <vaadin-details class="raw-file-patch"><vaadin-details-summary slot="summary">Raw Git patch: ${file.path}</vaadin-details-summary><pre class=${unwrap ? 'unwrap' : ''}>${file.patch || 'No content patch.'}</pre></vaadin-details>
+      <div class="patch-heading"><span>Git patch</span><vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button></div>
+      ${file.patch && !display.highlighted ? html`<p class="muted">${display.limited ? 'Detailed highlighting is unavailable for this many lines; the exact Git patch is shown as plain text.' : file.patch.length > 256 * 1024 ? 'Detailed highlighting is unavailable for this large change.' : 'Detailed highlighting is unavailable for this change; line colors show the Git patch.'}</p>` : nothing}
+      ${display.eof.length ? html`<p class="eof-note">The last line has no ending line break in: ${display.eof.join(' and ')}.</p>` : nothing}
+      <pre class="raw-file-patch" tabindex="0" aria-label="Git patch, scroll horizontally and vertically"><code>${display.raw || (display.lines.length ? display.lines.map(line => html`<span class=${`patch-line ${line.kind}`} aria-label=${line.kind === 'added' ? 'Added line' : line.kind === 'removed' ? 'Removed line' : nothing}>${line.runs ? html`${line.text[0]}${line.runs.map(run => run.kind === 'added' ? html`<ins>${run.text}</ins>` : run.kind === 'removed' ? html`<del>${run.text}</del>` : run.text)}` : line.text || ' '}</span>`) : 'No content patch.')}</code></pre>
     </div>`;
   }
   expandFile(path, open) {
-    if (!this.result || this.openFiles.has(path) === open || !this.result.patches.some(row => row.path === path && row.eligible !== false)) return;
+    if (!this.result || this.openFiles.has(path) === open || !this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory')) return;
     const paths = new Set(this.openFiles);
     if (open) paths.add(path); else paths.delete(path);
     this.openFiles = paths;
@@ -889,7 +955,7 @@ class HaOpsNativePreview extends LitElement {
     else this.cancelFile(path);
   }
   expandAllFiles(open) {
-    const paths = this.result.patches.filter(row => row.eligible !== false).map(row => row.path);
+    const paths = this.result.patches.filter(row => row.eligible !== false && row.entry_kind !== 'directory').map(row => row.path);
     this.openFiles = new Set(open ? paths : []);
     if (open) for (const path of paths) this.loadFile(path);
     else for (const path of paths) this.cancelFile(path);
@@ -989,7 +1055,7 @@ class HaOpsNativePreview extends LitElement {
   loadFile(path, retry = false) {
     const display = this.result;
     const old = this.fileDetails.get(path);
-    if (!display?.ticket || !display.patches.some(row => row.path === path && row.eligible !== false) || old && (!retry || !old.error)) return;
+    if (!display?.ticket || !display.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory') || old && (!retry || !old.error)) return;
     const request = {};
     this.fileDetails = new Map(this.fileDetails).set(path, {request});
     const current = () => this.result === display && this.fileDetails.get(path)?.request === request;
@@ -1313,7 +1379,7 @@ class HaOpsNativePreview extends LitElement {
     this.pending = true; this.saveReview = null; this.saveMessage = ''; this.error = '';
     this.parentsAck = false; this.scopeAck = false;
     try {
-      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false)),subject:this.saveSubject,
+      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory')),selected_directories:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind === 'directory')),subject:this.saveSubject,
         ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) {
         this.saveReview = value?.native_result?.review_id ? value.native_result : null;
@@ -1404,7 +1470,7 @@ class HaOpsNativePreview extends LitElement {
     const epoch = this.displayEpoch, result = this.result;
     this.pending = true; this.applyReview = null; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.error = '';
     try {
-      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false)),
+      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory')),selected_directories:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind === 'directory')),
         ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) this.applyReview = value?.native_result?.review_id ? value.native_result : null;
     } catch (error) { this.error = error.message; } finally { this.pending = false; }
@@ -1459,9 +1525,9 @@ class HaOpsNativePreview extends LitElement {
     const review = this.applyReview, operation = showRecovery ? this.config?.apply_operation : null; const restore=review?.write_policy==='restore';
     return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
       ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
-        <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Separate parent attribute group</h4><pre>${this.applyAttributesText(review.parent_changes)}</pre>
-        <vaadin-checkbox label="Approve displayed parent attribute deltas and required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>
-        <vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>
+        <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Selected directory and required creation attributes</h4><pre>${this.applyAttributesText(restore ? review.parent_changes : review.parent_changes.filter(row => row.creation || row.selected_metadata))}</pre>
+        ${review.parent_required || restore ? html`<vaadin-checkbox label="Approve required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
+        ${review.attributes.length || restore ? html`<vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <p>Backup admission: ${review.backup_status}</p>
         ${review.backup_warning ? html`<vaadin-checkbox .label=${restore ? 'Continue without a fresh backup for this exact Restore' : 'Continue without a fresh backup for this reviewed Apply'} .checked=${this.applyBackupAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyBackupAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button>
@@ -1487,9 +1553,9 @@ class HaOpsNativePreview extends LitElement {
       ${review ? html`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code>${review.source}</code>, branch <code>${review.branch}</code></p><p>Commit subject: ${review.subject}</p>
         <p>Only these selected files and the exact reviewed controls enter Git. Save never writes live Home Assistant files.</p>
         ${review.files.map(file => html`<vaadin-details opened><vaadin-details-summary slot="summary">${file.path}</vaadin-details-summary><p>${this.metadataText(file.metadata)}</p><pre>${file.patch || 'No content patch; file attributes are reviewed above.'}</pre></vaadin-details>`)}
-        <h4>Shared parent metadata changes</h4><p>These directory attributes are shared history observations, separate from file choices.</p>
+        <h4>Selected directory metadata</h4>${(review.selected_directories || []).map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}<h4>Required creation metadata</h4>
         ${review.parent_changes.map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}
-        ${review.parent_changes.length || review.parent_required ? html`<vaadin-checkbox label="Include these shared parent attributes" .checked=${this.parentsAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('parents',event.target.checked,event.target)}></vaadin-checkbox><p>${review.parent_required ? 'Required: selected files need new parent records.' : 'Optional: leaving unchecked preserves historical parent attributes.'}</p>` : html`<p>No parent attribute changes.</p>`}
+        ${review.parent_required ? html`<vaadin-checkbox label="Include required new parent attributes" .checked=${this.parentsAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('parents',event.target.checked,event.target)}></vaadin-checkbox><p>${review.parent_required ? 'Required: selected files need new parent records.' : 'Optional: leaving unchecked preserves historical parent attributes.'}</p>` : html`<p>No required new parent attributes.</p>`}
         ${review.scope_changed ? html`<h4>Atomic folder configuration and index-only exclusions</h4><p>These removals leave live files untouched.</p>${review.exclusions.map(path => html`<p>Remove from Git index: <code>${path}</code></p>`)}
           <vaadin-checkbox label="Approve this complete folder/control and exclusion group" .checked=${this.scopeAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('scope',event.target.checked,event.target)}></vaadin-checkbox>
           <vaadin-details><vaadin-details-summary slot="summary">Exact folder control before / after</vaadin-details-summary><pre>${review.previous_scope_document || 'No previous control document.'}</pre><pre>${review.scope_document}</pre></vaadin-details>` : nothing}
@@ -1594,21 +1660,22 @@ class HaOpsNativePreview extends LitElement {
     if (this.mode === 'history') return html`<h2>Git History</h2>${this.historyTemplate(blocked)}${this.applyTemplate(blocked, false)}
       ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}`;
     const files = this.result?.patches || [];
-    const allUnwrapped = files.length > 0 && files.every(row => this.unwrappedFiles.has(row.path));
+    const diffFiles = files.filter(row => row.entry_kind !== 'directory' && row.eligible !== false);
+    const allUnwrapped = diffFiles.length > 0 && diffFiles.every(row => this.unwrappedFiles.has(row.path));
     return html`<h2>Change List</h2>
       ${this.pending && !this.result ? html`<p role="status">Working…</p>` : nothing}
       ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}
       ${this.result ? html`<section data-testid="native-result">
         <div class="actions">
-          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : files.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : diffFiles.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(true)}>Select All</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(false)}>Select None</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
         </div>
         <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
-        <p role="status" data-testid="native-selected-count">Selected files: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</p>
-        ${files.length ? this.fileRows() : html`<p>No file changes found.</p>`}
+        <p role="status" data-testid="native-selected-count">Selected entries: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</p>
+        ${files.length ? this.fileRows() : html`<p>No confirmed changes found.</p>`}
         <vaadin-details><vaadin-details-summary slot="summary">Preview source and diagnostics</vaadin-details-summary>
           <p>Source: <code>${this.result.source}</code></p><p>${this.result.normalization}</p>
           ${this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`)}

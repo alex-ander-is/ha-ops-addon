@@ -107,8 +107,14 @@ async (page) => {
     check(intents.join(',') === 'save,apply', 'Each action sends its own Preview direction');
     check(await changes.getByTestId('native-review-save').count() === 0, 'Apply Preview only shows Apply actions');
     await row.getByRole('button', {name: 'Expand diff for ' + path, exact: true}).click();
-    await row.getByText('Raw Git patch:', {exact: false}).waitFor();
-    check((await row.innerText()).includes('UID'), 'Expandable file detail includes numeric metadata');
+    const patchView = row.locator('pre.raw-file-patch');
+    await patchView.waitFor({state:'visible'});
+    const patchText = await patchView.innerText();
+    check(patchText.includes('diff --git b/' + path + ' a/' + path) && /^@@ /m.test(patchText) && /^[+-][^+-]/m.test(patchText),
+      'Expanded file shows its actual Git patch and changed hunk lines');
+    const metadata = row.locator('.row-metadata');
+    if (await metadata.count()) check(/before UID \d+, GID \d+, mode [0-7]{4} → UID \d+, GID \d+, mode [0-7]{4}/.test(await metadata.innerText()),
+      'Known collapsed metadata shows full numeric before and after');
     const detailRequests = requests.filter(request => request.url.includes('/native-preview-file'));
     check(detailRequests.length === 1 && detailRequests[0].url.includes('path=homeassistant%2Fconfiguration.yaml'),
       'Expanding one row loads only that file');

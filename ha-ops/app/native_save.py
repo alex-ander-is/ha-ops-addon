@@ -84,7 +84,7 @@ class NativeSave:
             result[path] = [observed, content_hash]
         return result
 
-    def _build(self, options, selected, subject, generation, version, display=None):
+    def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None):
         w, g = self.workflow, self.workflow.git
         if (not isinstance(selected, list) or len(selected) > 2000 or any(not isinstance(p, str) for p in selected)
                 or len(set(selected)) != len(selected)):
@@ -92,9 +92,10 @@ class NativeSave:
         if (not isinstance(subject, str) or not subject.strip() or len(subject.encode()) > 240
                 or any(ord(c) < 32 or ord(c) == 127 for c in subject)):
             raise GitFailure('A single bounded commit subject is required')
+        directories = w.selected_directories(selected, [] if selected_directories is None else selected_directories)
         prepared = w._prepared()
         if display is not None:
-            w.admit_display_paths(display, selected)
+            w.admit_display_paths(display, selected + list(directories))
         w.admit_files(selected)
         live_before = self._live(selected)
         evidence = {}
@@ -167,10 +168,12 @@ class NativeSave:
                 old_files[path] = Record(path, 'file', current['uid'], current['gid'], int(current['mode'], 8))
         required = set().union(*(_parents(path) for path in old_files)) if old_files else set()
         current_parents = {r['path'].encode(): r for row in files for r in row['parents']}
+        current_parents.update({path.encode():row for path,row in directories.items()})
+        if any(path.encode() not in required for path in directories):raise GitFailure('Selected directory is outside retained manifest closure')
         changes = []
         for path in sorted(required & set(current_parents)):
             row = current_parents[path]
-            if row['after'] is not None and row['after'] != row['before']:
+            if path.decode() in directories or path not in historical:
                 changes.append(row)
         missing = [p for p in required if p not in historical]
         def compose(acknowledged):
@@ -178,7 +181,7 @@ class NativeSave:
             for path in required:
                 prior = historical.get(path)
                 observation = current_parents.get(path, {}).get('after')
-                if acknowledged and observation:
+                if (path.decode() in directories or acknowledged and prior is None) and observation:
                     entries[path] = Record(path, 'directory', observation['uid'], observation['gid'], int(observation['mode'], 8))
                 elif prior is not None:
                     entries[path] = prior
@@ -190,7 +193,7 @@ class NativeSave:
             raise GitFailure('Required parent metadata unavailable; Save withheld')
         scope_raw = w._read_file(w.data, b'selection.json')
         public = dict(source=source, branch=prepared['branch'], subject=subject.strip(), files=files,
-                      parent_changes=changes, parent_required=bool(missing), scope_changed=scope_raw != previous_scope_raw,
+                      selected_directories=list(directories.values()), parent_changes=[row for row in changes if row['path'] not in directories], parent_required=bool(missing), scope_changed=scope_raw != previous_scope_raw,
                       previous_scope_document=previous_scope_raw.decode() if previous_scope_raw else None,
                       previous_permissions=manifest_raw.decode() if manifest_raw else None,
                       scope_document=scope_raw.decode(), exclusions=[os.fsdecode(p) for p in exclusions],
@@ -198,24 +201,25 @@ class NativeSave:
                       permissions_with_parents=included.decode(), generation=generation)
         if len(json.dumps(public).encode()) > MAX_REVIEW:
             raise GitFailure('Save review limit exceeded; select fewer files or a smaller change')
-        bound = dict(public=public, prepared=prepared, scope=scope_raw, live=live,
+        bound = dict(public=public, prepared=prepared, scope=scope_raw, live=live, directories=directories,
                      index=digest(w._index()), version=version)
         signature = digest(json.dumps(bound, sort_keys=True, default=lambda v: v.decode() if isinstance(v, bytes) else v).encode())
+        if w.selected_directories(selected, list(directories)) != directories:raise GitFailure('Directory changed during Save review')
         if self._live(selected) != live:
             raise GitFailure('Selected input changed during Save review')
         if display is not None:
             w.check_display_review(display, selected, rows, evidence['digests'])
             if w.display_binding(options, generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
-        return dict(public=public, signature=signature, selected=selected, subject=subject.strip(),
+        return dict(public=public, signature=signature, selected=selected, selected_directories=list(directories), directories=directories, subject=subject.strip(),
                     scope=scope_raw, permissions=(preserved, included), expected=expected, source_tree=tree,
                     prepared=prepared, live=live, generation=generation, version=version)
 
-    def review(self, options, selected, subject, generation, version, display=None):
+    def review(self, options, selected, subject, generation, version, display=None, selected_directories=None):
         self.clear_review()
         epoch = self.epoch
         args = (options, selected, subject, generation, version)
-        record = self._build(*args, display=display) if display is not None else self._build(*args)
+        record = self._build(*args, display=display, selected_directories=selected_directories)
         if self.epoch != epoch:
             raise GitFailure("Save review expired during inspection")
         record['nonce'] = secrets.token_urlsafe(32)
@@ -271,6 +275,18 @@ class NativeSave:
     def _bound_route(self, prepared, remote, branch):
         if (remote, branch) != (prepared['remote'], prepared['branch']):
             raise GitFailure('Publication transport differs from reviewed remote/branch; Save withheld')
+
+    def _expect_directory_witnesses(self, record):
+        # Final local evidence only: source and route have already passed their
+        # last blocking checks. Do not introduce another Git wait here.
+        w = self.workflow
+        for path, value in record['directories'].items():
+            if (w._parent_observation(path_bytes(path))[0] != value['identity']
+                    or any(w._parent_observation(path_bytes(parent))[0] != identity
+                           for parent, identity in value['ancestors'].items())):
+                raise GitFailure('Selected directory changed before publication; Review Save again')
+        if w._read_file(w.data, b'selection.json') != record['scope']:
+            raise GitFailure('Reviewed scope changed before publication; Review Save again')
 
     def _source_fresh(self, ctx, prepared, finalized=None):
         """Check fresh configuration and only the operation's known source states."""
@@ -329,7 +345,7 @@ class NativeSave:
         if review['parent_required'] and not payload['parents_ack'] or review['scope_changed'] and not payload['scope_ack']:
             raise GitFailure('Required parent/folder control group must be explicitly reviewed')
         generation = ctx.read_state().get('operation_generation')
-        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version())
+        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version(), selected_directories=record['selected_directories'])
         if current['signature'] != record['signature']:
             raise GitFailure('Reviewed input changed; Review Save again')
         self._source_fresh(ctx, record['prepared'])
@@ -339,6 +355,7 @@ class NativeSave:
                 raise GitFailure('Remote changed; Refresh and review again')
         self._source_fresh(ctx, record['prepared'])
         # Network latency must not create an unchecked selected-input gap.
+        if self.workflow.selected_directories(record['selected'], record['selected_directories']) != record['directories']:raise GitFailure('Directory changed before Save')
         if self._live(record['selected']) != record['live']:
             raise GitFailure('Selected input changed before Save')
         w, g = self.workflow, self.workflow.git
@@ -380,6 +397,7 @@ class NativeSave:
                 patch = g._raw(('diff', '--cached') + options_diff + (review['source'], '--', row['path']), patch_io_limit=PATCH_STREAM_LIMIT).decode('utf-8', 'replace')
                 if patch != row['patch']:
                     raise GitFailure('Staged patch differs from displayed review; Save withheld')
+            if w.selected_directories(record['selected'], record['selected_directories']) != record['directories']:raise GitFailure('Selected directory changed during staging')
             if self._live(record['selected']) != record['live'] or w._read_file(w.data, b'selection.json') != record['scope']:
                 raise GitFailure('Reviewed live/scope input changed during staging')
             if tree == g._raw(('rev-parse', review['source'] + '^{tree}')).strip().decode():
@@ -401,14 +419,19 @@ class NativeSave:
                     raise GitFailure('Remote changed before publication; Save withheld')
                 self._source_fresh(ctx, record['prepared'])
                 if (self._index_entries(record['prepared']['skip']) != expected
+                        or w.selected_directories(record['selected'], record['selected_directories']) != record['directories']
                         or self._live(record['selected']) != record['live'] or w._read_file(w.data, b'selection.json') != record['scope']):
                     raise GitFailure('Reviewed input/index changed before publication')
                 evidence['phase'] = 'pushing'
                 self._operation(ctx, dict(evidence))
                 self._source_fresh(ctx, record['prepared'])
-                pushing = True
+                pushing = not bool(record['selected_directories'])
                 self._owner(ctx, evidence)
                 self._bound_route(record['prepared'], remote, branch)
+                if record['selected_directories']:
+                    self._expect_directory_witnesses(record)
+                    self._owner(ctx, evidence)
+                    pushing = True
                 g.publish_child(remote, branch, review['source'], commit, transport, identity)
                 self.checkpoint('published')
                 self._bound_route(record['prepared'], remote, branch)
