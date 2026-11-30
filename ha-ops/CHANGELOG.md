@@ -2,6 +2,17 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.8
+
+- Keep oversized files visible but unselectable in Change List.
+- Keep Tracked Structure folder selection independent of file and aggregate patch sizes.
+- Apply the 8 MiB file limit in HA to Git and Git to HA, with a disabled checkbox and File is too large.
+- Discover changes without eager patches and load eligible diffs on demand, so an aggregate patch above 8 MiB does not block the list.
+- Keep selected large reviews on HTTP and preserve file admission, freshness, capacity and exact rollback checks.
+- Show observed file and recursive folder sizes in B/KB/MB/GB.
+- Render Include and Exclude as headings with monospaced paths on separate lines, and scroll long folder confirmation content within the viewport.
+- Explain how Refresh Git Source loads repository ignore rules without writing live Home Assistant files.
+
 ## 3.0.6
 
 Keep Tracked Structure readable while browsing and refreshing folders
