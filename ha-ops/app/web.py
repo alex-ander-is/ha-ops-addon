@@ -765,7 +765,18 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
                     **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {})})
             # Display payload belongs only to this response, never durable approval state.
-            return command_result(True, native_result=result, **_snapshot_payload(ctx))
+            response = command_result(True, native_result=result, **_snapshot_payload(ctx))
+            if command in {'native_preview', 'native_review_save', 'native_review_apply'}:
+                from native_git import PATCH_RESULT_LIMIT
+                encoded = 0
+                for part in json.JSONEncoder().iterencode(response):
+                    encoded += len(part.encode())
+                    if encoded > PATCH_RESULT_LIMIT:
+                        workflow.save.clear_review(); workflow.apply.clear_review()
+                        if result.get('ticket'):
+                            workflow.display_previews.pop(result['ticket'], None)
+                        raise RuntimeError(f'Encoded display response exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+            return response
         except Exception as error:
             current = ctx.read_state()
             operation = current.get("active_operation") or {}
@@ -829,7 +840,7 @@ def ingress_route(path, *endpoints):
 
 GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = ("/__dev_harness__/tree-scenario", "/native-apply-logs",
+POST_ENDPOINTS = ("/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",

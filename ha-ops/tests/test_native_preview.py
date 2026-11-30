@@ -243,7 +243,7 @@ def test_output_limit_withholds_result(fixture):
     path = 'homeassistant/configuration.yaml'
     line = b'x' * 79 + b'\n'
     (root / path).write_bytes(line * (native_preview.PATCH_LIMIT // len(line) + 1))
-    with pytest.raises(native_preview.GitOutputLimit, match=str(native_preview.PATCH_LIMIT)):
+    with pytest.raises(native_preview.PreviewFailure, match='File is too large'):
         reader.read(source, [path])
 
 
@@ -263,7 +263,7 @@ def test_surrogate_path_is_reversible_in_nul_git_framing(fixture):
     def raw(command, **kwargs):
         calls.append(command)
         if command[0] == 'cat-file':
-            return b'commit\n'
+            return b'4\n' if command[1] == '-s' else b'commit\n'
         if command[0] == 'ls-tree':
             return b'100644 blob ' + oid + b'\t' + path + b'\0'
         if command[0] == 'ls-files':
@@ -272,7 +272,7 @@ def test_surrogate_path_is_reversible_in_nul_git_framing(fixture):
     # The host filesystem cannot create this POSIX name; exercise exact framing
     # with observed metadata injected, matching the existing native path proofs.
     with mock.patch.object(repo, '_raw', side_effect=raw), mock.patch.object(repo, '_validate_metadata'), \
-            mock.patch.object(native_preview, '_observe', return_value=(('identity',), True)):
+            mock.patch.object(native_preview, '_observe', return_value=(((1,2,0o100644,1,1,4,1,1),), True)):
         result = reader.read(source, [path])
     assert result.paths == (path,) and result.patches[0].patch == b'raw binary patch\x00\xff'
     assert all(os.fsencode(command[-1]) == path for command in calls if command[0] in ('ls-tree', 'ls-files', 'diff'))
@@ -328,7 +328,7 @@ def test_aggregate_patch_limit_withholds_result(fixture):
         if 'diff' in command:
             return b'x' * (5 * 1024 * 1024)
         return original(command,*args,**kwargs)
-    with mock.patch.object(repo,'_raw',output):
+    with mock.patch.object(repo,'_raw',output), mock.patch.object(native_preview,'PATCH_STREAM_LIMIT',8*1024*1024):
         with pytest.raises(PreviewFailure,match='Aggregate'):
             reader.read(source,['homeassistant/configuration.yaml','homeassistant/tracked-binary'])
 

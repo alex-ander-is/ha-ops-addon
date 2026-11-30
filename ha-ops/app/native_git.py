@@ -25,6 +25,8 @@ class GitFailure(RuntimeError):
 # Raw patches and their JSON representation are separate contracts.
 PATCH_LIMIT = 8 * 1024 * 1024
 PATCH_RESULT_LIMIT = 64 * 1024 * 1024
+FILE_CONTENT_LIMIT = PATCH_LIMIT
+PATCH_STREAM_LIMIT = PATCH_RESULT_LIMIT
 PATCH_DIFF_OPTIONS = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
                       '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
 
@@ -93,7 +95,7 @@ class NativeGit:
         patch_input = False
         patch_output = False
         if patch_io_limit is not None:
-            if type(patch_io_limit) is not int or not 0 < patch_io_limit <= PATCH_LIMIT or blob_io_limit is not None:
+            if type(patch_io_limit) is not int or not 0 < patch_io_limit <= PATCH_STREAM_LIMIT or blob_io_limit is not None:
                 raise GitFailure('Trusted bounded patch command required')
             parts = tuple(command)
             if framed and parts[:2] == ('-C', str(self.root)):
@@ -109,7 +111,7 @@ class NativeGit:
             patch_input = parts in (('apply', '--binary', '-'), ('apply', '--check', '--binary', '-'),
                                     ('apply', '--check', '--binary', '--reverse', '-'),
                                     ('apply', '--numstat', '-z', '--binary', '-'))
-            for prefix in (('diff',), ('diff', '-R'), ('diff', '--no-index'), ('diff', '--no-index', '-R')):
+            for prefix in (('diff',), ('diff', '--cached'), ('diff', '-R'), ('diff', '--no-index'), ('diff', '--no-index', '-R')):
                 if parts[:len(prefix)+len(PATCH_DIFF_OPTIONS)] != prefix + PATCH_DIFF_OPTIONS:
                     continue
                 tail = parts[len(prefix)+len(PATCH_DIFF_OPTIONS):]
@@ -186,29 +188,34 @@ class NativeGit:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            except PermissionError as error:
+            except OSError as error:
                 cleanup_failure = error
                 # A denied group signal does not establish helper cleanup.
                 # Still attempt to terminate/reap this verified direct child.
-                if process.poll() is None:
-                    try:
+                try:
+                    if process.poll() is None:
                         process.kill()
-                    except OSError:
-                        pass
+                except OSError:
+                    pass
             try:
                 process.wait(timeout=1)
-            except subprocess.TimeoutExpired as error:
+            except (subprocess.TimeoutExpired, OSError) as error:
                 cleanup_failure = error
             finally:
-                process.stdout.close()
-                process.stderr.close()
+                for stream in (process.stdout, process.stderr):
+                    try:
+                        stream.close()
+                    except OSError as error:
+                        cleanup_failure = error
             if cleanup_failure is not None:
                 diagnostic = b'Owned process-group cleanup unverified'
                 if isinstance(primary_failure, GitFailure):
                     primary_failure.stderr += b'\n' + diagnostic
                     primary_failure.cleanup_unverified = True
                 else:
-                    raise GitFailure('Git process-group cleanup unverified', diagnostic) from cleanup_failure
+                    failure = GitFailure('Git process-group cleanup unverified', diagnostic)
+                    failure.cleanup_unverified = True
+                    raise failure from cleanup_failure
 
     def _validate_metadata(self, deadline=None):
         try:

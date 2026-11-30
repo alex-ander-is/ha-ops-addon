@@ -27,6 +27,7 @@ def test_directional_review_rejects_replaced_reverse_patch(apply_fixture):
     ctx, workflow, root, _, _ = apply_fixture
     path = 'homeassistant/configuration.yaml'
     preview = command(ctx, 'native_preview', {'direction': 'apply'})['native_result']
+    workflow.preview_file(ctx.load_options(),ctx.read_state()['operation_generation'],ctx.addon_version(),preview['ticket'],'apply',path)
     raw = workflow.git._raw
 
     def changed(command_args, **kwargs):
@@ -449,7 +450,7 @@ def test_source_creation_blob_size_is_bounded_before_effect(creation_fixture):
         if args[:2]==('cat-file','-s'):return (str(BLOB_LIMIT+1)+'\n').encode()
         return raw(args,**kwargs)
     with mock.patch.object(w.git,'_raw',huge):result=command(ctx,'native_review_apply',{'selected':selected})
-    assert not result['ok'] and 'budget' in result['message']
+    assert not result['ok'] and result['message']=='File is too large'
     assert not (root/'homeassistant/new-parent').exists() and not calls
 
 
@@ -2043,7 +2044,7 @@ def test_large_public_patch_failed_validation_restart_exact_rollback(apply_fixtu
     import time
     from app_context import AppContext
     from native_workflow import NativeWorkflow
-    from native_git import PATCH_LIMIT
+    from native_git import PATCH_LIMIT,PATCH_STREAM_LIMIT
     ctx,w,root,remote,calls=apply_fixture
     source=remote.parent/'source'
     paths=['homeassistant/configuration.yaml','homeassistant/nested/bulk.yaml']
@@ -2059,19 +2060,10 @@ def test_large_public_patch_failed_validation_restart_exact_rollback(apply_fixtu
     git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
     index=w._index();neighbor=root/'homeassistant/new.yaml';neighbor_before=neighbor.read_bytes()
     started=time.monotonic();preview=command(ctx,'native_preview')
-    if raw_target>PATCH_LIMIT:
-        assert not preview['ok'] and str(PATCH_LIMIT) in preview['message']
-        refused=command(ctx,'native_review_apply',{'selected':paths})
-        assert not refused['ok'] and str(PATCH_LIMIT) in refused['message']
-        assert w.apply.reviewed is None and ctx.read_state()['active_operation'] is None
-        assert w._index()==index and neighbor.read_bytes()==neighbor_before
-        for path in paths:assert (root/path).read_bytes()==before[path][0]
-        assert not w.git._raw(('for-each-ref','--format=%(refname)','refs/ha-ops/native-apply/'))
-        return
     assert preview['ok'],preview.get('message')
     preview_seconds=time.monotonic()-started
     raw=sum(len(p['patch'].encode()) for p in preview['native_result']['patches'])
-    assert 1_560_000 < raw < PATCH_LIMIT
+    assert 1_560_000 < raw < PATCH_STREAM_LIMIT
     if raw_target>2_000_000:assert raw>PATCH_LIMIT*.95
     assert all(p['intraline']['status']=='unavailable' for p in preview['native_result']['patches'] if p['path'] in paths)
     started=time.monotonic();review=command(ctx,'native_review_apply',{'selected':paths})

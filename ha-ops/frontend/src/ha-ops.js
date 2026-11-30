@@ -735,6 +735,10 @@ class HaOpsNativePreview extends LitElement {
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; align-items:start; padding-block:4px; }
+    .file-row.ineligible { color:var(--ha-muted, #56616b); }
+    .file-ineligible-reason { display:block; color:var(--ha-muted, #56616b); }
+    .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
+    .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
     .file-row > vaadin-checkbox { margin-top:5px; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
@@ -809,7 +813,8 @@ class HaOpsNativePreview extends LitElement {
   disconnectedCallback() { this.recoveryAction=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
-    const exists = this.result?.patches?.some(file => file.path === path);
+    const exists = this.result?.patches?.some(file => file.path === path && file.eligible !== false);
+    if (!exists && this.selectedFiles.has(path)) this.selectedFiles = new Set([...this.selectedFiles].filter(value => value !== path));
     if (this.fileChoiceBlocked() || !exists) {
       if (checkbox) checkbox.checked = this.selectedFiles.has(path);
       return;
@@ -824,14 +829,14 @@ class HaOpsNativePreview extends LitElement {
     return `before ${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
   }
   fileRows() {
-    return (this.result?.patches || []).map(({path, kind}) => {
+    return (this.result?.patches || []).map(({path, kind, eligible = true, reason = ''}) => {
       const detail = this.fileDetails.get(path);
-      return html`<section class="file-row" data-file-path=${path}>
-        <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked()}
+      return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
+        <vaadin-checkbox aria-label=${`Include preview file ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
           @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
         <vaadin-details .opened=${live(this.openFiles.has(path))} @opened-changed=${event => this.expandFile(path, event.detail.value)}>
-          <vaadin-details-summary slot="summary"><code>${path}</code> <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span></vaadin-details-summary>
-          ${detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
+          <vaadin-details-summary slot="summary"><code>${path}</code> <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}</vaadin-details-summary>
+          ${!eligible ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
             <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : this.openFiles.has(path) ? html`<p role="status">Loading diff…</p>` : nothing}
         </vaadin-details>
       </section>`;
@@ -852,7 +857,7 @@ class HaOpsNativePreview extends LitElement {
     </div>`;
   }
   expandFile(path, open) {
-    if (!this.result || this.openFiles.has(path) === open) return;
+    if (!this.result || this.openFiles.has(path) === open || !this.result.patches.some(row => row.path === path && row.eligible !== false)) return;
     const paths = new Set(this.openFiles);
     if (open) paths.add(path); else paths.delete(path);
     this.openFiles = paths;
@@ -860,14 +865,14 @@ class HaOpsNativePreview extends LitElement {
     else this.cancelFile(path);
   }
   expandAllFiles(open) {
-    const paths = this.result.patches.map(row => row.path);
+    const paths = this.result.patches.filter(row => row.eligible !== false).map(row => row.path);
     this.openFiles = new Set(open ? paths : []);
     if (open) for (const path of paths) this.loadFile(path);
     else for (const path of paths) this.cancelFile(path);
   }
   selectAllFiles(selected) {
     if (this.fileChoiceBlocked()) return;
-    this.selectedFiles = new Set(selected ? this.result.patches.map(row => row.path) : []);
+    this.selectedFiles = new Set(selected ? this.result.patches.filter(row => row.eligible !== false).map(row => row.path) : []);
     this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
   }
   wrapFile(path, wrapped) {
@@ -877,8 +882,7 @@ class HaOpsNativePreview extends LitElement {
   }
   cancelFile(path) {
     const request = this.fileDetails.get(path)?.request;
-    if (!request) return;
-    request.controller?.abort();
+    request?.controller?.abort();
     const details = new Map(this.fileDetails);
     details.delete(path);
     this.fileDetails = details;
@@ -905,7 +909,7 @@ class HaOpsNativePreview extends LitElement {
   loadFile(path, retry = false) {
     const display = this.result;
     const old = this.fileDetails.get(path);
-    if (!display?.ticket || old && (!retry || !old.error)) return;
+    if (!display?.ticket || !display.patches.some(row => row.path === path && row.eligible !== false) || old && (!retry || !old.error)) return;
     const request = {};
     this.fileDetails = new Map(this.fileDetails).set(path, {request});
     const current = () => this.result === display && this.fileDetails.get(path)?.request === request;
@@ -924,10 +928,34 @@ class HaOpsNativePreview extends LitElement {
       } catch (error) {
         detail = {error:error.message};
       }
-      if (current()) this.fileDetails = new Map(this.fileDetails).set(path, detail);
+      if (current()) this.cacheFileDetail(path, detail);
     });
   }
+  cacheFileDetail(path, detail, limit = 64 * 1024 * 1024) {
+    const entries = new Map(this.fileDetails);
+    if (detail.file) {
+      const bytes = new TextEncoder().encode(JSON.stringify(detail.file)).byteLength;
+      if (bytes > limit) detail = {error:'Diff exceeds the display budget. Review fewer files.'};
+      else {
+        let retained = [...entries].reduce((total,[key,value]) => total + (key === path ? 0 : value.bytes || 0), 0);
+        for (const [key, value] of entries) {
+          if (retained + bytes <= limit) break;
+          if (key !== path && value.file) {
+            retained -= value.bytes || 0;
+            entries.set(key, {error:'Diff was evicted from the display cache. Retry this file.'});
+          }
+        }
+        detail = {...detail, bytes};
+      }
+    }
+    this.fileDetails = entries.set(path, detail);
+  }
   updated(changed) {
+    if (this.result && (changed.has('selectedFiles') || changed.has('result'))) {
+      const allowed = new Set(this.result.patches.filter(row => row.eligible !== false).map(row => row.path));
+      const selected = new Set([...this.selectedFiles].filter(path => allowed.has(path)));
+      if (selected.size !== this.selectedFiles.size) this.selectedFiles = selected;
+    }
     if (this.mode === 'changes') this.toggleAttribute?.('shown', Boolean(this.result || this.error || this.pending || this.config?.apply_operation || this.config?.save_operation || this.applyMessage || this.saveMessage || this.rollbackReceipt));
     if (this.mode === 'structure' && !this.treeBranches.has('')) this.loadBranch('');
     if (changed.has('scopeDirty') && this.scopeDirty) this.invalidateResult();
@@ -1205,7 +1233,7 @@ class HaOpsNativePreview extends LitElement {
     this.pending = true; this.saveReview = null; this.saveMessage = ''; this.error = '';
     this.parentsAck = false; this.scopeAck = false;
     try {
-      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles],subject:this.saveSubject,
+      const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false)),subject:this.saveSubject,
         ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) {
         this.saveReview = value?.native_result?.review_id ? value.native_result : null;
@@ -1296,7 +1324,7 @@ class HaOpsNativePreview extends LitElement {
     const epoch = this.displayEpoch, result = this.result;
     this.pending = true; this.applyReview = null; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.error = '';
     try {
-      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles],
+      const value = await this.runCommand('native_review_apply', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false)),
         ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
       if (epoch === this.displayEpoch && result === this.result && ['connected','http'].includes(this.connection)) this.applyReview = value?.native_result?.review_id ? value.native_result : null;
     } catch (error) { this.error = error.message; } finally { this.pending = false; }
@@ -1499,7 +1527,7 @@ class HaOpsNativePreview extends LitElement {
           <vaadin-button theme="secondary" ?disabled=${!files.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
         </div>
         <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
-        <p role="status" data-testid="native-selected-count">Selected files: ${this.selectedFiles.size} / ${files.length}</p>
+        <p role="status" data-testid="native-selected-count">Selected files: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</p>
         ${files.length ? this.fileRows() : html`<p>No file changes found.</p>`}
         <vaadin-details><vaadin-details-summary slot="summary">Preview source and diagnostics</vaadin-details-summary>
           <p>Source: <code>${this.result.source}</code></p><p>${this.result.normalization}</p>
@@ -1954,7 +1982,7 @@ class HaOpsApp extends LitElement {
       const socket = this.socket;
       // Supervisor ingress limits WS messages to 16 MiB. Select HTTP before
       // sending large display commands; never replay a sent command.
-      const largeDisplay = command === "native_preview" || command === "native_review_apply";
+      const largeDisplay = command === "native_preview" || command === "native_review_apply" || command === "native_review_save";
       if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState === window.WebSocket.OPEN && !this.replayPending) {
         const id = String(this.nextRequestId++);
         const result = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject, sent: false, commandId: envelope.command_id }));

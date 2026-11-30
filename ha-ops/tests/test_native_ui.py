@@ -282,7 +282,7 @@ def test_large_display_uses_http_before_send_without_transport_replay():
     method=source[source.index('  async dispatchCommand('):source.index('  async pollHttpCommand(')]
     script="""
 const assert=require('node:assert/strict');
-const WS_COMMANDS=new Set(['native_preview','native_review_apply','native_apply']);
+const WS_COMMANDS=new Set(['native_preview','native_review_apply','native_review_save','native_apply']);
 const DIRECT_RECOVERY=new Set(),TERMINAL_STATE_SYNC_COMMANDS=new Set();
 const window={WebSocket:{OPEN:1,CLOSED:3}},uuid=()=> 'owned-id';
 class App {
@@ -291,7 +291,7 @@ class App {
 """+method+"""
 }
 (async()=>{
- for(const command of ['native_preview','native_review_apply'])for(const readyState of [0,1,2,3]){
+ for(const command of ['native_preview','native_review_apply','native_review_save'])for(const readyState of [0,1,2,3]){
    const app=new App();app.socket.readyState=readyState;let posts=[];
    global.fetch=async(url,options)=>{posts.push({url,options});return {ok:true,json:async()=>({ok:true})};};
    await app.dispatchCommand(command,'/'+command.replaceAll('_','-'),{selected:['homeassistant/a']});
@@ -300,9 +300,11 @@ class App {
  }
  const effect=new App();global.fetch=async()=>{throw Error('must retain Apply WS');};
  await effect.dispatchCommand('native_apply','/native-apply');assert.equal(effect.sent.length,1);
+ for(const command of ['native_preview','native_review_apply','native_review_save']){
  const failed=new App();let requests=0;global.fetch=async()=>{requests++;throw Error('lost response');};
- await assert.rejects(failed.dispatchCommand('native_preview','/native-preview'),/lost response/);
+ await assert.rejects(failed.dispatchCommand(command,'/'+command.replaceAll('_','-')),/lost response/);
  assert.equal(requests,1);assert.equal(failed.sent.length,0);assert.equal(failed.uncertainCommandId,'owned-id');
+ }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result=subprocess.run(['node','-e',script],capture_output=True,text=True)
@@ -915,3 +917,33 @@ const handler=(template,name)=>template.values[template.strings.findIndex(part=>
         assert f'vaadin-confirm-dialog.folder-selection-dialog::part({part})' in component
     assert 'max-height:calc(100dvh - 32px)' in component
     assert 'min-height:0; flex:1 1 auto; overflow-y:auto;' in component
+
+
+def test_ineligible_files_bulk_detail_cache_and_save_http_admission():
+    source = SOURCE.read_text()
+    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script = """
+const assert=require('node:assert/strict');class LitElement{}
+const css=()=>'',html=()=>'',nothing=null,live=value=>value;
+""" + component + """
+(async()=>{
+ const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;n.pending=false;n.dirty=false;
+ n.result={ticket:'ticket',intent:'save',patches:[{path:'homeassistant/small',eligible:true},{path:'homeassistant/big',eligible:false,reason:'File is too large'}]};
+ n.selectAllFiles(true);assert.deepEqual([...n.selectedFiles],['homeassistant/small']);
+ const synthetic={checked:true};n.toggleFile('homeassistant/big',true,synthetic);assert.equal(synthetic.checked,false);assert(!n.selectedFiles.has('homeassistant/big'));
+ n.selectedFiles=new Set(['homeassistant/big','homeassistant/small']);n.updated(new Map([['selectedFiles',null]]));assert.deepEqual([...n.selectedFiles],['homeassistant/small']);
+ const loaded=[];n.loadFile=path=>loaded.push(path);n.expandAllFiles(true);assert.deepEqual(loaded,['homeassistant/small']);n.expandFile('homeassistant/big',true);assert(!n.openFiles.has('homeassistant/big'));
+ n.fileDetails=new Map();n.cacheFileDetail('a',{file:{patch:'1234567890'}},50);n.cacheFileDetail('b',{file:{patch:'abcdefghij'}},50);n.cacheFileDetail('c',{file:{patch:'zyxwvutsrq'}},50);
+ assert([...n.fileDetails.values()].reduce((total,state)=>total+(state.bytes||0),0)<=50);
+ assert.match(n.fileDetails.get('a').error,/evicted/);assert(!n.fileDetails.get('a').file);
+ n.cancelFile('c');assert(!n.fileDetails.has('c'));
+ n.cacheFileDetail('too-large',{file:{patch:'x'.repeat(100)}},50);assert.match(n.fileDetails.get('too-large').error,/display budget/);
+ n.selectedFiles=new Set(['homeassistant/big','homeassistant/small']);let body;
+ n.runCommand=async(command,payload)=>{body={command,payload};return {native_result:{review_id:'nonce'}};};await n.reviewSave();
+ assert.deepEqual(body.payload.selected,['homeassistant/small']);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert '|| command === "native_review_save"' in source
+    assert 'file-ineligible-reason' in component and 'background:#e9ecef' in component

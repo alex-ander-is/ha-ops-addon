@@ -15,7 +15,7 @@ import policies
 import supervisor
 import manifest as manifest_logic
 import native_app_service as app_service
-from native_git import GitFailure, PATCH_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
+from native_git import GitFailure, PATCH_STREAM_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import directory_at, path_bytes, refusal
 from native_preview import _observe
 from native_storage_tree import StorageTree, storage_file_policy
@@ -264,7 +264,7 @@ class NativeApply:
 
     def _check(self, patch, reverse=False):
         if patch:
-            self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch,patch_io_limit=PATCH_LIMIT)
+            self.w.git._raw(('-C', str(self.w.git.root), 'apply', '--check', '--binary') + (('--reverse',) if reverse else ()) + ('-',), input_bytes=patch,patch_io_limit=PATCH_STREAM_LIMIT)
 
     def _warn_live_write(self, ctx, record):
         self._guard(ctx, record)
@@ -303,6 +303,7 @@ class NativeApply:
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
         generation=ctx.read_state()['operation_generation']
+        if display is not None:self.w.admit_display_paths(display, selected)
         preview = self.w.preview(ctx.load_options(), exact_paths=selected)
         if preview['source']!=prepared['source']:raise GitFailure('Apply source changed during review')
         rows = {row['path']:row for row in preview['patches']}
@@ -325,14 +326,14 @@ class NativeApply:
             for parent in row['parents']:
                 parent_targets[parent['path']]=parent['before']
             options=PATCH_DIFF_OPTIONS
-            patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_LIMIT))
+            patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_STREAM_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_STREAM_LIMIT))
             if path.encode() in tree:
                 size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
                 target_bytes+=size
                 if size>BLOB_LIMIT or target_bytes>TOTAL_CAPTURE_LIMIT:raise GitFailure('Apply target byte budget exceeded')
             patches.append(patch)
             if patch:patch_paths.append(path)
-            if sum(map(len,patches))>PATCH_LIMIT:raise GitFailure(f'Aggregate raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+            if sum(map(len,patches))>PATCH_STREAM_LIMIT:raise GitFailure(f'Aggregate raw Apply patch exceeds {PATCH_STREAM_LIMIT} bytes; select fewer files or a smaller change')
             desired={key:(int(target[key],8) if key=='mode' else target[key]) for key in ('uid','gid','mode')} if target else {}
             changes={key:dict(before=current[path][key],after=value) for key,value in desired.items() if current[path] is not None and current[path][key]!=value}
             attributes.append(dict(path=path,current=self._attrs_only(current[path]),target=target,changes=changes,creation=creation,deletion=path.encode() not in tree))
@@ -349,9 +350,9 @@ class NativeApply:
                 target=None;changes={}
             parent_rows.append(dict(path=path,current=self._attrs_only(parents[path]),target=target,changes=changes,creation=creation))
         patch=b''.join(patches)
-        if len(patch)>PATCH_LIMIT: raise GitFailure(f'Raw Apply patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+        if len(patch)>PATCH_STREAM_LIMIT: raise GitFailure(f'Raw Apply patch exceeds {PATCH_STREAM_LIMIT} bytes; select fewer files or a smaller change')
         if patch:
-            numstat=self.w.git._raw(('-C',str(self.w.git.root),'apply','--numstat','-z','--binary','-'),input_bytes=patch,patch_io_limit=PATCH_LIMIT)
+            numstat=self.w.git._raw(('-C',str(self.w.git.root),'apply','--numstat','-z','--binary','-'),input_bytes=patch,patch_io_limit=PATCH_STREAM_LIMIT)
             if not numstat.endswith(b'\0'):raise GitFailure('Malformed Git patch path evidence')
             actual=[]
             for row in numstat[:-1].split(b'\0'):
@@ -648,7 +649,7 @@ class NativeApply:
         self._app_action(ctx,record,'stop');self._phase(ctx,record,'app_service_stopped')
         self._snapshot(ctx,record,current,parents)
         self._phase(ctx,record,'before_live_write');self._check(review['patch']);self._guard(ctx,record)
-        if review['patch']:self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT)
+        if review['patch']:self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT)
         applied=self._capture(record['paths'])
         if any(v is None or hashlib.sha256(v['raw']).hexdigest()!=record['app_target_sha256'] for v in applied.values()):raise GitFailure('App output differs from the exact reviewed source; preserve recovery')
         self.strict['current']=applied;self._remember_expected()
@@ -703,7 +704,7 @@ class NativeApply:
                 storage_file_policy(path, b'' if value is None else value['raw'][:16])
                 if value is None:continue
                 target=scratch/path;target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);target.write_bytes(value['raw'])
-            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent),patch_io_limit=PATCH_LIMIT)
+            if patch:self.w.git._raw(('-C',directory,'apply','--binary','-'),framed=False,input_bytes=patch,discovery_ceiling=str(scratch.parent),patch_io_limit=PATCH_STREAM_LIMIT)
             candidate={};total=0
             for path in record['paths']:
                 target=scratch/path
@@ -808,7 +809,7 @@ class NativeApply:
         self._create_apply_parents(ctx,record)
         self._storage_anchor(ctx,record)
         self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
         self.strict['current']=self._storage_projected_output(record,candidate)
         resulting_parents=self._parent_states(parents)
         for path,value in resulting_parents.items():
@@ -935,7 +936,7 @@ class NativeApply:
                 if self._capture(record['paths'])!=current:raise GitFailure('Selected input changed after readiness observation')
                 self._expect_parents({path:value for path,value in parents.items() if value is not None})
             self._core_boundary(ctx,record,'running',check=prewrite_readback)
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_LIMIT) if review['patch'] else None
+        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
         applied_inputs=self._capture(record['paths'])
         self._guard(ctx,record)
         for row in record['attributes']:

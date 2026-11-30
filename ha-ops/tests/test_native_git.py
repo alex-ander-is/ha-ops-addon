@@ -513,7 +513,7 @@ def test_patch_allowance_rejects_unqualified_commands(fixture,command,framed,ext
             repo._raw(command,framed=framed,patch_io_limit=native_git.PATCH_LIMIT,**extra)
 
 
-@pytest.mark.parametrize('limit',[True,0,-1,native_git.PATCH_LIMIT+1])
+@pytest.mark.parametrize('limit',[True,0,-1,native_git.PATCH_STREAM_LIMIT+1])
 def test_patch_allowance_rejects_invalid_limit(fixture,limit):
     _,repo=fixture
     with pytest.raises(GitFailure,match='Trusted bounded patch'):

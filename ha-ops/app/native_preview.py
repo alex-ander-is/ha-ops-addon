@@ -8,9 +8,10 @@ from dataclasses import dataclass
 import os
 import re
 import stat
+import time
 from typing import Tuple
 
-from native_git import GitFailure, GitOutputLimit, PATCH_LIMIT, PATCH_DIFF_OPTIONS
+from native_git import GitFailure, GitOutputLimit, NativeGit, PATCH_LIMIT, FILE_CONTENT_LIMIT, PATCH_STREAM_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import InvalidPath, path_bytes, refusal
 
 
@@ -27,6 +28,9 @@ class PreviewPatch:
     path: bytes
     patch: bytes
     intraline: object = None
+    changed: bool = False
+    eligible: bool = True
+    reason: str = ''
 
 
 @dataclass(frozen=True)
@@ -143,6 +147,16 @@ class NativePreview:
             raise PreviewFailure('Selected source must be an exact regular blob')
         return fields[0], fields[2]
 
+    def admission(self, source_entry, observed):
+        live_size = observed[0][-1][5] if observed[1] else 0
+        source_size = 0
+        if source_entry is not None:
+            raw = self.git._raw(('cat-file', '-s', source_entry[1].decode()))
+            if not re.fullmatch(b'[0-9]+\n', raw):
+                raise PreviewFailure('Source blob size unavailable')
+            source_size = int(raw)
+        return max(live_size, source_size) <= FILE_CONTENT_LIMIT
+
     def _check_index(self, path, source_entry):
         records = _records(self.git._raw(('ls-files', '-v', '--stage', '-z', '--', os.fsdecode(path))))
         if not records and source_entry is None:
@@ -156,7 +170,7 @@ class NativePreview:
                 or fields[3] != b'0' or source_entry != (fields[1], fields[2])):
             raise PreviewFailure(reason)
 
-    def read(self, full_commit, exact_paths, *, reverse=False):
+    def read(self, full_commit, exact_paths, *, reverse=False, summary=False):
         paths = tuple(sorted(set(path_bytes(path) for path in exact_paths)))
         if not paths:
             return PreviewResult(full_commit, (), ())
@@ -175,7 +189,42 @@ class NativePreview:
             for path in paths:
                 entries[path] = self._source_entry(full_commit, path)
                 self._check_index(path, entries[path])
+            eligible = {path: self.admission(entries[path], before[path]) for path in paths}
+            if not summary and not all(eligible.values()):
+                raise PreviewFailure('File is too large')
             options = (('-R',) if reverse else ()) + PATCH_DIFF_OPTIONS
+            if summary:
+                summaries = []
+                oversized_deadline = time.monotonic() + 1
+                for path in paths:
+                    if entries[path] is not None:
+                        try:
+                            observer = self.git
+                            if not eligible[path]:
+                                remaining = oversized_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    raise PreviewFailure('Oversized status observation budget reached')
+                                observer = NativeGit(self.git.root, self.git.git_dir, timeout=min(self.git.timeout, remaining), output_limit=self.git.output_limit)
+                            raw = observer._raw(('diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', full_commit, '--', os.fsdecode(path)))
+                            names = _records(raw)
+                            if names not in ([], [path]):
+                                raise PreviewFailure('Unexpected Git change identity')
+                            changed = bool(names)
+                        except (OSError, GitFailure) as error:
+                            if eligible[path] or getattr(error, 'cleanup_unverified', False):
+                                raise
+                            # An already refused row has no content authority.
+                            # Keep it visible if its changing/large content cannot
+                            # be compared within the shared observation budget.
+                            changed = True
+                    else:
+                        changed = before[path][1]
+                    summaries.append(PreviewPatch(path, b'', None, changed, eligible[path], '' if eligible[path] else 'File is too large'))
+                for path in paths:
+                    self._check_index(path, entries[path])
+                if any(_observe(self.git.root, path) != before[path] for path in paths if eligible[path]):
+                    raise PreviewFailure('Live path changed during Preview; result withheld')
+                return PreviewResult(full_commit, paths, tuple(summaries))
             raw_rows = []
             total_bytes = 0
             for path in paths:
@@ -189,10 +238,10 @@ class NativePreview:
                     codes = (0, 1)
                 else:
                     command, operands, codes = None, (), ()
-                patch = self.git._raw(command + operands, allowed_returncodes=codes, patch_io_limit=PATCH_LIMIT) if command else b''
+                patch = self.git._raw(command + operands, allowed_returncodes=codes, patch_io_limit=PATCH_STREAM_LIMIT) if command else b''
                 total_bytes += len(patch)
-                if total_bytes > PATCH_LIMIT:
-                    raise PreviewFailure(f'Aggregate raw Preview patch exceeds {PATCH_LIMIT} bytes; select fewer files or a smaller change')
+                if total_bytes > PATCH_STREAM_LIMIT:
+                    raise PreviewFailure(f'Aggregate raw Preview patch exceeds {PATCH_STREAM_LIMIT} bytes; select fewer files or a smaller change')
                 raw_rows.append((path, patch, command, operands, codes))
             patches = []
             presentation_bytes = presentation_runs = 0

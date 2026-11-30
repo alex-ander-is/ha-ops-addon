@@ -786,6 +786,27 @@ class DevHarnessContext(app_context.AppContext):
             self.harness_controller.backup_max_age_hours = int(hours)
             self.harness_controller.backup_policy = policy
             return {"ok": True}
+        if route == '/__dev_harness__/large-file-scenario':
+            import hashlib
+            root = self.dev_harness_root
+            if not getattr(self, 'large_fixture_seeded', False):
+                paths = ['homeassistant/large_files/one.yaml','homeassistant/large_files/two.yaml','homeassistant/large_files/oversized.yaml','homeassistant/large_files/small.yaml']
+                old = (b'# source ' + b'g' * 117 + b'\n') * 49000
+                new = (b'# live   ' + b'l' * 117 + b'\n') * 49000
+                for path in paths:
+                    source = root / 'seed-repo' / path
+                    live = root / path
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    live.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(b'source: old\n' if path.endswith('small.yaml') else b'g' * (8388608 + 1) if path.endswith('oversized.yaml') else old)
+                    live.write_bytes(b'live: new\n' if path.endswith('small.yaml') else b'l' * (8388608 + 1) if path.endswith('oversized.yaml') else new)
+                _run(['git','add','--','homeassistant/large_files'], cwd=root / 'seed-repo')
+                _run(['git','commit','-m','Seed mixed large-file fixture'], cwd=root / 'seed-repo')
+                _run(['git','push','origin','main'], cwd=root / 'seed-repo')
+                self.native_workflow.prepare(self.load_options())
+                self.large_fixture_seeded = True
+            index = self.native_workflow._index_snapshot()
+            return dict(ok=True,root=str(root),index_sha256=hashlib.sha256(index or b'').hexdigest())
         if route == '/__dev_harness__/tree-scenario':
             mode = _first(body, 'inventory') or 'complete'
             if mode not in {'complete', 'absent', 'failed', 'malformed'}:

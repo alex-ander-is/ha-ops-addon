@@ -216,6 +216,23 @@ class NativeWorkflow:
             pass
 
 
+    def admit_files(self, paths):
+        prepared = self._prepared()
+        if not prepared:
+            raise GitFailure('Refresh Git Source first')
+        selection = self.scope.load()
+        self.git._validate_metadata()
+        self._verify_index(prepared)
+        reader = NativePreview(self.git)
+        for value in paths:
+            path = path_bytes(value)
+            if refusal(path) or not selection.selected(path):
+                raise GitFailure('Selected input is outside confirmed safe scope')
+            observed = _observe(self.git.root, path)
+            entry = reader._source_entry(prepared['source'], path)
+            if not reader.admission(entry, observed):
+                raise GitFailure('File is too large')
+
     def display_binding(self, options, generation, version):
         prepared = self._prepared()
         if not prepared or self.git.remote_commit(prepared['branch']) != prepared['source']:
@@ -235,22 +252,22 @@ class NativeWorkflow:
             raise ValueError('Choose a Preview direction')
         binding = self.display_binding(options, generation, version)
         evidence = {}
-        payload = self.preview(options, direction=direction, evidence=evidence)
+        payload = self.preview(options, direction=direction, evidence=evidence, summary=True)
         if self.display_binding(options, generation, version) != binding:
             raise GitFailure(STALE_PREVIEW)
         details = {}
         summaries = []
         for row in payload['patches']:
             attrs = row['metadata']
-            if not row['patch'] and attrs['before'] == attrs['after'] and not any(
+            if not row['changed'] and attrs['before'] == attrs['after'] and not any(
                 parent['before'] != parent['after'] for parent in row['parents']
             ):
                 continue
             kind = evidence['kind'][row['path']]
             if direction == 'apply':
                 kind = {'added': 'deleted', 'deleted': 'added'}.get(kind, kind)
-            summaries.append(dict(path=row['path'], kind=kind if row['patch'] else 'metadata'))
-            details[row['path']] = row
+            summaries.append(dict(path=row['path'], kind=kind if row['changed'] else 'metadata', eligible=row['eligible'], reason=row['reason']))
+            details[row['path']] = {key: value for key,value in row.items() if key not in {'patch','intraline'}}
         size = evidence['display_size']
         while self.display_previews and (
             len(self.display_previews) >= 4 or sum(r['size'] for r in self.display_previews.values()) + size > MAX_RESULT
@@ -283,9 +300,38 @@ class NativeWorkflow:
                        if p == b'.gitignore' or raw.startswith(p.rsplit(b'/', 1)[0] + b'/'))):
             raise GitFailure(STALE_PREVIEW)
 
+    def admit_display_paths(self, record, selected):
+        for path in selected:
+            self._check_display_path(record, path)
+            if not record['details'][path].get('eligible'):
+                raise GitFailure(record['details'][path].get('reason') or 'Selected file is no longer eligible')
+
     def preview_file(self, options, generation, version, ticket, direction, path):
         record = self.display_preview(options, generation, version, ticket, direction)
         self._check_display_path(record, path)
+        saved = record['details'][path]
+        if not saved['eligible']:
+            raise GitFailure(saved['reason'])
+        if 'patch' not in saved:
+            detail_evidence = {}
+            payload = self.preview(options, exact_paths=[path], direction=direction, evidence=detail_evidence)
+            self._check_display_path(record, path)
+            if self.display_binding(options, generation, version) != record['binding']:
+                raise GitFailure(STALE_PREVIEW)
+            file = next(row for row in payload['patches'] if row['path'] == path)
+            if file['metadata'] != saved['metadata'] or file['parents'] != saved['parents']:
+                raise GitFailure(STALE_PREVIEW)
+            required = len(json.dumps(file).encode())
+            for other in self.display_previews.values():
+                for name, cached in list(other['details'].items()):
+                    if 'patch' in cached:
+                        other['details'][name] = {key:value for key,value in cached.items() if key not in {'patch','intraline'}}
+                other['size'] = other['evidence']['display_size']
+            if required + sum(other['size'] for other in self.display_previews.values()) > MAX_RESULT:
+                raise GitFailure('Encoded detail limit exceeded; select fewer files or a smaller change')
+            record['details'][path] = file
+            record['evidence']['digests'][path] = detail_evidence['digests'][path]
+            record['size'] += required
         file = record['details'][path]
         if direction == 'apply':
             def reverse_metadata(row, deleted=False):
@@ -299,7 +345,7 @@ class NativeWorkflow:
         for path in selected:
             self._check_display_path(record, path)
             row, saved = rows[path], record['details'][path]
-            if (raw_digests[path] != record['evidence']['digests'][path]
+            if (not saved['eligible'] or path in record['evidence']['digests'] and raw_digests[path] != record['evidence']['digests'][path]
                     or row['metadata'] != saved['metadata'] or row['parents'] != saved['parents']):
                 raise GitFailure(STALE_PREVIEW)
 
@@ -468,7 +514,7 @@ class NativeWorkflow:
         except FileNotFoundError:
             return None, None
 
-    def preview(self, options=None, exact_paths=None, *, direction=None, evidence=None):
+    def preview(self, options=None, exact_paths=None, *, direction=None, evidence=None, summary=False):
         selection = self.scope.load()
         if not (self.data / 'selection.json').is_file():
             raise GitFailure('Confirm folder selection first')
@@ -604,7 +650,7 @@ class NativeWorkflow:
             if record is not None:
                 current_by_path[path] = record
         reader = NativePreview(self.git)
-        result = reader.read(source, exact, reverse=True) if direction == 'apply' else reader.read(source, exact)
+        result = reader.read(source, exact, reverse=direction == 'apply', summary=summary)
         metadata = []
         for path in sorted(set(exact) | set(current_by_path) | parents):
             old, new = historical.get(path), current_by_path.get(path)
@@ -616,12 +662,13 @@ class NativeWorkflow:
         payload = dict(source=source, direction=PREVIEW_DIRECTIONS[direction or 'save'],
                        mapping=dict(git_dir=str(self.git.git_dir), worktree=str(self.git.root)),
                        patches=[dict(path=p.path.decode(), patch=p.patch.decode('utf-8', 'replace'),
-                                     intraline=p.intraline,
+                                     intraline=p.intraline, changed=p.changed if summary else bool(p.patch), eligible=p.eligible, reason=p.reason,
                                      metadata=metadata_by_path[p.path],
                                      parents=[metadata_by_path[parent] for parent in sorted(_parents(p.path))])
                                 for p in result.patches],
                        metadata=metadata, policies=policies, blocked=blocked, issues=issues,
                        normalization='Git attribute and normalization rules apply; observations are not an atomic filesystem snapshot.')
+        ineligible = {p.path for p in result.patches if not p.eligible} if summary else set()
         encoded_size = len(json.dumps(payload).encode())
         if encoded_size > MAX_RESULT:
             raise GitFailure(f'Encoded Preview result exceeds {MAX_RESULT} bytes; select fewer files or a smaller change')
@@ -631,13 +678,13 @@ class NativeWorkflow:
                 or self._read_file(self.git.git_dir, b'info/exclude', missing=True) != exclude_before
                 or any(self._parent_observation(path)[0] != observation for path, observation in parent_observations.items())
                 or any(_observe(self.git.root, path) != observation for path, observation in policy_observations.items())
-                or any(_observe(self.git.root, path) != observation for path, observation in before.items())):
+                or any(_observe(self.git.root, path) != observation for path, observation in before.items() if path not in ineligible)):
             raise GitFailure('Inputs changed during Preview; result withheld')
         if evidence is not None:
             evidence.update(
                 live=before, parents=parent_observations, policies=policy_observations,
                 display_size=encoded_size,
-                digests={p.path.decode(): hashlib.sha256(p.patch).hexdigest() for p in result.patches},
+                digests={} if summary else {p.path.decode(): hashlib.sha256(p.patch).hexdigest() for p in result.patches},
                 kind={p.path.decode(): ('added' if p.path not in tree else 'deleted' if not before[p.path][1] else 'modified')
                       for p in result.patches},
             )

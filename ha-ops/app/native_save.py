@@ -8,14 +8,14 @@ import secrets
 import stat
 import time
 
-from native_git import GitFailure, PublicationLeaseRejected
+from native_git import GitFailure, PublicationLeaseRejected, PATCH_RESULT_LIMIT, FILE_CONTENT_LIMIT, PATCH_STREAM_LIMIT
 from native_metadata import Manifest, Record, _parents
 from native_paths import refusal, path_bytes, directory_at
-from native_preview import _observe
+from native_preview import _observe, _identity
 from native_scope import Selection, SELECTION_KEY
 
 PERMISSIONS = '.ha-ops/permissions.json'
-MAX_REVIEW = 4 * 1024 * 1024
+MAX_REVIEW = PATCH_RESULT_LIMIT
 
 
 def digest(value):
@@ -47,6 +47,8 @@ class NativeSave:
             if refusal(raw_path) or not scope.selected(path):
                 raise GitFailure('Selected Save input is outside confirmed safe scope')
             observed = _observe(w.git.root, raw_path)
+            if observed[1] and observed[0][-1][5] > FILE_CONTENT_LIMIT:
+                raise GitFailure('File is too large')
             content_hash = None
             if observed[1]:
                 parent, _, name = raw_path.rpartition(b'/')
@@ -56,6 +58,11 @@ class NativeSave:
                         info = os.fstat(fd)
                         if not stat.S_ISREG(info.st_mode):
                             raise GitFailure('Selected input is not a regular file')
+                        if info.st_size > FILE_CONTENT_LIMIT:
+                            raise GitFailure('File is too large')
+                        if _identity(info, leaf=True) != observed[0][-1]:
+                            raise GitFailure('Selected input changed before hashing')
+                        file_bytes = 0
                         content = hashlib.sha256()
                         while True:
                             if time.monotonic() > deadline:
@@ -63,6 +70,9 @@ class NativeSave:
                             chunk = os.read(fd, 65536)
                             if not chunk: break
                             total += len(chunk)
+                            file_bytes += len(chunk)
+                            if file_bytes > FILE_CONTENT_LIMIT:
+                                raise GitFailure('File is too large')
                             if total > 256 * 1024 * 1024:
                                 raise GitFailure('Selected input hashing byte limit exceeded')
                             content.update(chunk)
@@ -83,6 +93,9 @@ class NativeSave:
                 or any(ord(c) < 32 or ord(c) == 127 for c in subject)):
             raise GitFailure('A single bounded commit subject is required')
         prepared = w._prepared()
+        if display is not None:
+            w.admit_display_paths(display, selected)
+        w.admit_files(selected)
         live_before = self._live(selected)
         evidence = {}
         preview = (w.preview(options, exact_paths=selected, direction='save', evidence=evidence)
@@ -184,7 +197,7 @@ class NativeSave:
                       ambiguous_preserved=ambiguous, permissions_preserved=preserved.decode() if preserved else None,
                       permissions_with_parents=included.decode(), generation=generation)
         if len(json.dumps(public).encode()) > MAX_REVIEW:
-            raise GitFailure('Save review limit exceeded')
+            raise GitFailure('Save review limit exceeded; select fewer files or a smaller change')
         bound = dict(public=public, prepared=prepared, scope=scope_raw, live=live,
                      index=digest(w._index()), version=version)
         signature = digest(json.dumps(bound, sort_keys=True, default=lambda v: v.decode() if isinstance(v, bytes) else v).encode())
@@ -364,7 +377,7 @@ class NativeSave:
                 raise GitFailure('Staged tree differs from exact reviewed paths/controls')
             options_diff = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
             for row in review['files']:
-                patch = g._raw(('diff', '--cached') + options_diff + (review['source'], '--', row['path'])).decode('utf-8', 'replace')
+                patch = g._raw(('diff', '--cached') + options_diff + (review['source'], '--', row['path']), patch_io_limit=PATCH_STREAM_LIMIT).decode('utf-8', 'replace')
                 if patch != row['patch']:
                     raise GitFailure('Staged patch differs from displayed review; Save withheld')
             if self._live(record['selected']) != record['live'] or w._read_file(w.data, b'selection.json') != record['scope']:

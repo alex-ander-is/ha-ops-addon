@@ -175,49 +175,63 @@ See the [qualification ledger](docs/native-mvp-lab-qualification.md) for exact
 file/Core readbacks and when to repeat each proof. The full suite remains the
 publication gate.
 
-## Bounded large native patches
+## File eligibility, lazy Change List and bounded large patches
 
-The native Preview → Apply Review → Apply contour has an inclusive 8 MiB
-(8,388,608-byte) aggregate raw-patch allowance. Only exact hardened native diff
-forms and patch stdin use this allowance. Ordinary Git stdout/stdin/stderr,
-metadata, source controls and historical diff/Restore keep their existing
-1 MiB limits; command timeout stays 30 seconds. Snapshot/source/live capture
-remains 8 MiB per file and 16 MiB aggregate, and selection remains 2,000 files.
-Save Review and whole-storage tree limits are separate contracts.
+Tracking folder selection has no byte-size gate and confirmation does not stage
+or write live files. Change List admission is separate: either compared ordinary
+live file or immutable source blob above 8,388,608 B makes the row unchecked,
+visibly disabled with **File is too large** in both directions. Exactly that
+length remains eligible. Privacy/type/ignore policy applies before size/content
+inspection; ignored additions and protected paths retain their existing rules.
 
-Preview and Apply Review each check the actual JSON-encoded display against
-64 MiB. This allows UTF-8 replacement/JSON escaping to expand raw bytes. Normal
-Supervisor ingress WebSocket messages have a separate 16 MiB ceiling, so the
-shipped client chooses the existing bounded HTTP command route before sending
-these two display requests, even while WS is connected. Apply and decisions
-keep their existing transport and authority. No sent request is retried on a
-second transport. Small legacy WS callers are unchanged; large display callers
-must choose HTTP. The inherited normal HTTP request-intake behavior is unchanged;
-this work does not enlarge the small approval envelopes or direct-recovery cap.
+The Change List uses shared candidate/metadata discovery and Git name-only
+comparison, never eager raw patches. Its ticket stores source/index/scope/live/
+parent/policy witnesses and file eligibility. Details are generated per eligible
+file on demand; loaded digest evidence is checked at Review, while an unopened
+row is bound to unchanged summary witnesses and the newly displayed exact Review.
+Known oversized rows do not invalidate eligible work when their live contents
+keep changing. Their Git status observations share a one-second budget; a failed
+comparison retains a disabled row, while eligible/source/index/policy/parent
+witnesses remain strict. Oversized detail and forged selected paths are refused server-side, including
+no-ticket APIs, before Save hashing or Apply capture. Source sizes use Git blob
+object length, not pack disk size. File growth and stale evidence refuse work.
 
-Optional word display is attempted only at or below 256 KiB aggregate raw data,
-with 1 MiB cumulative porcelain and 50,000 cumulative parsed runs. A recognized
-stdout/display-budget overrun returns the complete raw patch with an explicit
-raw-only reason. Git timeout, stderr overrun, cleanup uncertainty and freshness
-failures still withhold results. Small Git word fragments retain their behavior.
+The independent trusted raw patch stream is 64 MiB. Only exact hardened diff
+(including staged verification), apply/check/reverse/numstat forms receive it.
+Ordinary Git output and controls remain 1 MiB; blob capture stays 8 MiB per file
+and 16 MiB aggregate per operation side, and path count remains 2,000. A batch
+beyond existing recovery/capacity or encoded Review bounds asks for fewer files;
+this never truncates the Change List. Optional word display remains limited to
+256 KiB raw, 1 MiB porcelain and 50,000 runs, with raw-only fallback.
 
-Select `test_large_public_patch_failed_validation_restart_exact_rollback` for
-actual real-Git public-dispatch checks at 1.65 MB and 8.00 MB across two realistic
-YAML files, plus an above-8-MiB refusal before snapshot publication/live writes.
-The accepted cases force validation failure, create a fresh AppContext and
-explicitly Inspect/Roll Back, checking exact bytes/UID/GID/full modes, unselected
-neighbors and the ordinary index. New durable evidence omits the redundant
-patch copy; recovery remains owned snapshot/manifest based. Existing records
-remain readable. Select the new patch runner boundary, presentation, JSON and
-HTTP-first JS cases with the nearest normal Apply/creation/storage guards.
-These focused disposable proofs use a Supervisor adapter. In HA Ops Lab,
-the installed browser rendered and reviewed a 7,320,620-byte patch across
-two YAML files. Apply wrote the exact target bytes before real Supervisor
-validation failed on the intentional fixture error. After the App process
-restarted, explicit protected Roll Back restored both files while Core stayed
-stopped. See the [qualification ledger](docs/native-mvp-lab-qualification.md)
-for resource samples, the timeout and durable readback, and when to repeat.
-The full suite remains the publication hook gate.
+Encoded details and Save/Apply reviews retain the separate 64 MiB display cap,
+including the public command response envelope before exposing approval. Save
+Review now uses that existing envelope instead of 4 MiB. The client chooses HTTP
+before sending Preview, Save Review and Apply Review even with a healthy WS;
+there is no transport replay. Legacy small WS calls retain their ingress bound.
+Server details and client retained detail payloads are bounded to 64 MiB; client
+cache eviction is explicit with Retry, and collapsing releases loaded payloads.
+The detail queue stays serialized and skips ineligible/closed/obsolete paths.
+
+`test_native_large_files.py` exercises both-side exact/+1 boundaries, no eager
+raw summary, direct/forged admission, trusted-stream framing and a real two-file
+workflow. Two roughly 6 MiB files produced a 25,088,550 B combined patch and a
+25,341,139 B public Save Review in the initial measured fixture. Actual Apply
+wrote exact source bytes, induced validation failure, survived a fresh AppContext,
+then Inspect and explicit Roll Back restored bytes/UID/GID/modes/index/unselected
+neighbors. Selected-only Save published the expected normalized blobs. That
+fixture took 10.29 s and observed process peak RSS about 647 MiB on the macOS test
+host; these are concrete observations, not a general memory guarantee for every
+64 MiB batch. Durable recovery omits raw patch copies and keeps existing guards.
+
+Select affected native Preview/Save/Apply/workflow/UI and runner guards; the full
+suite belongs to the publication hook. Root-owned Shared MCP executes
+`browser/large-file-preview.mjs` at desktop/narrow using the explicit inert
+`large-file-scenario` harness fixture. It checks folder-confirm index invariance,
+both-direction disabled rows, synthetic/bulk/Expand All/detail behavior, bounded
+client cache and >8 MiB exact two-file reviews, including healthy-WS HTTP-first
+Save Review. Existing isolated installed recovery receipts remain historical
+qualification, not a claim that this version was installed in live HA.
 
 ## Protected direct HTTPS candidate
 
