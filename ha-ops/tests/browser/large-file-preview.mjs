@@ -3,6 +3,7 @@ async (page) => {
   check(/^http:\/\/127\.0\.0\.1:\d+\/api\/hassio_ingress\/local-ha-ops\/$/.test(page.url()),'Open a fresh owned loopback harness');
   const seeded=await page.evaluate(async()=>{const r=await fetch('__dev_harness__/large-file-scenario',{method:'POST'});if(!r.ok)throw Error('Seed failed');return r.json();});
   await page.reload();
+  await page.evaluate(()=>{window.__listCopyWrites=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async path=>window.__listCopyWrites.push(path)}});});
   const structure=page.getByTestId('tracked-structure');
   const home=structure.locator('vaadin-checkbox[data-track-path="homeassistant"]:visible');
   await home.waitFor();
@@ -43,8 +44,10 @@ async (page) => {
     await checkbox.press('Space');
     check(await changes.evaluate((n,path)=>n.selectedFiles.has(path)&&!n.openFiles.has(path),path),'Closed checkbox selection does not disclose diff');
     await checkbox.press('Space');
-    await code.click({clickCount:3});
-    check((await code.evaluate(el=>(el.getRootNode().getSelection?.()||document.getSelection())?.toString()||'')).trim()===path,'Real pointer selection copies the full path text');
+    await code.click();
+    check(await code.innerText()==='small.yaml','Only the basename is visible');
+    await row.getByRole('button',{name:'Copy full path '+path,exact:true}).press('Enter');
+    check(await page.evaluate(path=>window.__listCopyWrites.at(-1)===path,path),'Icon copies exact full canonical path');
     check(await changes.evaluate((n,path)=>!n.openFiles.has(path)&&!n.selectedFiles.has(path),path)&&detailReads()===before,'Selecting path sends no request or selection');
     const expand=()=>row.getByRole('button',{name:'Expand diff for '+path,exact:true});
     const collapse=()=>row.getByRole('button',{name:'Collapse diff for '+path,exact:true});
@@ -103,7 +106,9 @@ async (page) => {
     const ble='homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images';
     const bleRow=changes.locator(`[data-file-path="${ble}"]`);
     check(await bleRow.getByText('BLE ESL images',{exact:true}).count()===1,'BLE ESL display label');
-    check(await bleRow.locator('code.file-path').innerText()===ble,'BLE full canonical path remains visible');
+    check(await bleRow.locator('code.file-path').innerText()===ble.split('/').at(-1),'BLE basename retains canonical filename');
+    await bleRow.getByRole('button',{name:'Copy full path '+ble,exact:true}).click();
+    check(await page.evaluate(path=>window.__listCopyWrites.at(-1)===path,ble),'BLE icon copies canonical identity');
     await bleRow.getByRole('button',{name:'Expand diff for '+ble,exact:true}).click();await changes.evaluate(async n=>await n.detailQueue);
     check((await bleRow.locator('pre').innerText()).includes(ble),'BLE raw patch retains canonical path');
     rowProofs.push({direction,pathSelectable:true,checkboxIndependent:true,keyboardDisclosure:true,http502Retry:true,stale409FreshDirectional:true,collapseAborts:true});

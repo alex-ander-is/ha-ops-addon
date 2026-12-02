@@ -774,57 +774,36 @@ const reply=data=>({ok:true,json:async()=>({ok:true,...data})});
     assert result.returncode == 0, result.stderr
 
 
-def test_tree_renderer_sets_current_identity_before_notifying_properties():
-    source = SOURCE.read_text()
-    component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
-    script = """
-const assert=require('node:assert/strict');class LitElement{}
-const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,mdiFolder='',mdiFileOutline='';
-// Pinned Vaadin expanded is notify:true/sync:true. Model a synchronous notify
-// while a reused physical cell changes from an expanded folder to another row.
-class Toggle {
- constructor(){this.dataset={};this.firstElementChild={};this.lastElementChild={};this.listeners=[];this._expanded=false;}
- addEventListener(type,fn){assert.equal(type,'expanded-changed');this.listeners.push(fn);}
- set expanded(value){this._expanded=value;this.notify(value);}
- get expanded(){return this._expanded;}
- notify(value){for(const listener of this.listeners)listener({currentTarget:this,detail:{value}});}
-}
-const renderLit=(_template,root)=>{if(root.cell&&!root.toggle)root.toggle=new Toggle();};
-""" + component + """
-(async()=>{
- const n=new HaOpsNativePreview(),calls=[];n.toggleTree=(path,value)=>{calls.push([path,value]);if(value)n.treeExpanded.add(path);else n.treeExpanded.delete(path);};
- const cell={cell:true,querySelector:()=>cell.toggle};
+def test_tree_renderer_rebinds_sibling_buttons_without_notifying_expansion():
+    _diff_row_js("""
+ const cell={};const calls=[],copies=[];
+ const n=new HaOpsNativePreview();n.toggleTree=(path,value)=>{calls.push([path,value]);if(value)n.treeExpanded.add(path);else n.treeExpanded.delete(path);};n.copyPath=path=>copies.push(path);
+ globalThis.renderLit=(template,root)=>root.template=template;
  const wide={path:'homeassistant/wide',name:'wide',kind:'directory',hasChildren:true,level:1};
  const other={path:'homeassistant/other',name:'other',kind:'directory',hasChildren:true,level:1};
  const leaf={path:'homeassistant/leaf',name:'leaf',kind:'file',hasChildren:false,level:1};
- n.treeExpanded.add(wide.path);n.treeName(cell,null,{item:wide});
- assert.equal(calls.length,0);assert.equal(cell.toggle.treeItem.path,wide.path);
- n.treeName(cell,null,{item:leaf});assert.equal(calls.length,0);assert(n.treeExpanded.has(wide.path));
- n.treeName(cell,null,{item:other});assert.equal(calls.length,0);assert(n.treeExpanded.has(wide.path));
- // Real pointer/keyboard activation changes the native property away from its
- // renderer baseline. It must still reach the current bound item exactly once.
- cell.toggle.expanded=true;assert.deepEqual(calls,[[other.path,true]]);
- n.treeName(cell,null,{item:other});assert.equal(calls.length,1);
- cell.toggle.expanded=false;assert.deepEqual(calls,[[other.path,true],[other.path,false]]);
- n.treeName(cell,null,{item:wide});assert.equal(calls.length,2);assert(n.treeExpanded.has(wide.path));
- // A late notify with an obsolete value cannot override a newer current value.
- cell.toggle.notify(false);assert.equal(calls.length,2);assert(n.treeExpanded.has(wide.path));
- assert.equal(cell.toggle.listeners.length,1);
- // Focus restoration must skip hidden retained physical-row controls before a
- // visible duplicate, including the empty-string root Load more path.
- const focus=new HaOpsNativePreview();let hidden=0,visible=0;
- const host={dataset:{treeFocus:'more',treeFocusPath:''}};
- globalThis.document={activeElement:{getRootNode:()=>({host})},addEventListener:()=>{},removeEventListener:()=>{}};
- focus.loadBranch=async()=>{focus.treeBranches=new Map([['',{items:[],pages:1,size:0}]]);};
- focus.renderRoot={querySelector:()=>({requestContentUpdate:()=>{}}),querySelectorAll:()=>[
- {dataset:host.dataset,getClientRects:()=>[],focus:()=>{hidden++;}},
- {dataset:host.dataset,getClientRects:()=>[{}],focus:()=>{visible++;}}
- ]};
- await focus.refreshTree();assert.equal(hidden,0);assert.equal(visible,1);delete globalThis.document;
-})().catch(error=>{console.error(error);process.exitCode=1;});
-"""
-    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
+ const control=kind=>allTemplates(cell.template).find(t=>t.strings.join('').includes('class="'+kind+'"'));
+ n.treeExpanded.add(wide.path);n.treeName(cell,null,{item:wide});assert.equal(calls.length,0);
+ n.treeName(cell,null,{item:leaf});assert.equal(calls.length,0);assert(!control('tree-disclosure'));
+ eventHandler(control('path-copy'),'click')();assert.deepEqual(copies,[leaf.path]);
+ n.treeName(cell,null,{item:other});assert.equal(calls.length,0);eventHandler(control('tree-disclosure'),'click')();
+ assert.deepEqual(calls,[[other.path,true]]);assert(n.treeExpanded.has(wide.path));
+ n.treeName(cell,null,{item:other});eventHandler(control('tree-disclosure'),'click')();assert.deepEqual(calls,[[other.path,true],[other.path,false]]);
+ eventHandler(control('path-copy'),'click')();assert.deepEqual(copies,[leaf.path,other.path]);
+ n.treeName(cell,null,{item:{kind:'continuation',branch:other.path,name:'Load more'}});assert(!control('path-copy'));assert(!control('tree-disclosure'));
+ n.treeName(cell,null,{item:wide});assert.equal(calls.length,2);assert.equal(valueAfter(control('tree-disclosure'),'aria-expanded'),'true');
+ for(const [role,path] of [['copy',wide.path],['more','']]){
+   const focus=new HaOpsNativePreview();let hidden=0,visible=0;
+   const host={dataset:{treeFocus:role,treeFocusPath:path}};
+   globalThis.document={activeElement:{getRootNode:()=>({host})},addEventListener:()=>{},removeEventListener:()=>{}};
+   focus.loadBranch=async()=>{focus.treeBranches=new Map([['',{items:[],pages:1,size:0}]]);};
+   focus.renderRoot={querySelector:()=>({requestContentUpdate:()=>{}}),querySelectorAll:()=>[
+   {dataset:host.dataset,getClientRects:()=>[],focus:()=>{hidden++;}},
+   {dataset:host.dataset,getClientRects:()=>[{}],focus:()=>{visible++;}}
+   ]};
+   await focus.refreshTree();assert.equal(hidden,0);assert.equal(visible,1);delete globalThis.document;
+ }
+ """)
 
 
 def test_tree_size_units_invalid_metadata_and_stale_refresh_lifecycle():
@@ -961,7 +940,8 @@ const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,live=
 const mdiChevronDown='down',mdiChevronRight='right',mdiFolder='folder',mdiFileOutline='file';
 const baseUrl=()=> 'http://127.0.0.1/';
 const allTemplates=value=>Array.isArray(value)?value.flatMap(allTemplates):value?.strings?[value,...value.values.flatMap(allTemplates)]:[];
-const eventHandler=(template,event)=>template.values[template.strings.findIndex(part=>part.includes('@'+event+'='))];
+const eventHandler=(template,event)=>{const owner=allTemplates(template).find(t=>t.strings.some(part=>part.includes('@'+event+'=')));return owner?.values[owner.strings.findIndex(part=>part.includes('@'+event+'='))];};
+const fileRow=(n,path)=>n.fileRows().find(t=>valueAfter(t,'data-file-path')===path);
 const valueAfter=(template,attribute)=>template.values[template.strings.findIndex(part=>part.endsWith(attribute+'='))];
 const jsonResponse=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 const validFile=path=>({path,patch:'raw patch',metadata:{before:null,after:{uid:0,gid:0,mode:'0644'}},parents:[]});
@@ -977,22 +957,22 @@ def test_native_diff_row_independent_disclosure_and_safe_region_identity():
  const other='homeassistant/space-tag/other.yaml';
  n.result={ticket:'bound',intent:'save',patches:[{path,eligible:true},{path:other,eligible:true},{path:'homeassistant/big',eligible:false,reason:'File is too large'}]};
  const requests=[];n.loadFile=path=>requests.push(path);
- const row=n.fileRows()[0];eventHandler(row,'change')({target:{checked:true}});
+ const row=fileRow(n,path);eventHandler(row,'change')({target:{checked:true}});
  assert(n.selectedFiles.has(path));assert(!n.openFiles.has(path));assert.equal(requests.length,0);
  const arrow=allTemplates(row).find(template=>template.strings.join('').includes('class="file-disclosure"'));
  assert(arrow);assert.equal(valueAfter(arrow,'aria-expanded'),'false');
  const id=valueAfter(arrow,'aria-controls');assert.equal(id,n.fileRegionId(path));assert.match(id,/^[a-z0-9-]+$/);
  assert.notEqual(id,n.fileRegionId(other));assert.notEqual(id,new HaOpsNativePreview().fileRegionId(path));assert.equal(id,n.fileRegionId(path));
  eventHandler(arrow,'click')();assert(n.openFiles.has(path));assert(n.selectedFiles.has(path));assert.deepEqual(requests,[path]);
- const opened=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-disclosure"'));
+ const opened=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-disclosure"'));
  assert.equal(valueAfter(opened,'aria-expanded'),'true');assert.equal(valueAfter(opened,'aria-controls'),id);
- const region=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-content"'));
+ const region=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-content"'));
  assert.equal(valueAfter(region,'id'),id);assert.equal(valueAfter(region,'?hidden'),false);
  eventHandler(opened,'click')();assert(!n.openFiles.has(path));assert.deepEqual(requests,[path]);
- const closedRegion=allTemplates(n.fileRows()[0]).find(template=>template.strings.join('').includes('class="file-content"'));
+ const closedRegion=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-content"'));
  assert.equal(valueAfter(closedRegion,'?hidden'),true);
- assert(!allTemplates(n.fileRows()[2]).some(template=>template.strings.join('').includes('class="file-disclosure"')));
- const templates=allTemplates(n.fileRows()[0]);
+ assert(!allTemplates(fileRow(n,'homeassistant/big')).some(template=>template.strings.join('').includes('class="file-disclosure"')));
+ const templates=allTemplates(fileRow(n,path));
  assert(templates.some(template=>template.values.includes(path)&&template.strings.join('').includes('class="file-path"')));
  assert(!templates.some(template=>/<(?:section|code|div)[^>]*@(?:click|keydown)=/.test(template.strings.join(''))));
  assert(!templates.some(template=>template.strings.join('').includes('@opened-changed=')));
@@ -1067,7 +1047,7 @@ def test_metadata_rows_and_ble_labels_preserve_identity_without_content_loads():
  for (const bad of [path.toLowerCase(),path+'x',path.replace('.images','.image'),path.replace('.storage/','.storage/nested/'),path.replace('ble_esl','other_ble_esl'),path.replace('01M6','1M6')])assert.equal(n.fileLabel(bad),'');
  n.result={ticket:'one',intent:'save',patches:[{path,kind:'metadata',metadata:{before:{kind:'file',uid:1,gid:2,mode:'0644'},after:{kind:'file',uid:3,gid:4,mode:'0640'}}},{path:'content',kind:'modified'}]};
  n.openFiles=new Set([path]);n.fileDetails.set(path,{file:validFile(path)});
- const templates=allTemplates(n.fileRows()[0]);
+ const templates=allTemplates(fileRow(n,path));
  assert(!templates.some(t=>t.strings.join('').includes('class="file-disclosure"')||t.strings.join('').includes('class="file-content"')));
  assert(templates.some(t=>t.values.includes(path)));assert.match(n.rowMetadataText(n.result.patches[0].metadata),/UID 1 → 3.*GID 2 → 4.*Mode 0644 → 0640/);
  let reads=0;fetch=async()=>{reads++;throw Error('must not fetch metadata');};n.loadFile(path,true);n.expandFile(path,true);await n.detailQueue;assert.equal(reads,0);
@@ -1157,3 +1137,73 @@ const pre=templates(n.render()).find(t=>t.strings[0].includes('<pre aria-label='
 '''
     result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=8)
     assert result.returncode==0,result.stderr
+
+
+def test_change_tree_merges_real_directories_and_preserves_canonical_records():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const directory={path:'homeassistant/a',entry_kind:'directory',kind:'metadata',metadata:{before:{kind:'directory',uid:1,gid:2,mode:'0755'},after:{kind:'directory',uid:2,gid:2,mode:'0750'}}};
+ const children=[{path:'homeassistant/a/same.yaml',kind:'modified'},{path:'homeassistant/ab/same.yaml',kind:'added'},{path:'homeassistant/a/žluťoučký & space.yaml',kind:'metadata'}];
+ for(const patches of [[directory,...children],[...children,directory]]){
+   const unchanged=JSON.stringify(patches);n.result={ticket:'one',intent:'apply',patches};
+   const rows=n.changeTreeRows();assert.equal(rows.length,6);assert.equal(rows.filter(row=>row.path===directory.path).length,1);
+   assert.equal(rows.find(row=>row.path===directory.path).patch,directory);
+   assert.equal(rows.find(row=>row.path==='homeassistant/ab/same.yaml').depth,2);
+   assert.deepEqual(rows.filter(row=>row.patch).map(row=>row.patch).sort((a,b)=>a.path.localeCompare(b.path)),patches.slice().sort((a,b)=>a.path.localeCompare(b.path)));
+   assert(rows.every(row=>!row.hidden));assert.equal(JSON.stringify(patches),unchanged);
+   const synthetic=n.fileRows().filter(t=>valueAfter(t,'data-group-path')!==null);assert.equal(synthetic.length,2);
+   assert(synthetic.every(t=>!allTemplates(t).some(child=>child.strings.join('').includes('<vaadin-checkbox'))));
+   n.selectAllFiles(true);assert.deepEqual([...n.selectedFiles].sort(),patches.map(p=>p.path).sort());
+   n.toggleChangeDirectory(directory.path);assert.equal(n.changeTreeRows().filter(row=>row.hidden).length,2);
+   assert(!n.changeTreeRows().find(row=>row.path==='homeassistant/ab/same.yaml').hidden);
+   const before=[...n.selectedFiles];let payload;n.runCommand=async(command,value)=>{payload=value;return {native_result:{review_id:'owned'}};};
+   await n.reviewApply();assert.deepEqual(payload.selected.slice().sort(),children.map(row=>row.path).sort());assert.deepEqual(payload.selected_directories,[directory.path]);assert.deepEqual([...n.selectedFiles],before);
+   n.toggleChangeDirectory(directory.path);assert(n.changeTreeRows().every(row=>!row.hidden));
+   n.toggleChangeDirectory('homeassistant');n.result={...n.result};assert.equal(n.collapsedDirectories.size,0);
+ }
+ """)
+
+
+def test_change_hierarchy_collapse_preserves_pending_diff_and_fresh_result_fence():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const path='homeassistant/a/file.yaml';
+ n.result={ticket:'one',intent:'save',patches:[{path,kind:'modified'}]};
+ let finish,reads=0;fetch=async()=>{reads++;return new Promise(resolve=>finish=resolve);};
+ n.toggleFile(path,true);n.expandFile(path,true);await Promise.resolve();
+ const pending=n.fileDetails.get(path).request;n.toggleChangeDirectory('homeassistant/a');
+ assert(!pending.controller.signal.aborted);assert(n.openFiles.has(path));assert(n.selectedFiles.has(path));
+ finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(path)}));await n.detailQueue;
+ n.toggleChangeDirectory('homeassistant/a');assert.equal(reads,1);assert.equal(n.fileDetails.get(path).file.path,path);
+ n.expandFile(path,false);n.expandFile(path,true);await Promise.resolve();
+ const old=n.fileDetails.get(path).request;n.toggleChangeDirectory('homeassistant');n.result={ticket:'two',intent:'save',patches:[{path,kind:'modified'}]};
+ assert(old.controller.signal.aborted);finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(path)}));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(n.fileDetails.size,0);assert.equal(n.openFiles.size,0);assert.equal(n.collapsedDirectories.size,0);
+ """)
+
+
+def test_full_path_copy_is_exact_async_latest_only_and_has_manual_recovery():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();const a='homeassistant/a/žluťoučký & same.yaml',b='homeassistant/ab/same.yaml';
+ let resolveA,rejectB;const writes=[];Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:path=>{writes.push(path);return new Promise((resolve,reject)=>{if(path===a)resolveA=resolve;else rejectB=reject;});}}}});
+ n.result={ticket:'one',patches:[{path:a},{path:b}]};n.selectedFiles.add(a);n.openFiles.add(a);n.saveReview={review_id:'keep'};const draft=n.draft;
+ const first=n.copyPath(a);assert.deepEqual(n.copyStatus,{path:a,state:'pending'});
+ const second=n.copyPath(b);rejectB(Error('denied'));await second;assert.deepEqual(n.copyStatus,{path:b,state:'failure'});
+ resolveA();await first;assert.deepEqual(n.copyStatus,{path:b,state:'failure'});assert.deepEqual(writes,[a,b]);
+ assert(allTemplates(n.copyStatusTemplate()).some(t=>t.values.includes(b)));assert(n.selectedFiles.has(a));assert(n.openFiles.has(a));assert.equal(n.saveReview.review_id,'keep');assert.equal(n.draft,draft);
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});await n.copyPath(a);assert.deepEqual(n.copyStatus,{path:a,state:'failure'});
+ navigator.clipboard={writeText:async path=>writes.push(path)};await n.copyPath(a);assert.equal(n.copyStatus.state,'success');assert(!allTemplates(n.copyStatusTemplate()).some(t=>t.values.includes(a)));
+ navigator.clipboard.writeText=()=>new Promise(resolve=>resolveA=resolve);const obsolete=n.copyPath(a);n.result={ticket:'new',patches:[]};resolveA();await obsolete;assert.equal(n.copyStatus,null);
+ """)
+
+
+def test_change_details_single_line_retains_full_text_and_prioritizes_eligibility():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();const path='homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images';
+ n.result={patches:[{path,kind:'metadata',eligible:false,reason:'File is too large',metadata:{before:{kind:'file',uid:1,gid:2,mode:'0644'},after:{kind:'file',uid:3,gid:4,mode:'0640'}}}]};
+ const details=allTemplates(fileRow(n,path)).find(t=>t.strings.join('').includes('class="file-details"'));
+ const full='File is too large • Metadata • UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640 • BLE ESL images';
+ assert.equal(details.values[details.strings.findIndex(part=>part.includes('<div class="file-details" title='))],full);
+ const spans=allTemplates(details).filter(t=>t.strings.some(part=>part.endsWith('<span class=')));
+ assert.deepEqual(spans.map(t=>t.values.at(-1)),['File is too large','Metadata','UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640','BLE ESL images']);
+ assert(spans.every(t=>!t.strings.join('').includes('aria-hidden')));
+ """)

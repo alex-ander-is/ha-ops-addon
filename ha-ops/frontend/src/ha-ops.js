@@ -9,7 +9,6 @@ import "@vaadin/confirm-dialog";
 import "@vaadin/details";
 import "@vaadin/grid/vaadin-grid.js";
 import "@vaadin/grid/vaadin-grid-column.js";
-import "@vaadin/grid/vaadin-grid-tree-toggle.js";
 import "@vaadin/progress-bar";
 import "@vaadin/select";
 import "@vaadin/text-field";
@@ -761,7 +760,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -771,24 +770,31 @@ class HaOpsNativePreview extends LitElement {
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
-    .file-row-header { display:grid; grid-template-columns:40px auto minmax(0,1fr) minmax(0,auto); gap:8px; align-items:center; }
-    .file-disclosure { width:40px; min-width:40px; height:40px; margin:0; padding:0; }
+    .file-row-header, .change-columns { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; align-items:center; }
+    .change-columns { font-weight:600; padding-block:8px; }
+    .file-row[hidden] { display:none; }
+    .path-cell, .tree-name { display:flex; align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
+    .path-cell vaadin-checkbox { flex:none; margin:0; width:32px; }
+    .path-copy, .tree-disclosure { flex:none; width:28px; min-width:28px; height:32px; margin:0; padding:0; }
+    .path-copy svg, .tree-disclosure svg { display:block; width:20px; height:20px; fill:currentColor; }
+    .copy-status code { user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .file-details { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .file-details > * { display:inline; }
+    .file-integration-label { font-weight:600; }
+    .file-disclosure { flex:none; width:28px; min-width:28px; height:32px; margin:0; padding:0; }
     .file-disclosure svg { display:block; width:24px; height:24px; fill:currentColor; }
-    .file-disclosure-space { width:40px; height:40px; }
-    .file-name, .file-content { min-width:0; }
-    .file-name { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-    .file-path { display:inline; min-width:0; flex:0 1 auto; user-select:text; cursor:text; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .file-disclosure-space { flex:none; width:28px; height:32px; }
+    .file-content { min-width:0; }
+    .file-path, .tree-basename { display:block; min-width:0; flex:1 1 auto; user-select:text; cursor:text; white-space:pre; overflow:hidden; text-overflow:ellipsis; }
     .file-row.ineligible { color:var(--ha-muted, #56616b); }
-    .file-ineligible-reason { display:block; flex-basis:100%; color:var(--ha-muted, #56616b); }
+    .file-ineligible-reason { color:var(--ha-muted, #56616b); }
     .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
     .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
-    .file-row-header > vaadin-checkbox { margin:0; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
     .file-kind { color:var(--ha-muted, #56616b); }
     .file-detail.unwrap pre { white-space:pre; overflow-wrap:normal; }
     vaadin-grid { display:block; min-width:0; width:100%; }
-    vaadin-grid-tree-toggle { overflow-wrap:anywhere; white-space:normal; }
     .tree-icon { width:20px; height:20px; margin-inline-end:5px; vertical-align:middle; fill:currentColor; }
     .tree-reason { overflow-wrap:anywhere; white-space:normal; }
     .folder-selection-lists, .folder-selection-content { min-width:0; max-width:100%; }
@@ -799,8 +805,7 @@ class HaOpsNativePreview extends LitElement {
     vaadin-confirm-dialog.folder-selection-dialog::part(content) { min-height:0; flex:1 1 auto; overflow-y:auto; overscroll-behavior:contain; }
     vaadin-confirm-dialog.folder-selection-dialog::part(header), vaadin-confirm-dialog.folder-selection-dialog::part(footer) { flex:none; }
 
-    .entry-icon { flex:none; width:18px; height:18px; fill:currentColor; vertical-align:middle; }
-    .row-metadata { grid-column:4; justify-self:end; text-align:right; font-size:0.85em; overflow-wrap:anywhere; }
+    .row-metadata { font-size:0.85em; overflow-wrap:anywhere; }
     .patch-heading { display:flex; align-items:center; gap:12px; font-weight:600; }
     .raw-file-patch { min-width:0; max-height:32rem; overflow:auto; white-space:pre-wrap; scrollbar-color:#748394 #e3e8ed; scrollbar-width:auto; }
     .unwrap .raw-file-patch { white-space:pre; }
@@ -814,7 +819,7 @@ class HaOpsNativePreview extends LitElement {
     .patch-line.header { color:#536273; font-weight:600; }
     .patch-line ins { background:#acf0b8; text-decoration:underline; font-weight:600; }
     .patch-line del { background:#ffbaba; text-decoration:line-through; font-weight:600; }
-    @media(max-width:600px) { .file-row-header { grid-template-columns:40px auto minmax(0,1fr); } .row-metadata { grid-column:3; justify-self:start; text-align:left; } }
+    @media(max-width:600px) { .file-row-header, .change-columns { gap:8px; } .path-cell, .tree-name { padding-inline-start:min(calc(var(--path-depth, 0) * 6px), 12px); } }
     .intraline .added { background:color-mix(in srgb, var(--ha-success, #43a047) 25%, transparent); text-decoration:underline; }
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
@@ -842,6 +847,8 @@ class HaOpsNativePreview extends LitElement {
     if (previous !== value) {
       this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
       for (const state of this.fileDetails?.values() || []) state.request?.controller?.abort();
+      this.collapsedDirectories = new Set();
+      this.copySequence = (this.copySequence || 0) + 1; this.copyStatus = null;
       this.selectedFiles = new Set();
       this.openFiles = new Set();
       this.fileDetails = new Map();
@@ -905,27 +912,86 @@ class HaOpsNativePreview extends LitElement {
     if (this.result !== display || this.displayEpoch !== epoch || this.fileChoiceBlocked() || this.isConnected === false) return;
     return this.act('native_preview', {direction:display.intent});
   }
+  changeTreeRows() {
+    const roots = new Map();
+    for (const patch of this.result?.patches || []) {
+      let siblings = roots, path = '';
+      const segments = patch.path.split('/');
+      segments.forEach((name, depth) => {
+        path = depth ? `${path}/${name}` : name;
+        let node = siblings.get(name);
+        if (!node) {
+          node = {path, name, depth, children:new Map(), patch:null};
+          siblings.set(name, node);
+        }
+        if (depth === segments.length - 1) node.patch = patch;
+        siblings = node.children;
+      });
+    }
+    const rows = [];
+    const visit = (siblings, hidden = false) => {
+      for (const node of siblings.values()) {
+        rows.push({...node, hidden});
+        visit(node.children, hidden || this.collapsedDirectories.has(node.path));
+      }
+    };
+    visit(roots);
+    return rows;
+  }
+  toggleChangeDirectory(path) {
+    const collapsed = new Set(this.collapsedDirectories);
+    if (collapsed.has(path)) collapsed.delete(path); else collapsed.add(path);
+    this.collapsedDirectories = collapsed;
+  }
+  async copyPath(path) {
+    const sequence = this.copySequence = (this.copySequence || 0) + 1;
+    this.copyStatus = {path, state:'pending'};
+    try {
+      if (typeof globalThis.navigator?.clipboard?.writeText !== 'function') throw new Error('Clipboard unavailable');
+      await globalThis.navigator.clipboard.writeText(path);
+      if (sequence === this.copySequence && this.isConnected !== false) this.copyStatus = {path, state:'success'};
+    } catch {
+      if (sequence === this.copySequence && this.isConnected !== false) this.copyStatus = {path, state:'failure'};
+    }
+  }
+  copyStatusTemplate() {
+    const status = this.copyStatus;
+    return html`<div class="copy-status" role="status" aria-live="polite" aria-atomic="true">${!status ? nothing : status.state === 'pending'
+      ? html`Copying full path…` : status.state === 'success' ? html`Path copied.`
+        : html`Could not copy. Select and copy the full path manually: <code>${status.path}</code>`}</div>`;
+  }
   fileRows() {
-    return (this.result?.patches || []).map(({path, kind, entry_kind = 'file', metadata, eligible = true, reason = ''}) => {
+    return this.changeTreeRows().map(node => {
+      const {path, name, depth, patch, children, hidden} = node;
+      const {kind, entry_kind = 'file', metadata, eligible = true, reason = ''} = patch || {};
+      const directory = children.size > 0 || !patch || entry_kind === 'directory';
       const display = this.result, epoch = this.displayEpoch;
-      const content = this.contentCapable({eligible, entry_kind, kind});
+      const content = Boolean(patch) && !directory && this.contentCapable(patch);
       const detail = this.fileDetails.get(path);
-      const open = this.openFiles.has(path);
+      const open = directory ? !this.collapsedDirectories.has(path) : this.openFiles.has(path);
       const region = this.fileRegionId(path), rights = this.rowMetadataText(metadata);
-      return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
+      const status = {added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || '';
+      const label = this.fileLabel(path);
+      const details = [
+        !eligible && reason ? ['file-ineligible-reason', reason] : null,
+        status ? ['file-kind', status] : null,
+        rights ? ['row-metadata', rights] : null,
+        label ? ['file-integration-label', label] : null,
+      ].filter(Boolean);
+      return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${patch ? path : nothing} data-group-path=${!patch ? path : nothing} ?hidden=${hidden}>
         <div class="file-row-header">
-          ${content ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
-            aria-label=${`${open ? 'Collapse' : 'Expand'} diff for ${path}`} aria-expanded=${String(open)} aria-controls=${region}
-            @click=${() => this.expandFile(path, !this.openFiles.has(path))}>
+          <div class="path-cell" style=${`--path-depth:${depth}`}>
+          ${children.size || content ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
+            aria-label=${`${open ? 'Collapse' : 'Expand'} ${directory ? 'folder' : 'diff'} for ${path}`} aria-expanded=${String(open)} aria-controls=${directory ? nothing : region}
+            @click=${() => directory ? this.toggleChangeDirectory(path) : this.expandFile(path, !this.openFiles.has(path))}>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${open ? mdiChevronDown : mdiChevronRight}></path></svg>
           </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
-          <vaadin-checkbox aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
-            @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
-          <div class="file-name"><svg class="entry-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${entry_kind === 'directory' ? mdiFolder : mdiFileOutline}></path></svg>${this.fileLabel(path) ? html`<strong>${this.fileLabel(path)}</strong>` : nothing}<code class="file-path" data-file-name=${path}>${path}</code>
-            <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>
-            ${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}
+          ${patch ? html`<vaadin-checkbox aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
+            @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>` : nothing}
+          <vaadin-button class="path-copy" theme="icon tertiary" aria-label=${`Copy full path ${path}`} title=${`Copy full path ${path}`} @click=${() => this.copyPath(path)}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${directory ? mdiFolder : mdiFileOutline}></path></svg></vaadin-button>
+          <code class="file-path" data-file-name=${patch ? path : nothing} title=${path}>${name}</code>
           </div>
-          ${rights ? html`<span class="row-metadata">${rights}</span>` : nothing}
+          <div class="file-details" title=${details.map(([,text]) => text).join(' • ')}>${details.map(([className,text],index) => html`${index ? ' • ' : ''}<span class=${className}>${text}</span>`)}</div>
         </div>
         ${content ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
           ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
@@ -1625,30 +1691,18 @@ class HaOpsNativePreview extends LitElement {
         @click=${() => item.error && item.refreshFailed ? item.branch === '' ? this.refreshTree() : this.restoreTreeBranch(item.branch) : this.loadBranch(item.branch, true)}>${item.name}</vaadin-button>`, root);
       return;
     }
-    // Vaadin's stock tree-column renderer records the current item and expected
-    // state before setting notifying properties. Lit property parts commit
-    // before a later event-listener part, so a recycled cell must not retain an
-    // earlier item's closure while expanded is synchronized.
-    renderLit(html`<vaadin-grid-tree-toggle><span></span><span></span></vaadin-grid-tree-toggle>`, root);
-    const toggle = root.querySelector('vaadin-grid-tree-toggle');
-    if (!toggle.treeListener) {
-      toggle.treeListener = event => {
-        const target = event.currentTarget;
-        const value = event.detail.value;
-        if (!target.treeItem?.hasChildren || target.leaf || value === target.renderedExpanded || value !== target.expanded) return;
-        this.toggleTree(target.treeItem.path, value);
-      };
-      toggle.addEventListener('expanded-changed', toggle.treeListener);
-    }
-    toggle.treeItem = item;
-    toggle.renderedExpanded = this.treeExpanded.has(item.path);
-    toggle.dataset.treePath = item.path;
-    toggle.dataset.treeFocus = 'disclosure';
-    toggle.level = item.level;
-    toggle.leaf = !item.hasChildren;
-    toggle.expanded = toggle.renderedExpanded;
-    renderLit(this.treeIcon(item), toggle.firstElementChild);
-    toggle.lastElementChild.textContent = item.name;
+    const expanded = this.treeExpanded.has(item.path);
+    renderLit(html`<div class="tree-name" data-tree-path=${item.path} style=${`--path-depth:${item.level || 0}`}>
+      ${item.hasChildren ? html`<vaadin-button class="tree-disclosure" theme="icon tertiary"
+        data-tree-focus-path=${item.path} data-tree-focus="disclosure"
+        aria-label=${`${expanded ? 'Collapse' : 'Expand'} folder ${item.path}`} aria-expanded=${String(expanded)}
+        @click=${() => this.toggleTree(item.path, !this.treeExpanded.has(item.path))}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${expanded ? mdiChevronDown : mdiChevronRight}></path></svg>
+      </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
+      <vaadin-button class="path-copy" theme="icon tertiary" data-tree-focus="copy" data-tree-focus-path=${item.path}
+        aria-label=${`Copy full path ${item.path}`} title=${`Copy full path ${item.path}`} @click=${() => this.copyPath(item.path)}>${this.treeIcon(item)}</vaadin-button>
+      <span class="tree-basename" title=${item.path}>${item.name}</span>
+    </div>`, root);
   };
   treeIcon(row) {
     const folder = row.kind === 'directory';
@@ -1677,7 +1731,7 @@ class HaOpsNativePreview extends LitElement {
   }
   structureTemplate(blocked) {
     const rootError = this.treeErrors.get('');
-    return html`<h2>Tracked Structure</h2>
+    return html`<h2>Tracked Structure</h2>${this.copyStatusTemplate()}
       <div class="actions">
         <vaadin-button data-testid="native-prepare" aria-describedby="native-source-policy-help" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
         <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
@@ -1728,7 +1782,8 @@ class HaOpsNativePreview extends LitElement {
         </div>
         <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
         <p role="status" data-testid="native-selected-count">Selected entries: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</p>
-        ${files.length ? this.fileRows() : html`<p>No confirmed changes found.</p>`}
+        ${this.copyStatusTemplate()}
+        ${files.length ? html`<div class="change-columns"><span>Path</span><span>Details</span></div>${this.fileRows()}` : html`<p>No confirmed changes found.</p>`}
         <vaadin-details><vaadin-details-summary slot="summary">Preview source and diagnostics</vaadin-details-summary>
           <p>Source: <code>${this.result.source}</code></p><p>${this.result.normalization}</p>
           ${this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`)}

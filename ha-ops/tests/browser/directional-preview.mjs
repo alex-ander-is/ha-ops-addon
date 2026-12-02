@@ -38,12 +38,12 @@ async (page) => {
     check(await grid.evaluate(element => [...element.querySelectorAll('vaadin-grid-column')]
       .map(column => column.header).join(',') === 'Name,Details,Size,Track'),
       'The columns are Name, Details, Size, and Track');
-    const icon = path => node(path).locator('svg');
+    const icon = path => node(path).locator('[data-tree-icon]');
     check(await icon('homeassistant').getAttribute('data-tree-icon') === 'mdi:folder',
       'The MDI folder icon renders with the name');
     check(requests.filter(row => row.url.includes('/native-tree')).every(row => !row.url.includes('path=')),
       'Opening the structure only reads the root');
-    await node('homeassistant').click();
+    await node('homeassistant').locator('.tree-disclosure').click();
     await node('homeassistant/.storage').waitFor();
     const cloud = 'homeassistant/.cloud';
     const reason = structure.locator(`[data-reason-path="${cloud}"]`);
@@ -61,18 +61,18 @@ async (page) => {
     await grid.hover();
     await page.mouse.wheel(0, 480);
     await page.waitForFunction(() => document.scrollingElement.scrollTop > 0);
-    check(await node('homeassistant').evaluate(element => element.expanded),
+    check(await node('homeassistant').evaluate(element => element.querySelector('.tree-disclosure')?.getAttribute('aria-expanded') === 'true'),
       'Page scrolling keeps homeassistant expanded');
     check(await grid.evaluate(element => element.shadowRoot.querySelector('#table').scrollTop) === tableBefore,
       'The Grid does not consume vertical page scrolling');
     await page.evaluate(() => window.scrollTo(0,0));
     await node('homeassistant/.storage').waitFor();
-    await node('homeassistant/.storage').click();
+    await node('homeassistant/.storage').locator('.tree-disclosure').click();
     const file = node('homeassistant/.storage/core.config');
     await file.waitFor();
     check(await icon('homeassistant/.storage/core.config').getAttribute('data-tree-icon') === 'mdi:file-outline',
       'Files use the generic MDI outline');
-    check(await file.evaluate(element => element.leaf), 'A file has no disclosure toggle');
+    check(await file.evaluate(element => !element.querySelector('.tree-disclosure')), 'A file has no disclosure toggle');
     check((await file.innerText()).includes('core.config') && !(await file.innerText()).includes('homeassistant/'),
       'A nested row displays only the basename');
     await track('homeassistant').press('Space');
