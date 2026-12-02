@@ -15,6 +15,7 @@ import uuid
 
 import i18n
 import jobs as job_logic
+import registry_cleanup
 import registry_diff
 import state as state_store
 
@@ -339,7 +340,7 @@ def start_reserved_background(ctx, target, *args, state_updates=None, lock_acqui
             def run_claimed_command():
                 ctx.update_command(command_id, "running")
                 try:
-                    outcome = target(*args, lock_acquired=reserved_lock)
+                    outcome = target(*args, lock_acquired=reserved_lock, **({"command_id": command_id} if action == "deleted_devices_preview" else {}))
                     final_state = ctx.read_state()
                     result = {"ok": final_state.get("last_status") not in {"error", "interrupted"},
                         "status": final_state.get("last_status"), "message": final_state.get("last_message", "")}
@@ -397,7 +398,7 @@ UI_STATE_FIELDS = frozenset({
     "apply_preview_id", "apply_decision_revision", "save_preview_id", "save_decision_revision",
     "last_deleted_devices_rows", "last_deleted_devices_tree", "last_deleted_devices_count",
     "last_deleted_devices_device_count", "last_deleted_devices_entity_count", "last_deleted_devices_fingerprint",
-    "last_deleted_devices_generated_at", "deleted_devices_pending_confirmation", "deleted_devices_pending_device_count",
+    "last_deleted_devices_generated_at", "last_deleted_devices_command_id", "deleted_devices_pending_confirmation", "deleted_devices_pending_device_count",
     "deleted_devices_pending_entity_count", "deleted_devices_pending_tree", "deleted_devices_pending_tree_error",
     "deleted_devices_recovery_phase", "last_retained_devices_rows", "last_retained_devices_fingerprint",
     "last_retained_devices_generated_at",
@@ -618,6 +619,36 @@ def dispatch_command(ctx, command, body=None, start_job=None):
         return command_result(True, "state snapshot", **_snapshot_payload(ctx))
     if command == "debug_snapshot":
         return command_result(True, "debug snapshot", **_snapshot_payload(ctx))
+    if command == "deleted_devices_preview_diff_get":
+        locked = False
+        try:
+            ok, state, locked = reserve_action_slot(ctx, command)
+            if not ok or command_in_flight(ctx.read_state()):
+                raise RuntimeError("Another command is active or requires recovery")
+            def identity(current):
+                return tuple(current.get(key) for key in (
+                    "last_deleted_devices_fingerprint", "last_deleted_devices_generated_at",
+                    "last_deleted_devices_command_id"))
+            expected = (body.get("fingerprint"), body.get("generated_at"), body.get("owner"))
+            def validate(current):
+                if (not all(isinstance(value, str) and value for value in expected)
+                        or identity(current) != expected
+                        or current.get("last_status") == "running"
+                        or current.get("deleted_devices_pending_confirmation")
+                        or current.get("deleted_devices_recovery_phase") not in (None, "", "none")
+                        or current.get(state_store.ACTIVE_OPERATION_KEY)):
+                    raise RuntimeError("Deleted entries preview changed. Run Check deleted devices again.")
+            validate(state)
+            diff = registry_cleanup.proposed_deleted_devices_diff(ctx.config_dir, expected[0])
+            validate(ctx.read_state())
+            result = command_result(True, diff=diff, fingerprint=expected[0], generated_at=expected[1], owner=expected[2])
+            if len(json.dumps(result).encode("utf-8")) > registry_cleanup.PROPOSED_DIFF_MAX_BYTES:
+                raise RuntimeError("Proposed diff is too large to display completely.")
+            return result
+        except Exception as exc:
+            return command_result(False, str(exc), status=409)
+        finally:
+            release_action_slot(ctx, locked)
     if command == "pending_deleted_devices_diff_get":
         try:
             state = ctx.read_state()
@@ -840,9 +871,9 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = ("/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
+POST_ENDPOINTS = ("/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",
@@ -1068,6 +1099,14 @@ def create_handler(ctx):
                 return
             if route in {"/api/v1/state", "/debug-snapshot"}:
                 self.send_json(dispatch_command(ctx, "debug_snapshot"))
+                return
+            if route == "/deleted-devices-preview-diff-get":
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                if set(query) != {"fingerprint", "generated_at", "owner"} or any(len(values) != 1 for values in query.values()):
+                    self.send_json(command_result(False, "Exact read parameters required"), status=400)
+                    return
+                result = dispatch_command(ctx, "deleted_devices_preview_diff_get", {key: values[0] for key, values in query.items()})
+                self.send_json(result, status=200 if result.get("ok") else 409)
                 return
             if route == "/pending-deleted-devices-diff-get":
                 result = dispatch_command(ctx, "pending_deleted_devices_diff_get")

@@ -372,6 +372,7 @@ DELETED_DEVICES_PREVIEW_CLEAR_UPDATES = {
     "last_deleted_devices_entity_count": 0,
     "last_deleted_devices_fingerprint": None,
     "last_deleted_devices_generated_at": None,
+    "last_deleted_devices_command_id": None,
     "deleted_devices_pending_tree": None,
     "deleted_devices_pending_tree_error": "",
 }
@@ -525,6 +526,7 @@ def default_state():
         "last_deleted_devices_entity_count": 0,
         "last_deleted_devices_fingerprint": None,
         "last_deleted_devices_generated_at": None,
+        "last_deleted_devices_command_id": None,
         "last_retained_devices_preview": "",
         "last_retained_devices_rows": [],
         "last_retained_devices_count": 0,

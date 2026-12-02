@@ -691,3 +691,75 @@ def test_native_tree_http_validation_startup_busy_and_recovery(workflow):
     assert len(inventory_calls) == 1
     assert ctx.run_lock.acquire(blocking=False)
     ctx.run_lock.release()
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_proposed_cleanup_diff_is_array_only_bound_and_read_only(workflow, compact):
+    import registry_cleanup
+    adapter, root, _ = workflow
+    ctx = context(adapter)
+    ctx.config_dir = root / 'homeassistant'
+    storage = ctx.config_dir / '.storage'
+    storage.mkdir(exist_ok=True)
+    devices = [{'id':'removed-device', 'all_values':['žluťoučký', {'text':'<script>exact</script>'}]}]
+    entities = [{'entity_id':'sensor.removed', 'unknown':{'all':'retained exactly'}}]
+    for name, active, deleted in [('device', 'devices', devices), ('entity', 'entities', entities)]:
+        data = {'version':1, 'secret_canary':'TOP_LEVEL_ACTIVE_CANARY', 'data':{active:[{'id':'ACTIVE_CANARY'}], 'deleted_'+active:deleted}}
+        (storage / ('core.'+name+'_registry')).write_text(json.dumps(data, ensure_ascii=False, indent=None if compact else 2))
+    preview = registry_cleanup.build_deleted_devices_preview(ctx.config_dir)
+    ctx.write_state({'last_deleted_devices_fingerprint':preview['fingerprint'], 'last_deleted_devices_generated_at':'fixture-generation', 'last_deleted_devices_command_id':'check-A', 'last_deleted_devices_count':2})
+    body = dict(fingerprint=preview['fingerprint'], generated_at='fixture-generation', owner='check-A')
+    before = fingerprint(root), fingerprint(adapter.data)
+    forbidden = mock.Mock(side_effect=AssertionError('read must not write'))
+    with mock.patch.object(ctx, 'clear_deleted_devices', forbidden), mock.patch.object(ctx, 'create_deleted_devices_rollback', forbidden), mock.patch.object(ctx, 'core_stop', forbidden), mock.patch.object(ctx, 'core_start', forbidden), mock.patch.object(ctx, 'create_ha_backup', forbidden):
+        result = web.dispatch_command(ctx, 'deleted_devices_preview_diff_get', body)
+    assert result['ok'], result
+    assert (fingerprint(root), fingerprint(adapter.data)) == before
+    assert result['owner'] == 'check-A'
+    patch = result['diff']
+    assert 'ACTIVE_CANARY' not in patch and 'TOP_LEVEL_ACTIVE_CANARY' not in patch
+    assert 'data.deleted_devices' in patch and 'data.deleted_entities' in patch and '+[]' in patch
+    for value in ('removed-device', 'žluťoučký', '<script>exact</script>', 'sensor.removed', 'retained exactly'):
+        assert value in patch
+    for invalid in ({}, {**body,'owner':'check-B'}, {**body,'fingerprint':''}, {**body,'generated_at':'old'}):
+        assert not web.dispatch_command(ctx, 'deleted_devices_preview_diff_get', invalid)['ok']
+    original = registry_cleanup.proposed_deleted_devices_diff
+    def replaced(*args):
+        diff = original(*args)
+        ctx.write_state({'last_deleted_devices_command_id':'check-B'})
+        return diff
+    with mock.patch.object(registry_cleanup, 'proposed_deleted_devices_diff', replaced):
+        rejected = web.dispatch_command(ctx, 'deleted_devices_preview_diff_get', body)
+    assert not rejected['ok'] and 'diff' not in rejected
+
+
+def test_proposed_cleanup_diff_missing_malformed_stale_and_bounds(tmp_path, monkeypatch):
+    import registry_cleanup as r
+    storage = tmp_path / '.storage'
+    storage.mkdir()
+    device = storage / 'core.device_registry'
+    entity = storage / 'core.entity_registry'
+    device.write_text(json.dumps({'data':{'devices':[],'deleted_devices':[{'id':'deleted'}]}}))
+    expected = r.device_registry_fingerprint(tmp_path)
+    # Match the established text fingerprint semantics for CRLF registries.
+    device.write_bytes(device.read_bytes().replace(b'}', b'}\r\n'))
+    expected = r.device_registry_fingerprint(tmp_path)
+    before = fingerprint(tmp_path)
+    assert 'deleted' in r.proposed_deleted_devices_diff(tmp_path, expected)
+    assert fingerprint(tmp_path) == before and not entity.exists()
+    with pytest.raises(RuntimeError, match='changed'):
+        r.proposed_deleted_devices_diff(tmp_path, 'stale')
+    entity.write_text('{')
+    with pytest.raises(RuntimeError):
+        r.proposed_deleted_devices_diff(tmp_path, expected)
+    entity.unlink()
+    monkeypatch.setattr(r, 'PROPOSED_DIFF_MAX_BYTES', 8)
+    with pytest.raises(RuntimeError, match='too large'):
+        r.proposed_deleted_devices_diff(tmp_path, expected)
+    monkeypatch.setattr(r, 'PROPOSED_DIFF_MAX_BYTES', 1024 * 1024)
+    actual = r.device_registry_fingerprint
+    with mock.patch.object(r, 'device_registry_fingerprint', return_value='changed-during-generation'):
+        with pytest.raises(RuntimeError, match='changed'):
+            r.proposed_deleted_devices_diff(tmp_path, expected)
+    device.write_text(json.dumps({'data':{'devices':[],'deleted_devices':[]}}))
+    assert r.proposed_deleted_devices_diff(tmp_path, actual(tmp_path)) == ''

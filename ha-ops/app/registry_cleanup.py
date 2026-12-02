@@ -485,22 +485,32 @@ def validated_areas(data):
     return registry_collection(data, "core.area_registry", "areas")
 
 
-def read_validated_device_registry(config_dir):
+def _registry_text(path, max_bytes=None):
+    if max_bytes is None:
+        return path.read_text(encoding="utf-8")
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise RuntimeError("Registry is too large for a complete proposed diff.")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_validated_device_registry(config_dir, max_bytes=None):
     path = device_registry_path(config_dir)
     if not path.exists():
         raise RuntimeError(f"Home Assistant device registry not found: {path}")
-    text = path.read_text(encoding="utf-8")
+    text = _registry_text(path, max_bytes)
     data = _parse_registry_text("core.device_registry", text)
     validated_devices(data)
     validated_deleted_devices(data)
     return path, text, data
 
 
-def read_validated_entity_registry(config_dir):
+def read_validated_entity_registry(config_dir, max_bytes=None):
     path = entity_registry_path(config_dir)
     if not path.exists():
         return path, None, None
-    text = path.read_text(encoding="utf-8")
+    text = _registry_text(path, max_bytes)
     data = _parse_registry_text("core.entity_registry", text)
     validated_entities(data)
     validated_deleted_entities(data)
@@ -1697,10 +1707,45 @@ def build_deleted_devices_preview(config_dir, history_context=None, current_zigb
     }
 
 
-def device_registry_fingerprint(config_dir):
-    _path, text, _data = read_validated_device_registry(config_dir)
-    _entity_path, entity_text, _entity_data = read_validated_entity_registry(config_dir)
+def device_registry_fingerprint(config_dir, max_bytes=None):
+    _path, text, _data = read_validated_device_registry(config_dir, max_bytes)
+    _entity_path, entity_text, _entity_data = read_validated_entity_registry(config_dir, max_bytes)
     return registry_fingerprint(text, entity_text)
+
+
+PROPOSED_DIFF_MAX_BYTES = 8 * 1024 * 1024
+
+
+def proposed_deleted_devices_diff(config_dir, expected_fingerprint):
+    """Read-only removal detail; exclude active entries and serialization changes."""
+    if not isinstance(expected_fingerprint, str) or not expected_fingerprint:
+        raise RuntimeError("Run Check deleted devices again before viewing the proposed diff.")
+    path, text, data = read_validated_device_registry(config_dir, PROPOSED_DIFF_MAX_BYTES)
+    entity_path, entity_text, entity_data = read_validated_entity_registry(config_dir, PROPOSED_DIFF_MAX_BYTES)
+    if registry_fingerprint(text, entity_text) != expected_fingerprint:
+        raise RuntimeError("Deleted entries changed. Run Check deleted devices again.")
+    arrays = [(path, "deleted_devices", validated_deleted_devices(data))]
+    if entity_data is not None:
+        arrays.append((entity_path, "deleted_entities", validated_deleted_entities(entity_data)))
+    patches = []
+    size = 0
+    for origin, key, values in arrays:
+        if not values:
+            continue
+        # The optional reader cap bounds input; also bound encoded output.
+        before = json.dumps(values, ensure_ascii=False, indent=2) + "\n"
+        if len(before.encode("utf-8")) > PROPOSED_DIFF_MAX_BYTES:
+            raise RuntimeError("Proposed diff is too large to display completely.")
+        label = f".storage/{origin.name} / data.{key}"
+        for line in difflib.unified_diff(before.splitlines(keepends=True), ["[]\n"],
+                                         fromfile=label, tofile=label, n=0):
+            size += len(line.encode("utf-8"))
+            if size > PROPOSED_DIFF_MAX_BYTES:
+                raise RuntimeError("Proposed diff is too large to display completely.")
+            patches.append(line)
+    if device_registry_fingerprint(config_dir, PROPOSED_DIFF_MAX_BYTES) != expected_fingerprint:
+        raise RuntimeError("Deleted entries changed. Run Check deleted devices again.")
+    return "".join(patches)
 
 
 def clear_deleted_devices(config_dir, expected_fingerprint):

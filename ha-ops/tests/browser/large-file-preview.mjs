@@ -64,7 +64,7 @@ async (page) => {
         if(!match||decodeURIComponent(match[1].replace(/\+/g,' '))!==path||!fault){await route.continue();return;}
         if(fault==='delay'){held=route;await page.evaluate(()=>{window.__diffRowHeld=true;});return;}
         if(fault==='html'){await route.fulfill({status:502,contentType:'text/html',body:'<html>synthetic upstream error</html>'});return;}
-        await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({ok:false,message:'Preview is stale; run a fresh Preview.'})});
+        await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({ok:false,message:'Unrelated read refusal.'})});
       }catch(error){if(observerErrors.length<10)observerErrors.push(String(error));await route.abort().catch(()=>{});}
     };
     await page.route(pattern,intercept);
@@ -76,9 +76,9 @@ async (page) => {
       check(await changes.evaluate((n,path)=>Boolean(n.fileDetails.get(path)?.file),path),'Explicit retry loads the real bound file');
       await collapse().click();fault='stale';
       await expand().click();await changes.evaluate(async n=>{await n.detailQueue;});
-      check((await row.getByRole('alert').innerText())==='HTTP 409: Preview is stale; run a fresh Preview.','Freshness refusal remains explicit');
+      check((await row.getByRole('alert').innerText())==='HTTP 409: Unrelated read refusal.','Unrelated 409 refusal remains explicit');
       const staleCount=detailReads();await row.getByRole('button',{name:'Retry diff',exact:true}).click();await changes.evaluate(async n=>{await n.detailQueue;});
-      check(detailReads()===staleCount+1&&(await row.getByRole('alert').innerText()).includes('HTTP 409'),'Retry does not rebase or bypass the stale ticket');
+      check(detailReads()===staleCount+1&&(await row.getByRole('alert').innerText()).includes('HTTP 409'),'Unrelated refusal retains same-ticket Retry');
       await collapse().click();fault='delay';await expand().click();
       await page.waitForFunction(()=>window.__diffRowHeld===true);
       await changes.evaluate((n,path)=>{window.__diffRowController=n.fileDetails.get(path).request.controller;},path);
@@ -89,7 +89,24 @@ async (page) => {
       await changes.evaluate(async n=>{await n.detailQueue;});
       check(await changes.evaluate((n,path)=>!n.openFiles.has(path)&&!n.fileDetails.has(path),path),'Aborted late response cannot repopulate the row');
     }finally{await page.unroute(pattern,intercept);await page.evaluate(()=>{delete window.__diffRowHeld;delete window.__diffRowController;});}
-    rowProofs.push({direction,pathSelectable:true,checkboxIndependent:true,keyboardDisclosure:true,http502Retry:true,stale409Preserved:true,collapseAborts:true});
+    const oldTicket=await changes.evaluate(n=>n.result.ticket);
+    await page.evaluate(async()=>{const r=await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=mutate'});if(!r.ok)throw Error('Mutate fixture failed');});
+    await expand().click();await changes.evaluate(async n=>await n.detailQueue);
+    check((await row.getByRole('alert').innerText())==='HTTP 409: Preview is stale; run a fresh Preview.','Actual ingress refuses changed fixture');
+    const staleReads=detailReads();const commands=[];
+    const capture=r=>{if(r.url().endsWith('/native-preview'))commands.push(JSON.parse(r.postData()).payload);};page.on('request',capture);
+    await row.getByRole('button',{name:'Run fresh Preview',exact:true}).click();
+    await page.waitForFunction(old=>{const n=document.querySelector('[data-testid="change-list"]');return n.result?.ticket&&n.result.ticket!==old;},oldTicket);page.off('request',capture);
+    check(JSON.stringify(commands)===JSON.stringify([{direction}]),'Fresh Preview sends exactly the original direction');
+    check(detailReads()===staleReads,'Fresh Preview does not retry the stale file ticket');
+    check(await changes.evaluate(n=>n.selectedFiles.size===0&&!n.saveReview&&!n.applyReview),'Fresh Preview clears selections/reviews');
+    const ble='homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images';
+    const bleRow=changes.locator(`[data-file-path="${ble}"]`);
+    check(await bleRow.getByText('BLE ESL images',{exact:true}).count()===1,'BLE ESL display label');
+    check(await bleRow.locator('code.file-path').innerText()===ble,'BLE full canonical path remains visible');
+    await bleRow.getByRole('button',{name:'Expand diff for '+ble,exact:true}).click();await changes.evaluate(async n=>await n.detailQueue);
+    check((await bleRow.locator('pre').innerText()).includes(ble),'BLE raw patch retains canonical path');
+    rowProofs.push({direction,pathSelectable:true,checkboxIndependent:true,keyboardDisclosure:true,http502Retry:true,stale409FreshDirectional:true,collapseAborts:true});
   };
 
   try{
@@ -123,6 +140,24 @@ async (page) => {
       check(receipt.raw>8388608&&typeof receipt.review_id==='string','Aggregate raw patch above8MiB reaches explicit Review');
       receipts.push(receipt);
     }
+    const registrySeed=await page.evaluate(async()=>{const r=await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=registry'});return r.json();});
+    await page.evaluate(()=>{window.__cleanupScrolls=[];const original=Element.prototype.scrollIntoView;window.__cleanupScrollOriginal=original;Element.prototype.scrollIntoView=function(options){if(this.dataset.testid==='deleted-devices-preview-section')window.__cleanupScrolls.push(options);else original.call(this,options);};});
+    await page.getByRole('button',{name:'Check deleted devices and entities',exact:true}).click();
+    await page.getByTestId('cleanup-check-outcome').getByText('See findings below…',{exact:true}).waitFor();
+    await page.waitForFunction(()=>window.__cleanupScrolls.length===1);
+    const proposed=page.locator('ha-ops-proposed-raw-diff');await proposed.locator('vaadin-details-summary').click();
+    await proposed.locator('pre').waitFor();const proposedText=await proposed.locator('pre').innerText();
+    check(proposedText.includes('data.deleted_entities')&&proposedText.includes('sensor.removed')&&proposedText.includes('+[]'),'Pre-Remove exact entity array diff');
+    check(!proposedText.includes('CANARY'),'Pre-Remove diff excludes all active entries');
+    check(await proposed.locator('script').count()===0,'Deleted markup stays text');
+    const hashesAfter=await page.evaluate(async()=>{const r=await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=observe'});return r.json();});
+    check(JSON.stringify(hashesAfter.registry_hashes)===JSON.stringify(registrySeed.registry_hashes),'Check and raw expansion preserve registry bytes');
+    await page.evaluate(async()=>{await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=empty'});});
+    await page.getByRole('button',{name:'Check deleted devices and entities',exact:true}).click();
+    await page.getByTestId('cleanup-check-outcome').getByText('No deleted devices or entities found',{exact:true}).waitFor();
+    check(await page.locator('ha-ops-proposed-raw-diff').count()===0,'Empty result offers no removal patch');
+    await page.waitForTimeout(600);check(await page.evaluate(()=>window.__cleanupScrolls.length)===1,'Empty result never scrolls');
+    await page.evaluate(()=>{Element.prototype.scrollIntoView=window.__cleanupScrollOriginal;delete window.__cleanupScrollOriginal;delete window.__cleanupScrolls;});
     check(reviews.some(row=>row.url.endsWith('/native-review-save')&&row.method==='POST'),'Save Review chooses HTTP before send even on healthy WS');
     check(observerErrors.length===0,'Request observer failed: '+observerErrors.join('; '));
     return {passed:true,width:await page.evaluate(()=>innerWidth),indexUnchanged:true,receipts,rowProofs,detailReads:reads.length,reviews};

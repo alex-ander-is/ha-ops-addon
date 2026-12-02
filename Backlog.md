@@ -1,3 +1,9 @@
+# 2026-12-02
+
+- 12. [TODO] Add friendly storage names and collapsible integration groups in 3.0.10
+  - Plan the remaining known `.storage` filenames with readable display names, including core configuration and area, device, and entity registries. Keep each complete original path visible and selectable and preserve canonical paths for selection and raw diffs.
+  - Group related integration files in collapsible sections, show each group's file count, and retain full paths within expanded groups. BLE ESL images is the first display label; qualify additional known names before implementing them.
+
 # 2026-11-29
 
 - 11. [TODO] Improve folder configuration lists and dialog scrolling in 3.0.7

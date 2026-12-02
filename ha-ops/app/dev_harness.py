@@ -727,8 +727,13 @@ class DevHarnessContext(app_context.AppContext):
                 "max_age_hours": self.harness_controller.backup_max_age_hours}
 
 
-    def run_deleted_devices_preview_job(self, lock_acquired=False):
-        return self.harness_controller.run_job(self, "deleted_devices_preview", lock_acquired=lock_acquired)
+    def run_deleted_devices_preview_job(self, lock_acquired=False, command_id=None):
+        if getattr(self, "real_registry_preview_fixture", False):
+            return super().run_deleted_devices_preview_job(lock_acquired=lock_acquired, command_id=command_id)
+        result = self.harness_controller.run_job(self, "deleted_devices_preview", lock_acquired=lock_acquired)
+        if result:
+            self.write_state({"last_deleted_devices_command_id": command_id})
+        return result
 
     def run_deleted_devices_delete_job(self, lock_acquired=False):
         return self.harness_controller.run_job(self, "deleted_devices_delete", lock_acquired=lock_acquired)
@@ -786,6 +791,25 @@ class DevHarnessContext(app_context.AppContext):
             self.harness_controller.backup_max_age_hours = int(hours)
             self.harness_controller.backup_policy = policy
             return {"ok": True}
+        if route == '/__dev_harness__/preview-detail-scenario':
+            import hashlib
+            mode = _first(body, 'mode')
+            if mode == 'mutate':
+                path = self.config_dir / 'large_files' / 'small.yaml'
+                with path.open('a') as stream:
+                    stream.write('# changed after summary\n')
+            elif mode in {'registry', 'empty'}:
+                self.real_registry_preview_fixture = True
+                for name, active, deleted in (
+                    ('device', 'devices', []),
+                    ('entity', 'entities', [] if mode == 'empty' else [{'id':'removed-id', 'entity_id':'sensor.removed', 'note':'<script>exact deleted value</script>'}]),
+                ):
+                    path = self.config_dir / '.storage' / f'core.{name}_registry'
+                    path.write_text(json.dumps({'version':1, 'data':{active:[{'id':f'ACTIVE_{name}_CANARY'}], 'deleted_'+active:deleted}}))
+            elif mode != 'observe':
+                return {'ok':False, 'status':400}
+            paths = [self.config_dir / '.storage' / f'core.{name}_registry' for name in ('device','entity')]
+            return {'ok':True, 'registry_hashes':{path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.exists()}}
         if route == '/__dev_harness__/large-file-scenario':
             import hashlib
             root = self.dev_harness_root
@@ -800,7 +824,12 @@ class DevHarnessContext(app_context.AppContext):
                     live.parent.mkdir(parents=True, exist_ok=True)
                     source.write_bytes(b'source: old\n' if path.endswith('small.yaml') else b'g' * (8388608 + 1) if path.endswith('oversized.yaml') else old)
                     live.write_bytes(b'live: new\n' if path.endswith('small.yaml') else b'l' * (8388608 + 1) if path.endswith('oversized.yaml') else new)
-                _run(['git','add','--','homeassistant/large_files'], cwd=root / 'seed-repo')
+                ble = 'homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images'
+                for base, value in ((root / 'seed-repo', 'old'), (root, 'new')):
+                    target = base / ble
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(json.dumps({'fixture':value}) + '\n')
+                _run(['git','add','--','homeassistant/large_files',ble], cwd=root / 'seed-repo')
                 _run(['git','commit','-m','Seed mixed large-file fixture'], cwd=root / 'seed-repo')
                 _run(['git','push','origin','main'], cwd=root / 'seed-repo')
                 self.native_workflow.prepare(self.load_options())

@@ -668,7 +668,7 @@ class HaOpsPendingRawDiff extends LitElement {
       <vaadin-details .opened=${this.opened} @opened-changed=${this.onOpenedChanged}>
         <vaadin-details-summary slot="summary">${TEXT.advancedRawDiff || "Advanced raw diff"}</vaadin-details-summary>
         ${this.diffState === "loaded"
-          ? html`<pre aria-label=${TEXT.conflictDiffTitle || "Conflict diff"}>${highlightedDiffLines(this.diff)}</pre>`
+          ? html`<pre aria-label=${TEXT.conflictDiffTitle || "Conflict diff"}>${this.preserveRaw === true ? this.diff : highlightedDiffLines(this.diff)}</pre>`
           : html`<div role="status">${this.diffState === "error" ? this.diff : TEXT.rawDiffLoadsOnExpand || "Raw registry diff loads only when this section is expanded."}</div>`}
       </vaadin-details>
     `;
@@ -691,6 +691,42 @@ class HaOpsPendingRawDiff extends LitElement {
   }
 }
 customElements.define("ha-ops-pending-raw-diff", HaOpsPendingRawDiff);
+
+class HaOpsProposedRawDiff extends HaOpsPendingRawDiff {
+  static properties = { identity: {type:String} };
+  constructor() { super(); this.identity = ''; this.preserveRaw = true; }
+  resetDiff() {
+    this.controller?.abort(); this.controller = null;
+    this.opened = false; this.diff = ''; this.diffState = 'idle';
+  }
+  willUpdate(changed) { if (changed.has('identity')) this.resetDiff(); }
+  disconnectedCallback() { this.resetDiff(); super.disconnectedCallback(); }
+  render() {
+    return html`<p>Proposed removal detail: exact deleted arrays become empty. Whole-file serialization-only formatting is omitted.</p>${super.render()}`;
+  }
+  async onOpenedChanged(event) {
+    this.opened = Boolean(event.detail.value);
+    if (!this.opened || ['loaded','loading'].includes(this.diffState) || !this.identity) return;
+    const identity = this.identity, controller = new AbortController();
+    this.controller = controller; this.diffState = 'loading';
+    const current = () => this.identity === identity && this.controller === controller && this.isConnected !== false;
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const [fingerprint, generated_at, owner] = JSON.parse(identity);
+      const query = new URLSearchParams({fingerprint, generated_at, owner});
+      const response = await fetch('deleted-devices-preview-diff-get?' + query, {cache:'no-store',signal:controller.signal});
+      const value = await response.json();
+      if (!current()) return;
+      if (!response.ok || value.ok !== true) throw Error(value.message || 'Proposed diff unavailable. Run Check again.');
+      if (JSON.stringify([value.fingerprint,value.generated_at,value.owner]) !== identity || typeof value.diff !== 'string') throw Error('Preview changed. Run Check again.');
+      if (new TextEncoder().encode(value.diff).byteLength > 8 * 1024 * 1024) throw Error('Proposed diff is too large to display completely.');
+      this.diff = value.diff || 'No deleted entries to remove.'; this.diffState = 'loaded';
+    } catch (error) {
+      if (current()) { this.diff = controller.signal.aborted ? 'Proposed diff request timed out. Reopen to retry.' : error.message; this.diffState = 'error'; }
+    } finally { clearTimeout(timer); }
+  }
+}
+customElements.define('ha-ops-proposed-raw-diff', HaOpsProposedRawDiff);
 
 function renderRetainedDevicesTable(rows, disabled, onToggle) {
   if (!rows?.length) return html`<p>${TEXT.noRetainedDevices}</p>`;
@@ -863,29 +899,37 @@ class HaOpsNativePreview extends LitElement {
   fileRegionId(path) {
     return `${this.diffRegionPrefix}-${Array.from(path, character => character.codePointAt(0).toString(16)).join('-')}`;
   }
+  contentCapable(row) { return row?.eligible !== false && row?.entry_kind !== 'directory' && row?.kind !== 'metadata'; }
+  fileLabel(path) { return /^homeassistant\/\.storage\/ble_esl\.[A-Z0-9]{26}\.images$/.test(path) ? 'BLE ESL images' : ''; }
+  freshFilePreview(display, epoch) {
+    if (this.result !== display || this.displayEpoch !== epoch || this.fileChoiceBlocked() || this.isConnected === false) return;
+    return this.act('native_preview', {direction:display.intent});
+  }
   fileRows() {
     return (this.result?.patches || []).map(({path, kind, entry_kind = 'file', metadata, eligible = true, reason = ''}) => {
+      const display = this.result, epoch = this.displayEpoch;
+      const content = this.contentCapable({eligible, entry_kind, kind});
       const detail = this.fileDetails.get(path);
       const open = this.openFiles.has(path);
       const region = this.fileRegionId(path), rights = this.rowMetadataText(metadata);
       return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${path}>
         <div class="file-row-header">
-          ${eligible && entry_kind !== 'directory' ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
+          ${content ? html`<vaadin-button class="file-disclosure" theme="icon tertiary"
             aria-label=${`${open ? 'Collapse' : 'Expand'} diff for ${path}`} aria-expanded=${String(open)} aria-controls=${region}
             @click=${() => this.expandFile(path, !this.openFiles.has(path))}>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${open ? mdiChevronDown : mdiChevronRight}></path></svg>
           </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
           <vaadin-checkbox aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
             @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>
-          <div class="file-name"><svg class="entry-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${entry_kind === 'directory' ? mdiFolder : mdiFileOutline}></path></svg><code class="file-path" data-file-name=${path}>${path}</code>
+          <div class="file-name"><svg class="entry-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${entry_kind === 'directory' ? mdiFolder : mdiFileOutline}></path></svg>${this.fileLabel(path) ? html`<strong>${this.fileLabel(path)}</strong>` : nothing}<code class="file-path" data-file-name=${path}>${path}</code>
             <span class="file-kind">${{added:'Added',deleted:'Deleted',modified:'Modified',metadata:'Metadata'}[kind] || ''}</span>
             ${!eligible ? html`<span class="file-ineligible-reason">${reason}</span>` : nothing}
           </div>
           ${rights ? html`<span class="row-metadata">${rights}</span>` : nothing}
         </div>
-        ${eligible && entry_kind !== 'directory' ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
+        ${content ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
           ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
-            <vaadin-button @click=${() => this.loadFile(path, true)}>Retry diff</vaadin-button>` : html`<p role="status">Loading diff…</p>`}
+            <vaadin-button ?disabled=${this.fileChoiceBlocked()} @click=${() => detail.stale ? this.freshFilePreview(display, epoch) : this.loadFile(path, true)}>${detail.stale ? 'Run fresh Preview' : 'Retry diff'}</vaadin-button>` : html`<p role="status">Loading diff…</p>`}
         </div>` : nothing}
       </section>`;
     });
@@ -954,7 +998,7 @@ class HaOpsNativePreview extends LitElement {
     </div>`;
   }
   expandFile(path, open) {
-    if (!this.result || this.openFiles.has(path) === open || !this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory')) return;
+    if (!this.result || this.openFiles.has(path) === open || !this.result.patches.some(row => row.path === path && this.contentCapable(row))) return;
     const paths = new Set(this.openFiles);
     if (open) paths.add(path); else paths.delete(path);
     this.openFiles = paths;
@@ -962,7 +1006,7 @@ class HaOpsNativePreview extends LitElement {
     else this.cancelFile(path);
   }
   expandAllFiles(open) {
-    const paths = this.result.patches.filter(row => row.eligible !== false && row.entry_kind !== 'directory').map(row => row.path);
+    const paths = this.result.patches.filter(row => this.contentCapable(row)).map(row => row.path);
     this.openFiles = new Set(open ? paths : []);
     if (open) for (const path of paths) this.loadFile(path);
     else for (const path of paths) this.cancelFile(path);
@@ -1029,7 +1073,9 @@ class HaOpsNativePreview extends LitElement {
         catch { throw Error(signal.aborted ? unavailable : response.ok ? this.invalidNativeResponse(kind, status) : `${prefix}The server returned invalid JSON. ${retry}`); }
         if (!this.responseObject(value) || typeof value.ok !== 'boolean') throw Error(this.invalidNativeResponse(kind, status));
         if (!response.ok || value.ok !== true) {
-          throw Error(prefix + (this.safeResponseMessage(value.message) || `The server refused the request. ${retry}`));
+          const error = Error(prefix + (this.safeResponseMessage(value.message) || `The server refused the request. ${retry}`));
+          error.stale = status === 409 && value.message === 'Preview is stale; run a fresh Preview.';
+          throw error;
         }
         this.nativeReadStatuses.set(value, status);
         return value;
@@ -1062,7 +1108,7 @@ class HaOpsNativePreview extends LitElement {
   loadFile(path, retry = false) {
     const display = this.result;
     const old = this.fileDetails.get(path);
-    if (!display?.ticket || !display.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory') || old && (!retry || !old.error)) return;
+    if (!display?.ticket || !display.patches.some(row => row.path === path && this.contentCapable(row)) || old && (!retry || !old.error)) return;
     const request = {};
     this.fileDetails = new Map(this.fileDetails).set(path, {request});
     const current = () => this.result === display && this.fileDetails.get(path)?.request === request;
@@ -1075,11 +1121,11 @@ class HaOpsNativePreview extends LitElement {
       try {
         const value = await this.readNativeJson(url, request.controller, 'Diff request timed out. Retry this file.', 'diff');
         if (value.ticket !== display.ticket || value.intent !== display.intent || this.responseObject(value.file) && value.file.path !== path) {
-          throw Error('The diff no longer matches this Preview. Run a fresh Preview.');
+          throw Object.assign(Error('The diff no longer matches this Preview. Run a fresh Preview.'), {stale:true});
         }
         detail = {file:this.validateFileResponse(value)};
       } catch (error) {
-        detail = {error:error.message};
+        detail = {error:error.message, stale:error.stale === true};
       }
       if (current()) this.cacheFileDetail(path, detail);
     });
@@ -1667,7 +1713,7 @@ class HaOpsNativePreview extends LitElement {
     if (this.mode === 'history') return html`<h2>Git History</h2>${this.historyTemplate(blocked)}${this.applyTemplate(blocked, false)}
       ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}`;
     const files = this.result?.patches || [];
-    const diffFiles = files.filter(row => row.entry_kind !== 'directory' && row.eligible !== false);
+    const diffFiles = files.filter(row => this.contentCapable(row));
     const allUnwrapped = diffFiles.length > 0 && diffFiles.every(row => this.unwrappedFiles.has(row.path));
     return html`<h2>Change List</h2>
       ${this.pending && !this.result ? html`<p role="status">Working…</p>` : nothing}
@@ -1823,6 +1869,7 @@ class HaOpsApp extends LitElement {
     this.rollbackRequest = null;
     this.rollbackReceipt = null;
     this.clientError = "";
+    this.cleanupCheck = null; this.cleanupOutcome = "";
   }
 
   connectedCallback() {
@@ -1837,6 +1884,7 @@ class HaOpsApp extends LitElement {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.httpPollTimer) clearTimeout(this.httpPollTimer);
     if (this.reconnectStableTimer) clearTimeout(this.reconnectStableTimer);
+    this.cancelCleanupScroll(); this.cleanupCheck = null; this.cleanupOutcome = "";
     this.shouldReconnect = false;
     this.httpReadEpoch=(this.httpReadEpoch || 0)+1;
     this.httpReadController?.abort();
@@ -1849,9 +1897,58 @@ class HaOpsApp extends LitElement {
   createRenderRoot() { return this; }
 
   updated() {
+    this.reconcileCleanupCheck();
     if (!this.resizeObserver) this.observeLayout();
   }
 
+  cleanupIdentity() {
+    const s = this.state;
+    return JSON.stringify([s.last_deleted_devices_fingerprint,s.last_deleted_devices_generated_at,s.last_deleted_devices_command_id]);
+  }
+  cancelCleanupScroll() { clearTimeout(this.cleanupScrollTimer); this.cleanupScrollTimer = null; }
+  cleanupBusy() {
+    return this.state.last_status === 'running' && ['deleted_devices_preview','deleted_devices_delete'].includes(this.state.last_action)
+      || Object.values(this.state.command_records || {}).some(row => ['deleted_devices_preview','deleted_devices_delete'].includes(row.command) && ['accepted','running','failed_unknown'].includes(row.status));
+  }
+  cleanupCurrent(check) {
+    return this.cleanupCheck === check && this.isConnected !== false && ['connected','http'].includes(this.connection)
+      && !this.cleanupBusy() && !this.state.deleted_devices_pending_confirmation && check.identity === this.cleanupIdentity()
+      && this.state.last_deleted_devices_command_id === check.id
+      && this.state.command_records?.[check.id]?.status === 'terminal' && this.state.command_records[check.id].result?.ok === true;
+  }
+  reconcileCleanupCheck() {
+    const check = this.cleanupCheck;
+    if (!check) return;
+    const record = this.state.command_records?.[check.id];
+    if (check.identity && !this.cleanupCurrent(check)) {
+      this.cancelCleanupScroll(); this.cleanupCheck = null; this.cleanupOutcome = ''; this.requestUpdate(); return;
+    }
+    if (!record || record.command_id !== check.id || record.command !== 'deleted_devices_preview') return;
+    if (record.status === 'failed_unknown' || record.status === 'terminal' && record.result?.ok !== true) {
+      this.cancelCleanupScroll();
+      if (this.cleanupOutcome !== 'Check failed. Run Check again.') { this.cleanupOutcome = 'Check failed. Run Check again.'; this.requestUpdate(); }
+      check.failed = true; return;
+    }
+    if (record.status !== 'terminal' || check.failed) return;
+    if (this.state.last_deleted_devices_command_id !== check.id || !this.state.last_deleted_devices_fingerprint || !this.state.last_deleted_devices_generated_at) {
+      this.cancelCleanupScroll(); this.cleanupCheck = null; this.cleanupOutcome = ''; this.requestUpdate(); return;
+    }
+    const count = this.state.last_deleted_devices_count;
+    if (!Number.isSafeInteger(count) || count < 0) return;
+    check.identity = this.cleanupIdentity();
+    const text = count ? 'See findings below…' : 'No deleted devices or entities found';
+    if (this.cleanupOutcome !== text) { this.cleanupOutcome = text; this.requestUpdate(); }
+    if (!count || check.scheduled || !this.cleanupCurrent(check)) return;
+    check.scheduled = true;
+    Promise.resolve(this.updateComplete).then(() => {
+      if (!this.cleanupCurrent(check)) return;
+      this.cleanupScrollTimer = setTimeout(() => {
+        this.cleanupScrollTimer = null;
+        if (!this.cleanupCurrent(check) || !this.state.last_deleted_devices_count) return;
+        this.querySelector('[data-testid="deleted-devices-preview-section"]')?.scrollIntoView({block:'start',behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+      }, 500);
+    });
+  }
   actionButton(command, label, { disabled = false, confirm = "", payload = {}, theme = "secondary" } = {}) {
     return html`<vaadin-button theme=${theme} ?disabled=${disabled || Boolean(this.directMode && !DIRECT_RECOVERY.has(command))}
       @click=${() => this.issue(command, payload, confirm)}>${label}</vaadin-button>`;
@@ -1972,6 +2069,7 @@ class HaOpsApp extends LitElement {
                 : this.state.docker_build_cache_prune_fence ? html`<p class="muted" role="status">${t("docker_prune.disabled.fence")}</p>` : nothing}
               <section class="action-section"><h2>${t("heading.deleted_devices")}</h2><div class="action-row">
                 ${this.actionButton("deleted_devices_preview", t("action.check_deleted_devices"), { disabled: controlsBlocked })}
+                ${this.cleanupOutcome ? html`<span role="status" data-testid="cleanup-check-outcome">${this.cleanupOutcome}</span>` : nothing}
               </div></section>
               <section class="action-section"><h2>${t("heading.retained_devices")}</h2><div class="action-row">
                 ${this.actionButton("retained_devices_preview", t("action.check_retained_devices"), { disabled: controlsBlocked })}
@@ -2130,6 +2228,8 @@ class HaOpsApp extends LitElement {
       this.rollbackRequest=intent;this.updateRollbackReceipt();
     }
     this.commandIntent = intent;
+    if (command === "deleted_devices_preview") { this.cancelCleanupScroll(); this.cleanupCheck = {id:intent.id}; this.cleanupOutcome = ""; }
+    if (command === "deleted_devices_delete") this.cancelCleanupScroll();
     this.requestUpdate();
     let rejected = false;
     try {
@@ -2174,6 +2274,7 @@ class HaOpsApp extends LitElement {
       if (command!=='native_rollback_apply' && !resultPayload.journal_receipt) await this.pollHttpCommand(envelope.command_id);
       return resultPayload;
     } catch (error) {
+      if (command === "deleted_devices_preview" && this.cleanupCheck?.id === intent.id) { this.cancelCleanupScroll(); this.cleanupCheck.failed = true; this.cleanupOutcome = "Check failed. Run Check again."; this.requestUpdate(); }
       const ownsIntent = this.commandIntent === intent;
       if (command==='native_rollback_apply' && intent.sent) {
         const receipt=nativeRollbackReceipt(this.state,this.view.native,intent);
@@ -2565,7 +2666,8 @@ class HaOpsApp extends LitElement {
       <section class="card wide" data-testid="deleted-devices-preview-section">
         <h2>${TEXT.deletedDevicesPreview}</h2>
         <p>${TEXT.generatedAt} <span data-transient="deleted-devices-generated">${this.view.display_times?.last_deleted_devices_generated_at || this.state.last_deleted_devices_generated_at || ""}</span></p>
-        <div data-transient="deleted-devices-preview">${tree ? renderDeletedDevicesTree(tree) : renderDeletedDevicesTable(rows)}</div>
+        <div data-transient="deleted-devices-preview">${this.cleanupBusy() ? html`<p role="status">Checking deleted entries…</p>` : this.state.last_deleted_devices_generated_at ? count ? tree ? renderDeletedDevicesTree(tree) : renderDeletedDevicesTable(rows) : html`<p>No deleted devices or entities found.</p>` : nothing}</div>
+        ${count > 0 && this.state.last_deleted_devices_generated_at && this.state.last_deleted_devices_command_id && !this.cleanupBusy() && (!this.cleanupCheck || this.cleanupCheck.identity) ? html`<ha-ops-proposed-raw-diff .identity=${this.cleanupIdentity()}></ha-ops-proposed-raw-diff>` : nothing}
         ${count > 0 ? html`
           <div class="actions deletion-actions"><div class="action-row">
             ${this.actionButton("deleted_devices_delete", TEXT.removeDeletedEntries, { disabled, confirm: confirmMessage, theme: "primary" })}

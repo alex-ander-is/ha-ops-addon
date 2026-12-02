@@ -137,6 +137,7 @@ def refresh_deleted_devices_preview_updates(ctx):
         "last_deleted_devices_entity_count": preview.get("entity_count", 0),
         "last_deleted_devices_fingerprint": preview["fingerprint"],
         "last_deleted_devices_generated_at": ctx.utc_now(),
+        "last_deleted_devices_command_id": None,
     }
 
 
@@ -242,7 +243,7 @@ def run_docker_build_cache_prune_job(operation_id, ctx, lock_acquired=False):
             release_run_lock(ctx)
 
 
-def run_deleted_devices_preview_job(ctx, lock_acquired=False):
+def run_deleted_devices_preview_job(ctx, lock_acquired=False, command_id=None):
     write_state = ctx.write_state
     utc_now = ctx.utc_now
 
@@ -279,6 +280,7 @@ def run_deleted_devices_preview_job(ctx, lock_acquired=False):
                 "last_action": "deleted_devices_preview",
                 "last_message": message,
                 "last_details": details,
+                "last_deleted_devices_command_id": command_id,
                 "last_deleted_devices_preview": preview["summary"],
                 "last_deleted_devices_rows": preview["rows"],
                 "last_deleted_devices_tree": preview.get("tree"),

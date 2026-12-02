@@ -1057,3 +1057,103 @@ let payload;n.runCommand=async(c,p)=>{payload=p;return {native_result:{review_id
     result=subprocess.run(['node', '--input-type=commonjs', '-'], input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
     assert 'Associated parent metadata' not in component
+
+
+def test_metadata_rows_and_ble_labels_preserve_identity_without_content_loads():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;
+ const path='homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images';
+ assert.equal(n.fileLabel(path),'BLE ESL images');
+ for (const bad of [path.toLowerCase(),path+'x',path.replace('.images','.image'),path.replace('.storage/','.storage/nested/'),path.replace('ble_esl','other_ble_esl'),path.replace('01M6','1M6')])assert.equal(n.fileLabel(bad),'');
+ n.result={ticket:'one',intent:'save',patches:[{path,kind:'metadata',metadata:{before:{kind:'file',uid:1,gid:2,mode:'0644'},after:{kind:'file',uid:3,gid:4,mode:'0640'}}},{path:'content',kind:'modified'}]};
+ n.openFiles=new Set([path]);n.fileDetails.set(path,{file:validFile(path)});
+ const templates=allTemplates(n.fileRows()[0]);
+ assert(!templates.some(t=>t.strings.join('').includes('class="file-disclosure"')||t.strings.join('').includes('class="file-content"')));
+ assert(templates.some(t=>t.values.includes(path)));assert.match(n.rowMetadataText(n.result.patches[0].metadata),/UID 1 → 3.*GID 2 → 4.*Mode 0644 → 0640/);
+ let reads=0;fetch=async()=>{reads++;throw Error('must not fetch metadata');};n.loadFile(path,true);n.expandFile(path,true);await n.detailQueue;assert.equal(reads,0);
+ n.toggleFile(path,true);assert(n.selectedFiles.has(path));const loaded=[];n.loadFile=p=>loaded.push(p);n.expandAllFiles(true);assert.deepEqual(loaded,['content']);
+ """)
+
+
+def test_stale_details_require_current_directional_preview_and_transport_keeps_retry():
+    _diff_row_js("""
+ for(const direction of ['save','apply']){
+ const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;n.isConnected=true;
+ const path='homeassistant/configuration.yaml';const display={ticket:'old',intent:direction,patches:[{path,kind:'modified'}]};n.result=display;n.openFiles.add(path);n.selectedFiles.add(path);
+ let reads=0;fetch=async()=>{reads++;return jsonResponse({ok:false,message:'Preview is stale; run a fresh Preview.'},409);};
+ n.loadFile(path);await n.detailQueue;assert.equal(n.fileDetails.get(path).stale,true);
+ let commands=[];let finish;n.runCommand=(command,payload)=>{commands.push({command,payload});return new Promise(r=>finish=r);};
+ const epoch=n.displayEpoch;const pending=n.freshFilePreview(display,epoch);n.freshFilePreview(display,epoch);assert.equal(commands.length,1);assert.deepEqual(commands[0],{command:'native_preview',payload:{direction}});assert.equal(n.selectedFiles.size,0);assert.equal(n.result,null);
+ finish({native_result:{ticket:'new',intent:direction,patches:[{path}]}});await pending;assert.equal(reads,1);n.freshFilePreview(display,epoch);assert.equal(commands.length,1);
+ for(const reason of ['blocked','pending','disconnected']){const d=n.result;if(reason==='disconnected')n.isConnected=false;else n[reason]=true;n.freshFilePreview(d,n.displayEpoch);assert.equal(commands.length,1);n.blocked=false;n.pending=false;n.isConnected=true;}
+ for(const [status,message,stale] of [[409,'Other refusal',false],[500,'Preview is stale; run a fresh Preview.',false],[409,'Preview is stale; run a fresh Preview. extra',false]]){fetch=async()=>jsonResponse({ok:false,message},status);try{await n.readNativeJson(new URL(baseUrl()),new AbortController(),'timeout','diff');assert.fail();}catch(e){assert.equal(e.stale,stale);}}
+ }
+ """)
+
+
+def test_cleanup_check_exact_owner_outcome_and_single_cancelable_scroll():
+    _rollback_js("""
+ const app=new HaOpsApp();app.connection='connected';app.isConnected=true;app.updateComplete=Promise.resolve();let scrolls=[];app.querySelector=()=>({scrollIntoView:o=>scrolls.push(o)});window.matchMedia=()=>({matches:false});
+ const state=(id,count=1)=>({command_records:{[id]:{command_id:id,command:'deleted_devices_preview',status:'terminal',result:{ok:true}}},last_deleted_devices_command_id:id,last_deleted_devices_fingerprint:'same',last_deleted_devices_generated_at:'same-time',last_deleted_devices_count:count});
+ app.cleanupCheck={id:request};app.state=state(other);app.state.command_records[request]={command_id:request,command:'deleted_devices_preview',status:'terminal',result:{ok:true}};app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'');assert.equal(timers.size,0);assert.equal(app.cleanupCheck,null);
+ app.cleanupCheck={id:request};app.state=state(request);app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'See findings below…');assert.equal(scrolls.length,0);assert.equal([...timers.values()].filter(t=>t.delay===500).length,1);
+ app.reconcileCleanupCheck();await flush();assert.equal([...timers.values()].filter(t=>t.delay===500).length,1);let elapsed=0;const advance=async ms=>{elapsed+=ms;if(elapsed>=500)await runTimer(500);};await advance(499);assert.equal(scrolls.length,0);await advance(1);assert.equal(scrolls.length,1);assert.equal(scrolls[0].behavior,'smooth');app.reconcileCleanupCheck();await flush();assert.equal(timers.size,0);
+ app.cleanupCheck={id:request};app.reconcileCleanupCheck();await flush();app.state=state(other);app.reconcileCleanupCheck();assert.equal(timers.size,0);assert.equal(app.cleanupOutcome,'');
+ app.cleanupCheck={id:request};app.state=state(request,0);app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'No deleted devices or entities found');assert.equal(timers.size,0);
+ app.cleanupCheck={id:request};app.state=state(request);app.state.command_records[request].result.ok=false;app.reconcileCleanupCheck();assert.match(app.cleanupOutcome,/failed/);assert.equal(timers.size,0);
+ app.cleanupCheck={id:request};app.state=state(request);window.matchMedia=()=>({matches:true});app.reconcileCleanupCheck();await flush();await runTimer(500);assert.equal(scrolls.at(-1).behavior,'instant');
+ for(const invalidation of ['deleted_devices_pending_confirmation','disconnect']){app.cleanupCheck={id:request};app.state=state(request);app.reconcileCleanupCheck();await flush();if(invalidation==='disconnect')app.isConnected=false;else app.state[invalidation]=true;app.reconcileCleanupCheck();assert.equal(timers.size,0);app.isConnected=true;}
+ """)
+
+
+def test_metadata_files_still_enter_save_and_apply_review():
+    _diff_row_js("""
+ for(const direction of ['save','apply']){
+ const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;n.dirty=false;
+ n.result={ticket:'one',intent:direction,patches:[{path:'homeassistant/meta',kind:'metadata',eligible:true,entry_kind:'file'},{path:'homeassistant/folder',kind:'metadata',entry_kind:'directory',eligible:true}]};
+ n.selectedFiles=new Set(['homeassistant/meta','homeassistant/folder']);let payload;
+ n.runCommand=async(command,body)=>{payload=body;return {native_result:{review_id:'new'}};};
+ await (direction==='save'?n.reviewSave():n.reviewApply());assert.deepEqual(payload.selected,['homeassistant/meta']);assert.deepEqual(payload.selected_directories,['homeassistant/folder']);
+ }
+ """)
+
+
+def test_proposed_raw_diff_lazy_cache_replacement_failure_and_detach():
+    source=SOURCE.read_text()
+    classes=source[source.index('class HaOpsPendingRawDiff extends'):source.index('function renderRetainedDevicesTable')]
+    script="""
+const assert=require('node:assert/strict');class LitElement{disconnectedCallback(){}}
+const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,TEXT={},customElements={define(){}};
+const highlightedDiffLines=value=>value;
+"""+classes+"""
+(async()=>{
+ const n=new HaOpsProposedRawDiff();n.isConnected=true;
+ const id=owner=>JSON.stringify(['fingerprint','time',owner]);n.identity=id('A');n.willUpdate(new Map([['identity','']]));
+ let reads=0,resolve;fetch=(url,options)=>{reads++;assert.equal(options.cache,'no-store');return new Promise(r=>resolve=r);};
+ assert.equal(reads,0);const first=n.onOpenedChanged({detail:{value:true}});assert.equal(reads,1);
+ n.identity=id('B');n.willUpdate(new Map([['identity',id('A')]]));resolve(new Response(JSON.stringify({ok:true,diff:'OLD',fingerprint:'fingerprint',generated_at:'time',owner:'A'})));await first;assert.equal(n.diff,'');assert.equal(n.diffState,'idle');
+ fetch=async()=>{reads++;return new Response(JSON.stringify({ok:true,diff:'-<script>exact</script>\\n+[]',fingerprint:'fingerprint',generated_at:'time',owner:'B'}));};
+ await n.onOpenedChanged({detail:{value:true}});assert.equal(n.diffState,'loaded');assert(n.diff.includes('<script>exact</script>'));n.onOpenedChanged({detail:{value:false}});await n.onOpenedChanged({detail:{value:true}});assert.equal(reads,2);
+ n.identity=id('C');n.willUpdate(new Map([['identity',id('B')]]));fetch=async()=>new Response(JSON.stringify({ok:false,message:'stale'}),{status:409});await n.onOpenedChanged({detail:{value:true}});assert.equal(n.diffState,'error');assert.equal(n.diff,'stale');
+ n.onOpenedChanged({detail:{value:false}});fetch=()=>new Promise(r=>resolve=r);const late=n.onOpenedChanged({detail:{value:true}});n.isConnected=false;n.disconnectedCallback();resolve(new Response(JSON.stringify({ok:true,diff:'detached',fingerprint:'fingerprint',generated_at:'time',owner:'C'})));await late;assert.equal(n.diff,'');assert.equal(n.diffState,'idle');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=8)
+    assert result.returncode==0,result.stderr
+    assert 'unsafeHTML' not in classes
+
+
+def test_proposed_raw_render_preserves_exact_unified_text():
+    source=SOURCE.read_text()
+    classes=source[source.index('class HaOpsPendingRawDiff extends'):source.index('function renderRetainedDevicesTable')]
+    script="""
+const assert=require('node:assert/strict');class LitElement{};const TEXT={},customElements={define(){}},css=()=>'',html=(strings,...values)=>({strings,values});
+const highlightedDiffLines=()=>{throw Error('Proposed raw text must not be interleaved or unescaped');};
+"""+classes+r'''
+const n=new HaOpsProposedRawDiff();n.diffState='loaded';
+n.diff='--- registry\n+++ registry\n@@ -1,3 +1 @@\n-[\n-"literal \\u0061 <script>"\n-]\n+[]\n';
+const templates=value=>Array.isArray(value)?value.flatMap(templates):value?.strings?[value,...value.values.flatMap(templates)]:[];
+const pre=templates(n.render()).find(t=>t.strings[0].includes('<pre aria-label='));assert(pre);assert.equal(pre.values[1],n.diff);
+'''
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=8)
+    assert result.returncode==0,result.stderr

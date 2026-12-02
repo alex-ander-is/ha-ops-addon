@@ -701,8 +701,8 @@ class AppContext:
     def run_disk_usage_job(self, lock_acquired=False):
         return job_logic.run_disk_usage_job(self.job_deps(), lock_acquired=lock_acquired)
 
-    def run_deleted_devices_preview_job(self, lock_acquired=False):
-        return job_logic.run_deleted_devices_preview_job(self.job_deps(), lock_acquired=lock_acquired)
+    def run_deleted_devices_preview_job(self, lock_acquired=False, command_id=None):
+        return job_logic.run_deleted_devices_preview_job(self.job_deps(), lock_acquired=lock_acquired, command_id=command_id)
 
     def run_retained_devices_preview_job(self, lock_acquired=False):
         return job_logic.run_retained_devices_preview_job(self.job_deps(), lock_acquired=lock_acquired)
