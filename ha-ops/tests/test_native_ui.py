@@ -74,12 +74,12 @@ const css = () => '', html = () => '', nothing = null;
  saving.toggleFile('homeassistant/a',true);let requests=[];
  saving.runCommand=async(command,body)=>{requests.push({command,body});return {native_result:{review_id:'nonce',parent_required:true,scope_changed:true,message:'published'}};};
  await saving.reviewSave();assert.equal(requests[0].command,'native_review_save');assert.deepEqual(requests[0].body.selected,['homeassistant/a']);
- assert.equal(saving.parentsAck,false);assert.equal(saving.scopeAck,false);
+ assert.equal(saving.parentsAck,false);assert.equal(saving.scopeAck,undefined);
  await saving.confirmSave();assert.equal(requests.length,1);
  saving.blocked=true;const ack={checked:true};saving.setSaveAcknowledgement('parents',true,ack);assert.equal(ack.checked,false);assert.equal(saving.parentsAck,false);
  saving.saveConfirmOpen=true;saving.updated(new Map([['blocked',false]]));assert.equal(saving.saveConfirmOpen,false);
- saving.blocked=false;saving.setSaveAcknowledgement('parents',true);saving.setSaveAcknowledgement('scope',true);
- await saving.confirmSave();assert.equal(requests[1].command,'native_save');assert.deepEqual(requests[1].body,{review_id:'nonce',parents_ack:true,scope_ack:true});assert.equal(saving.saveReview,null);assert.equal(saving.result,null);
+ saving.blocked=false;saving.setSaveAcknowledgement('parents',true);saving.openSaveConfirmation();
+ await saving.confirmSave(saving.saveConfirmation,{type:'confirm'});assert.equal(requests[1].command,'native_save');assert.deepEqual(requests[1].body,{review_id:'nonce',parents_ack:true,scope_ack:true});assert.equal(saving.saveReview,null);assert.equal(saving.result,null);
  const inspect=new HaOpsNativePreview();inspect.connection='connected';inspect.blocked=true;inspect.config={save_operation:{operation_id:'operation',phase:'recovery_required',inspect_available:false}};let inspected=0;
  inspect.runCommand=async()=>{inspected++;return {native_result:{message:'observed'}};};await inspect.inspectSave();assert.equal(inspected,0);
  inspect.config.save_operation.inspect_available=true;await inspect.inspectSave();assert.equal(inspected,1);
@@ -109,7 +109,7 @@ const css = () => '', html = () => '', nothing = null;
     assert 'data-testid="native-review-apply"' in component
     assert 'data-testid="native-rollback-apply"' in component
     assert 'native_save' in component and 'Publish reviewed Save?' in component
-    assert 'parents_ack:this.parentsAck' in component and 'scope_ack:this.scopeAck' in component
+    assert 'parents_ack:context.parentsAck' in component and 'scope_ack:Boolean(context.review.scope_changed)' in component
 
 
 def test_lazy_file_response_is_ignored_after_preview_direction_changes():
@@ -1206,4 +1206,107 @@ def test_change_details_single_line_retains_full_text_and_prioritizes_eligibilit
  const spans=allTemplates(details).filter(t=>t.strings.some(part=>part.endsWith('<span class=')));
  assert.deepEqual(spans.map(t=>t.values.at(-1)),['File is too large','Metadata','UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640','BLE ESL images']);
  assert(spans.every(t=>!t.strings.join('').includes('aria-hidden')));
+ """)
+
+
+def test_save_final_dialog_owns_exact_consumable_consent_and_same_turn_fences():
+    _diff_row_js("""
+ const event={type:'confirm'};
+ const fixture=(scope=true,parent=false)=>{
+   const n=new HaOpsNativePreview();n.connection='connected';n.blocked=false;
+   n.result={intent:'save',ticket:'preview',patches:[{path:'homeassistant/a',kind:'modified'}]};
+   n.selectedFiles.add('homeassistant/a');
+   n.saveReview={review_id:'nonce',source:'source',branch:'fixture',subject:n.saveSubject,scope_changed:scope,parent_required:parent,
+     files:[{path:'homeassistant/a',patch:'-old\\n+new',metadata:{before:{kind:'file',uid:1,gid:2,mode:'0644'},after:{kind:'file',uid:1,gid:2,mode:'0640'}}}],
+     selected_directories:[],parent_changes:[],exclusions:['homeassistant/odd <&> file'],ambiguous_preserved:[]};
+   n.sends=[];n.runCommand=async(command,body)=>{n.sends.push({command,body});return {duplicate:true,command_record:{status:'running'}};};return n;
+ };
+ for(const scope of [false,true]){
+   const n=fixture(scope);await n.confirmSave();assert.equal(n.sends.length,0);
+   n.openSaveConfirmation();assert(n.saveConfirmation);assert.equal(n.scopeAck,undefined);assert.equal(n.sends.length,0);
+   const canceled=n.saveConfirmation;n.cancelSaveConfirmation(canceled);await n.confirmSave(canceled,event);assert.equal(n.sends.length,0);
+   n.openSaveConfirmation();const context=n.saveConfirmation;assert(Object.isFrozen(context.review));assert(Object.isFrozen(context.review.exclusions));
+   // A previous callback must not consume or close the newer dialog.
+   await n.confirmSave(canceled,event);n.cancelSaveConfirmation(canceled);assert.equal(n.saveConfirmation,context);
+   await n.confirmSave(context);assert.equal(n.sends.length,0); // Missing final event never approves.
+   n.openSaveConfirmation();const final=n.saveConfirmation;
+   const first=n.confirmSave(final,event);await n.confirmSave(final,event);await first;
+   assert.deepEqual(n.sends,[{command:'native_save',body:{review_id:'nonce',parents_ack:false,scope_ack:scope}}]);
+   assert.equal(n.saveConfirmation,null);assert.equal(n.result,null);assert.match(n.saveMessage,/already accepted/);
+   await n.confirmSave(final,event);assert.equal(n.sends.length,1);
+ }
+ const mutations=[
+   n=>{n.saveReview={...n.saveReview};}, n=>{n.saveReview={...n.saveReview,review_id:'other'};},
+   n=>{n.saveReview.exclusions.push('another');}, n=>{n.saveReview.files[0].patch='different';},
+   n=>{n.saveReview.files[0].metadata.after.mode='0600';}, n=>{n.saveReview.branch='other';},
+   n=>{n.saveReview.subject='other';},n=>{n.saveReview.scope_changed=false;},n=>{n.saveReview.source='other';},
+   n=>{n.saveReview.ambiguous_preserved.push('new ambiguity');},
+   n=>{n.saveSubject='edited';},n=>{n.setSaveSubject('edited');},n=>{n.parentsAck=true;},
+   n=>{n.selectedFiles.clear();},n=>{n.toggleFile('homeassistant/a',false);},n=>{n.selectAllFiles(false);},
+   n=>{n.scopeDirty=true;},n=>{n.dirty=true;},n=>{n.blocked=true;},n=>{n.pending=true;},
+   n=>{n.connection='reconnecting';},n=>{n.isConnected=false;},n=>{n.disconnectedCallback();},
+   n=>{n.displayEpoch++;},n=>{n.result={...n.result};},n=>{n.config={source:'other'};},
+   n=>{n.config.prepared=false;},n=>{n.backendVersion='new';},n=>{n.toggleFolder('homeassistant',true);}
+ ];
+ for(const mutate of mutations){const n=fixture();n.openSaveConfirmation();const context=n.saveConfirmation;mutate(n);await n.confirmSave(context,event);assert.equal(n.sends.length,0,mutate.toString());}
+ for(const property of ['blocked','pending','scopeDirty','dirty']){const n=fixture();n[property]=true;n.openSaveConfirmation();assert.equal(n.saveConfirmation,null,property);}
+ const parents=fixture(true,true);parents.openSaveConfirmation();assert.equal(parents.saveConfirmation,null);
+ parents.setSaveAcknowledgement('parents',true);parents.openSaveConfirmation();const approved=parents.saveConfirmation;
+ parents.setSaveAcknowledgement('parents',false);await parents.confirmSave(approved,event);assert.equal(parents.sends.length,0);
+ parents.setSaveAcknowledgement('parents',true);parents.openSaveConfirmation();await parents.confirmSave(parents.saveConfirmation,event);
+ assert.equal(parents.sends[0].body.parents_ack,true);
+ // No selected-file gate: the actual changed tracking list can be saved alone.
+ const only=fixture();only.result={intent:'save',patches:[]};only.runCommand=async(command,body)=>{only.sends.push({command,body});return {native_result:{...only.saveReview,review_id:'scope-only',scope_changed:true,files:[]}};};
+ await only.reviewSave();assert.deepEqual(only.sends[0].body.selected,[]);assert.deepEqual(only.sends[0].body.selected_directories,[]);
+ assert.equal(only.saveConfirmation,null);only.openSaveConfirmation();await only.confirmSave(only.saveConfirmation,event);
+ assert.deepEqual(only.sends[1].body,{review_id:'scope-only',parents_ack:false,scope_ack:true});
+ const uncertain=fixture();uncertain.runCommand=async(command,body)=>{uncertain.sends.push({command,body});throw Error('response lost');};
+ uncertain.openSaveConfirmation();const old=uncertain.saveConfirmation;await uncertain.confirmSave(old,event);await uncertain.confirmSave(old,event);
+ assert.equal(uncertain.sends.length,1);assert.equal(uncertain.saveReview,null);assert.equal(uncertain.result,null);
+ """)
+
+
+def test_save_honest_deltas_scope_effects_and_independent_directory_properties():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const before={kind:'directory',uid:1,gid:2,mode:'0755'};
+ for(const [key,value,label] of [['uid',3,'UID 1 → 3'],['gid',4,'GID 2 → 4'],['mode','0750','Mode 0755 → 0750']])assert.equal(n.rowMetadataText({before,after:{...before,[key]:value}}),label);
+ for(const row of [{before:{uid:1,gid:2,mode:'0644'},after:{uid:2,gid:3,mode:'0600'}},{before,after:before},{before:null,after:before},{before,after:null},{before,after:{...before,kind:'file'}},{before:{kind:'file'},after:{kind:'file',uid:0,gid:0,mode:'0644'}},{before:{kind:'file',uid:null,gid:'1',mode:'invalid'},after:{kind:'file',uid:0,gid:2,mode:'0644'}}])assert.equal(n.rowMetadataText(row),'');
+ const dir={path:'homeassistant/folder',kind:'metadata',entry_kind:'directory',metadata:{before,after:{...before,mode:'0750'}}};
+ const child={path:dir.path+'/child',kind:'modified'};
+ n.result={intent:'save',patches:[dir,child]};
+ const row=fileRow(n,dir.path),templates=allTemplates(row);
+ const properties=templates.find(t=>t.strings.join('').includes('data-directory-properties='));assert(properties);
+ const checks=templates.filter(t=>t.strings.join('').includes('<vaadin-checkbox'));assert.equal(checks.length,1);
+ assert.match(valueAfter(checks[0],'aria-label'),/folder properties/);
+ eventHandler(checks[0],'change')({target:{checked:true}});assert.deepEqual([...n.selectedFiles],[dir.path]);
+ n.toggleFile(child.path,true);n.toggleFile(dir.path,false);assert.deepEqual([...n.selectedFiles],[child.path]);
+ n.toggleChangeDirectory(dir.path);assert(n.changeTreeRows().find(r=>r.path===child.path).hidden);assert(!n.changeTreeRows().find(r=>r.path===dir.path).hidden);
+ n.result={intent:'save',patches:[dir]};assert(allTemplates(fileRow(n,dir.path)).some(t=>t.strings.join('').includes('data-directory-properties=')));
+ n.toggleFile(dir.path,true);let payload;n.runCommand=async(command,body)=>{payload=body;return {native_result:{review_id:'review'}};};await n.reviewSave();assert.deepEqual(payload.selected,[]);assert.deepEqual(payload.selected_directories,[dir.path]);
+ n.result={intent:'save',patches:[{path:'deleted',kind:'deleted'}]};
+ const review={review_id:'scope',scope_changed:true,exclusions:[],files:[{path:'deleted',patch:'-deleted'}],selected_directories:[],parent_changes:[],ambiguous_preserved:['keep <&>'],subject:n.saveSubject};
+ n.saveReview=review;assert.equal(n.saveScopeTemplate({...review,scope_changed:false}),null);assert.equal(n.saveScopeTemplate(review),null);
+ assert(n.saveScopeTemplate(review,true).strings.join('').includes('Save the list of tracked folders to Git.'));
+ const odd=['a <tag>','b & space','line\\nbreak'];const scope=n.saveScopeTemplate({...review,exclusions:odd});
+ assert.equal(scope.values[0],3);assert(odd.every(path=>allTemplates(scope).some(t=>t.values.includes(path))));
+ const displayed=allTemplates(n.saveTemplate(false));assert(displayed.some(t=>t.values.includes('keep <&>')));
+ assert(!displayed.some(t=>t.strings.join('').includes('Exact permissions control')||t.strings.join('').includes('Approve this complete')));
+ assert(!displayed.some(t=>t.strings.join('').includes('<h4>Selected folder properties')));
+ // Save initial metadata is hidden while Apply creation and historical rendering stays exact.
+ assert.match(n.applyAttributesText([{creation:true,current:{uid:1,gid:2,mode:420},changes:{mode:{before:420,after:416}}}]),/0644/);
+ """)
+
+
+def test_save_transport_boundary_clears_dialog_before_parent_render_without_apply_effects():
+    _rollback_js("""
+ const app=new HaOpsApp(),n=new HaOpsNativePreview();n.connection='connected';n.result={intent:'save',patches:[]};
+ n.saveReview={review_id:'nonce',subject:n.saveSubject,scope_changed:true};
+ const apply={review_id:'apply'};n.applyReview=apply;n.applyConfirmOpen=true;
+ let sends=0;n.runCommand=async()=>{sends++;};app.querySelectorAll=()=>[n];
+ n.openSaveConfirmation();const context=n.saveConfirmation;assert(context);
+ app.setConnection('reconnecting');app.setConnection('connected');
+ assert.equal(n.connection,'connected');assert.equal(n.saveConfirmation,null);
+ assert.equal(n.applyReview,apply);assert.equal(n.applyConfirmOpen,true);assert(n.result);
+ await n.confirmSave(context,{type:'confirm'});assert.equal(sends,0);
  """)

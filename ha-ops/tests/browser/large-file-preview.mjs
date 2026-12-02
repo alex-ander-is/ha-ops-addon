@@ -124,8 +124,8 @@ async (page) => {
       const checkbox=row.locator('vaadin-checkbox');
       check(await checkbox.evaluate(el=>el.disabled&&!el.checked),'Oversized checkbox is disabled/unchecked '+direction);
       check(await row.getByText('File is too large',{exact:true}).count()===1,'Exact oversized reason '+direction);
-      const appearance=await checkbox.evaluate(el=>({background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderColor}));
-      check(appearance.background==='rgb(233, 236, 239)'&&appearance.border==='rgb(206, 212, 218)','Standalone disabled checkbox is visibly gray');
+      const appearance=await checkbox.evaluate(el=>{const part=el.shadowRoot.querySelector('[part="checkbox"]');return {background:getComputedStyle(part).backgroundColor,border:getComputedStyle(part).borderColor,hostBackground:getComputedStyle(el).backgroundColor,hostBorder:getComputedStyle(el).borderWidth};});
+      check(appearance.background==='rgb(233, 236, 239)'&&appearance.border==='rgb(206, 212, 218)'&&appearance.hostBackground==='rgba(0, 0, 0, 0)'&&appearance.hostBorder==='0px','Disabled checkbox part is visibly gray without a host rectangle');
       await checkbox.evaluate(el=>{el.checked=true;el.dispatchEvent(new Event('change',{bubbles:true}));});
       check(await checkbox.evaluate(el=>!el.checked),'Synthetic change cannot select oversized file');
       await changes.getByRole('button',{name:'Select All',exact:true}).click();

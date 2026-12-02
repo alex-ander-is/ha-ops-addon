@@ -760,7 +760,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, scopeAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -773,8 +773,23 @@ class HaOpsNativePreview extends LitElement {
     .file-row-header, .change-columns { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; align-items:center; }
     .change-columns { font-weight:600; padding-block:8px; }
     .file-row[hidden] { display:none; }
-    .path-cell, .tree-name { display:flex; align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
-    .path-cell vaadin-checkbox { flex:none; margin:0; width:32px; }
+    .tree-name { display:flex; align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
+    .path-cell { display:grid; grid-template-columns:28px 24px 28px minmax(0,1fr); align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
+    .path-cell vaadin-checkbox { margin:0; width:24px; min-height:24px; --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
+    .checkbox-space { width:24px; }
+    .directory-properties { padding-block:2px; }
+    .directory-properties .row-metadata { grid-column:4; }
+    vaadin-checkbox:not([has-label]) { --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
+    .save-footer, .review-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-block:16px; }
+    .selection-action { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+    .review-actions { flex-direction:column; align-items:flex-start; gap:4px; }
+    .save-footer .selection-action { margin-inline-start:auto; }
+    .save-footer label { flex:none; }
+    .save-footer vaadin-text-field { flex:1 1 24rem; width:auto; min-width:min(100%,24rem); }
+    [data-testid="native-selected-count"] { white-space:nowrap; }
+    .file-detail { background:var(--ha-code-bg, #f4f6f8); padding:8px 12px 12px; }
+    .file-detail pre { margin:0; padding:8px 0 0; }
+    .file-detail .patch-heading { justify-content:flex-end; }
     .path-copy, .tree-disclosure { flex:none; width:28px; min-width:28px; height:32px; margin:0; padding:0; }
     .path-copy svg, .tree-disclosure svg { display:block; width:20px; height:20px; fill:currentColor; }
     .copy-status code { user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -788,7 +803,6 @@ class HaOpsNativePreview extends LitElement {
     .file-path, .tree-basename { display:block; min-width:0; flex:1 1 auto; user-select:text; cursor:text; white-space:pre; overflow:hidden; text-overflow:ellipsis; }
     .file-row.ineligible { color:var(--ha-muted, #56616b); }
     .file-ineligible-reason { color:var(--ha-muted, #56616b); }
-    .file-row vaadin-checkbox[disabled] { background:#e9ecef; color:#7b838b; border:1px solid #ced4da; border-radius:4px; }
     .file-row vaadin-checkbox[disabled]::part(checkbox) { background:#e9ecef; border-color:#ced4da; }
     .file-row vaadin-details { min-width:0; }
     .file-row vaadin-details-summary { overflow-wrap:anywhere; }
@@ -829,7 +843,7 @@ class HaOpsNativePreview extends LitElement {
   `;
   constructor() {
     super();
-    this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.scopeAck = false; this.saveConfirmOpen = false; this.saveMessage = "";
+    this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.cancelSaveConfirmation(); this.saveMessage = "";
     this.mode = 'changes';
     this.scopeDirty = false;
     this.treeErrors = new Map();
@@ -845,7 +859,7 @@ class HaOpsNativePreview extends LitElement {
     const previous = this._result;
     this._result = value;
     if (previous !== value) {
-      this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
+      this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.cancelSaveConfirmation();
       for (const state of this.fileDetails?.values() || []) state.request?.controller?.abort();
       this.collapsedDirectories = new Set();
       this.copySequence = (this.copySequence || 0) + 1; this.copyStatus = null;
@@ -862,9 +876,9 @@ class HaOpsNativePreview extends LitElement {
     this.applyReview = null;
     this.applyConfirmOpen = false;
     this.saveReview = null;
-    this.saveConfirmOpen = false;
+    this.cancelSaveConfirmation();
   }
-  invalidateResult() { this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.saveConfirmOpen = false; this.selectedFiles = new Set(); this.displayEpoch++; }
+  invalidateResult() { this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.cancelSaveConfirmation(); this.selectedFiles = new Set(); this.displayEpoch++; }
   connectedCallback() { super.connectedCallback?.(); this.invalidateResult();this.recoveryTimer=setInterval(()=>{this.recoveryTick=performance.now();if(this.config?.apply_operation?.lifecycle)this.refreshRecoveryStatus();},1000); }
   async refreshRecoveryStatus() {
     if(this.recoveryRefreshing || !['connected','http'].includes(this.connection))return;
@@ -890,17 +904,16 @@ class HaOpsNativePreview extends LitElement {
     }
     const selected = new Set(this.selectedFiles);
     if (checked) selected.add(path); else selected.delete(path);
-    this.selectedFiles = selected; this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
+    this.selectedFiles = selected; this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.cancelSaveConfirmation();
     if (checkbox) checkbox.checked = selected.has(path);
   }
-  metadataText(row) {
-    const values = value => value ? `UID ${value.uid}, GID ${value.gid}, mode ${value.mode}` : 'unavailable';
-    return `${values(row?.before)} → ${row?.after ? values(row.after) : row?.deleted ? 'deleted' : 'unavailable'}`;
-  }
   rowMetadataText(row) {
-    if (!row?.before || !row?.after || row.before.kind !== row.after.kind) return '';
+    if (!['file','directory'].includes(row?.before?.kind) || row.before.kind !== row?.after?.kind) return '';
     return [['uid','UID'],['gid','GID'],['mode','Mode']]
-      .filter(([key]) => row.before[key] !== row.after[key])
+      .filter(([key]) => {
+        const valid = value => key === 'mode' ? typeof value === 'string' && /^[0-7]{4}$/.test(value) : Number.isSafeInteger(value) && value >= 0;
+        return valid(row.before[key]) && valid(row.after[key]) && row.before[key] !== row.after[key];
+      })
       .map(([key,label]) => `${label} ${row.before[key]} → ${row.after[key]}`).join(' • ');
   }
   fileRegionId(path) {
@@ -974,8 +987,8 @@ class HaOpsNativePreview extends LitElement {
       const label = this.fileLabel(path);
       const details = [
         !eligible && reason ? ['file-ineligible-reason', reason] : null,
-        status ? ['file-kind', status] : null,
-        rights ? ['row-metadata', rights] : null,
+        status && !directory ? ['file-kind', status] : null,
+        rights && !directory ? ['row-metadata', rights] : null,
         label ? ['file-integration-label', label] : null,
       ].filter(Boolean);
       return html`<section class=${eligible ? 'file-row' : 'file-row ineligible'} data-file-path=${patch ? path : nothing} data-group-path=${!patch ? path : nothing} ?hidden=${hidden}>
@@ -986,13 +999,16 @@ class HaOpsNativePreview extends LitElement {
             @click=${() => directory ? this.toggleChangeDirectory(path) : this.expandFile(path, !this.openFiles.has(path))}>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${open ? mdiChevronDown : mdiChevronRight}></path></svg>
           </vaadin-button>` : html`<span class="file-disclosure-space" aria-hidden="true"></span>`}
-          ${patch ? html`<vaadin-checkbox aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
-            @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>` : nothing}
+          ${patch && !directory ? html`<vaadin-checkbox .accessibleName=${`Include preview file ${path}`} aria-label=${`Include preview ${entry_kind === 'directory' ? 'folder' : 'file'} ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible}
+            @change=${event => this.toggleFile(path, event.target.checked, event.target)}></vaadin-checkbox>` : html`<span class="checkbox-space" aria-hidden="true"></span>`}
           <vaadin-button class="path-copy" theme="icon tertiary" aria-label=${`Copy full path ${path}`} title=${`Copy full path ${path}`} @click=${() => this.copyPath(path)}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d=${directory ? mdiFolder : mdiFileOutline}></path></svg></vaadin-button>
           <code class="file-path" data-file-name=${patch ? path : nothing} title=${path}>${name}</code>
           </div>
           <div class="file-details" title=${details.map(([,text]) => text).join(' • ')}>${details.map(([className,text],index) => html`${index ? ' • ' : ''}<span class=${className}>${text}</span>`)}</div>
         </div>
+        ${directory && patch && rights ? html`<div class="directory-properties path-cell" style=${`--path-depth:${depth}`} data-directory-properties=${path}>
+          <span class="file-disclosure-space" aria-hidden="true"></span><vaadin-checkbox .accessibleName=${`Include preview folder properties ${path}`} aria-label=${`Include preview folder properties ${path}`} .checked=${live(eligible && this.selectedFiles.has(path))} ?disabled=${this.fileChoiceBlocked() || !eligible} @change=${event => this.toggleFile(path,event.target.checked,event.target)}></vaadin-checkbox><span aria-hidden="true"></span><span class="row-metadata">${rights}</span>
+        </div>` : nothing}
         ${content ? html`<div class="file-content" id=${region} role="region" aria-label=${`Diff for ${path}`} ?hidden=${!open}>
           ${!open ? nothing : detail?.file ? this.fileDetailTemplate(detail.file) : detail?.error ? html`<p role="alert">${detail.error}</p>
             <vaadin-button ?disabled=${this.fileChoiceBlocked()} @click=${() => detail.stale ? this.freshFilePreview(display, epoch) : this.loadFile(path, true)}>${detail.stale ? 'Run fresh Preview' : 'Retry diff'}</vaadin-button>` : html`<p role="status">Loading diff…</p>`}
@@ -1080,7 +1096,7 @@ class HaOpsNativePreview extends LitElement {
   selectAllFiles(selected) {
     if (this.fileChoiceBlocked()) return;
     this.selectedFiles = new Set(selected ? this.result.patches.filter(row => row.eligible !== false).map(row => row.path) : []);
-    this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.saveConfirmOpen = false;
+    this.applyReview = null; this.applyConfirmOpen = false; this.saveReview = null; this.cancelSaveConfirmation();
   }
   wrapFile(path, wrapped) {
     const paths = new Set(this.unwrappedFiles);
@@ -1226,7 +1242,8 @@ class HaOpsNativePreview extends LitElement {
     if (changed.has('scopeDirty') && this.scopeDirty) this.invalidateResult();
     if (changed.has('rollbackReceipt')) this.showRollbackReceipt();
     if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateResult();
-    if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.saveConfirmOpen = false; this.applyConfirmOpen = false; }
+    if (this.saveConfirmation && !this.currentSaveConfirmation(this.saveConfirmation)) this.cancelSaveConfirmation();
+    if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.cancelSaveConfirmation(); this.applyConfirmOpen = false; }
     if (changed.has('config') && this.config) {
       this.recoveryReceived=performance.now();if(changed.get('config')?.apply_operation?.operation_id!==this.config.apply_operation?.operation_id)this.recoveryConfirm=null;
       if(!this.config.apply_operation && this.config.apply_status && !this.rollbackReceipt)this.applyMessage=this.config.apply_status.message ? `Recorded Apply outcome: ${this.config.apply_status.message}` : '';
@@ -1476,14 +1493,55 @@ class HaOpsNativePreview extends LitElement {
     } catch (error) { this.error = error.message; }
     finally { this.pending = false; }
   }
+  cancelSaveConfirmation(context) {
+    if (arguments.length && context !== this.saveConfirmation) return;
+    this.saveConfirmation = null; this.saveConfirmOpen = false;
+  }
+  saveSelectionIdentity() { return JSON.stringify([...this.selectedFiles].sort()); }
+  saveConfigIdentity() { return JSON.stringify([this.config?.selection, this.config?.source, this.config?.prepared, this.config?.confirmed, this.config?.error, this.backendVersion]); }
+  saveReady() { return !this.fileChoiceBlocked() && !this.dirty && !this.scopeDirty && this.config?.confirmed !== false && this.config?.prepared !== false && !this.config?.error && this.result?.intent !== 'apply' && this.isConnected !== false; }
+  setSaveSubject(value) {
+    if (this.saveSubject === value) return;
+    this.saveSubject = value; this.saveReview = null; this.cancelSaveConfirmation();
+  }
   setSaveAcknowledgement(kind, checked, checkbox) {
-    const property = kind === 'parents' ? 'parentsAck' : 'scopeAck';
-    if (this.blocked || this.pending || !this.saveReview || !['connected','http'].includes(this.connection)) {
-      if (checkbox) checkbox.checked = this[property];
+    if (kind !== 'parents') return;
+    if (!this.saveReady() || !this.saveReview) {
+      if (checkbox) checkbox.checked = this.parentsAck;
       return;
     }
-    this[property] = Boolean(checked);
-    if (checkbox) checkbox.checked = this[property];
+    this.cancelSaveConfirmation(); this.parentsAck = Boolean(checked);
+    if (checkbox) checkbox.checked = this.parentsAck;
+  }
+  openSaveConfirmation() {
+    this.cancelSaveConfirmation();
+    const review = this.saveReview;
+    if (!this.saveReady() || !review?.review_id || review.parent_required && !this.parentsAck) return;
+    const rows = values => Object.freeze((values || []).map(row => Object.freeze({path:row.path, patch:row.patch,
+      metadata:JSON.stringify(row.metadata || {before:row.before,after:row.after,deleted:row.deleted})})));
+    // Patch strings are immutable and shared. Never serialize or duplicate the potentially 64 MiB review.
+    const snapshot = Object.freeze({review_id:review.review_id, source:review.source, branch:review.branch, subject:review.subject, scope_changed:Boolean(review.scope_changed),
+      parent_required:Boolean(review.parent_required), ambiguous_preserved:Object.freeze([...(review.ambiguous_preserved || [])]), exclusions:Object.freeze([...(review.exclusions || [])]),
+      files:rows(review.files), directories:rows(review.selected_directories), parents:rows(review.parent_changes)});
+    this.saveConfirmation = Object.freeze({review:snapshot, original:review, result:this.result,
+      epoch:this.displayEpoch, parentsAck:this.parentsAck, subject:this.saveSubject, selection:this.saveSelectionIdentity(), config:this.saveConfigIdentity()});
+    this.saveConfirmOpen = true;
+  }
+  currentSaveConfirmation(context) {
+    if (!context || context !== this.saveConfirmation || !this.saveConfirmOpen || !this.saveReady()) return false;
+    const review = this.saveReview, captured = context.review;
+    const rowsMatch = (rows, snapshots) => (rows || []).length === snapshots.length && snapshots.every((row,index) => {
+      const current = rows[index];
+      return current.path === row.path && current.patch === row.patch && JSON.stringify(current.metadata || {before:current.before,after:current.after,deleted:current.deleted}) === row.metadata;
+    });
+    return Boolean(context.original === review && captured.review_id === review?.review_id && captured.source === review.source && captured.branch === review.branch
+      && captured.subject === review.subject && captured.scope_changed === Boolean(review.scope_changed) && captured.parent_required === Boolean(review.parent_required)
+      && captured.ambiguous_preserved.length === (review.ambiguous_preserved || []).length && captured.ambiguous_preserved.every((path,index) => path === review.ambiguous_preserved[index])
+      && captured.exclusions.length === (review.exclusions || []).length && captured.exclusions.every((path,index) => path === review.exclusions[index])
+      && rowsMatch(review.files,captured.files) && rowsMatch(review.selected_directories,captured.directories) && rowsMatch(review.parent_changes,captured.parents)
+      && context.result === this.result && context.epoch === this.displayEpoch && context.parentsAck === this.parentsAck
+      && context.subject === this.saveSubject && context.selection === this.saveSelectionIdentity() && context.config === this.saveConfigIdentity()
+      && (!captured.parent_required || context.parentsAck));
   }
   nativeSaveMessage(value) {
     if (value?.native_result?.message) return value.native_result.message;
@@ -1493,10 +1551,11 @@ class HaOpsNativePreview extends LitElement {
     return 'Save command is already accepted or its outcome is uncertain. Inspect publication status; no publication was repeated.';
   }
   async reviewSave() {
-    if (this.fileChoiceBlocked() || this.dirty) return;
+    if (!this.saveReady()) return;
+    this.cancelSaveConfirmation();
     const epoch = this.displayEpoch, result = this.result;
     this.pending = true; this.saveReview = null; this.saveMessage = ''; this.error = '';
-    this.parentsAck = false; this.scopeAck = false;
+    this.parentsAck = false;
     try {
       const value = await this.runCommand('native_review_save', {selected:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind !== 'directory')),selected_directories:[...this.selectedFiles].filter(path => this.result.patches.some(row => row.path === path && row.eligible !== false && row.entry_kind === 'directory')),subject:this.saveSubject,
         ...(this.result?.ticket ? {preview_ticket:this.result.ticket} : {})});
@@ -1507,12 +1566,10 @@ class HaOpsNativePreview extends LitElement {
     } catch (error) { this.error = error.message; }
     finally { this.pending = false; }
   }
-  async confirmSave() {
-    if (this.blocked || this.pending || !this.saveReview) return;
-    const review = this.saveReview;
-    if (review.parent_required && !this.parentsAck || review.scope_changed && !this.scopeAck) return;
-    const payload = {review_id:review.review_id, parents_ack:this.parentsAck, scope_ack:this.scopeAck};
-    this.pending = true; this.invalidateResult(); this.error = '';
+  async confirmSave(context, event) {
+    if (event?.type !== 'confirm' || !this.currentSaveConfirmation(context)) { this.cancelSaveConfirmation(context); return; }
+    const payload = {review_id:context.review.review_id, parents_ack:context.parentsAck, scope_ack:Boolean(context.review.scope_changed)};
+    this.cancelSaveConfirmation(); this.pending = true; this.invalidateResult(); this.error = '';
     try {
       const value = await this.runCommand('native_save', payload);
       this.saveMessage = this.nativeSaveMessage(value);
@@ -1642,14 +1699,14 @@ class HaOpsNativePreview extends LitElement {
   }
   applyTemplate(blocked, showRecovery = true) {
     const review = this.applyReview, operation = showRecovery ? this.config?.apply_operation : null; const restore=review?.write_policy==='restore';
-    return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button>` : nothing}
+    return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<div class="review-actions">${!review ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Review Apply</vaadin-button></div>` : nothing}
       ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p><pre>${review.patch || 'Metadata only'}</pre>
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Selected directory and required creation attributes</h4><pre>${this.applyAttributesText(restore ? review.parent_changes : review.parent_changes.filter(row => row.creation || row.selected_metadata))}</pre>
         ${review.parent_required || restore ? html`<vaadin-checkbox label="Approve required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         ${review.attributes.length || restore ? html`<vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <p>Backup admission: ${review.backup_status}</p>
         ${review.backup_warning ? html`<vaadin-checkbox .label=${restore ? 'Continue without a fresh backup for this exact Restore' : 'Continue without a fresh backup for this reviewed Apply'} .checked=${this.applyBackupAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyBackupAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
-        <vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button>
+        <div class="review-actions">${this.result && !restore ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button></div>
         <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} ${review.storage ? 'Core is stopped before the recovery point is captured. Any selected change while stopping requires a new Review.' : 'A recovery point is captured first.'} ${!review.storage && review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
       ${operation ? html`<p>Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
         ${operation.storage ? html`<p>Whole .storage recovery. Roll Back rewinds ALL storage changes since the stopped checkpoint, including credentials and integration settings. Core remains stopped. Private copies can enter whole-config backups. Stop/Start never repeat. Roll Back requires positively stopped Core and no pending Start; no automatic compensation. Stop: ${operation.storage_lifecycle?.stop?.outcome || 'no recorded request'}. Start: ${operation.storage_lifecycle?.start?.outcome || 'no recorded request'}. ${operation.recovery_status?.reason || ''}</p>`:nothing}
@@ -1663,26 +1720,36 @@ class HaOpsNativePreview extends LitElement {
         ${!operation.storage && !operation.app_service && (!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome)) ? html`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
       ${this.applyMessage && this.applyMessage!==this.rollbackReceipt?.message ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
   }
+  selectedCountTemplate() {
+    const files = this.result?.patches || [];
+    return html`<span role="status" data-testid="native-selected-count">Selected entries: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</span>`;
+  }
+  shortSource(source) { return String(source || '').slice(0, 12); }
+  saveScopeTemplate(review, final = false) {
+    if (!review?.scope_changed) return nothing;
+    const exclusions = review.exclusions || [];
+    return exclusions.length ? html`<p>Stop tracking ${exclusions.length} ${exclusions.length === 1 ? 'file' : 'files'} in Git</p><vaadin-details><vaadin-details-summary slot="summary">Show files</vaadin-details-summary>${exclusions.map(path => html`<code class="folder-path">${path}</code>`)}</vaadin-details>`
+      : final ? html`<p>Save the list of tracked folders to Git.</p>` : nothing;
+  }
   saveTemplate(blocked) {
-    const review = this.saveReview;
+    const review = this.saveReview, context = this.saveConfirmation;
+    const directories = (review?.selected_directories || []).filter(row => this.rowMetadataText(row));
+    const parents = (review?.parent_changes || []).filter(row => this.rowMetadataText(row));
+    const exclusions = context?.review.exclusions || [];
     return html`${this.config?.save_operation ? html`<p role="status">${this.config.save_operation.phase === 'recovery_required' ? 'Native Save publication is fenced. Inspect checks evidence and never retries publication.' : 'Save is running. Other actions remain disabled.'}</p><vaadin-button data-testid="native-inspect-save" ?disabled=${this.pending || !this.config.save_operation.inspect_available || !['connected','http'].includes(this.connection)} @click=${() => this.inspectSave()}>Inspect Save publication</vaadin-button>` : nothing}
       ${this.saveMessage ? html`<p role="status" data-testid="native-save-message">${this.saveMessage}</p>` : nothing}
-      ${this.result && this.result.intent !== 'apply' ? html`<vaadin-text-field label="Commit subject" .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => { if (this.saveSubject !== event.detail.value) { this.saveSubject = event.detail.value; this.saveReview = null; } }}></vaadin-text-field>
-        <vaadin-button data-testid="native-review-save" ?disabled=${blocked || this.dirty} @click=${() => this.reviewSave()}>Review Save</vaadin-button>` : nothing}
-      ${review ? html`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code>${review.source}</code>, branch <code>${review.branch}</code></p><p>Commit subject: ${review.subject}</p>
-        <p>Only these selected files and the exact reviewed controls enter Git. Save never writes live Home Assistant files.</p>
-        ${review.files.map(file => html`<vaadin-details opened><vaadin-details-summary slot="summary">${file.path}</vaadin-details-summary><p>${this.metadataText(file.metadata)}</p><pre>${file.patch || 'No content patch; file attributes are reviewed above.'}</pre></vaadin-details>`)}
-        <h4>Selected directory metadata</h4>${(review.selected_directories || []).map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}<h4>Required creation metadata</h4>
-        ${review.parent_changes.map(row => html`<p><code>${row.path}</code>: ${this.metadataText(row)}</p>`)}
-        ${review.parent_required ? html`<vaadin-checkbox label="Include required new parent attributes" .checked=${this.parentsAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('parents',event.target.checked,event.target)}></vaadin-checkbox><p>${review.parent_required ? 'Required: selected files need new parent records.' : 'Optional: leaving unchecked preserves historical parent attributes.'}</p>` : html`<p>No required new parent attributes.</p>`}
-        ${review.scope_changed ? html`<h4>Atomic folder configuration and index-only exclusions</h4><p>These removals leave live files untouched.</p>${review.exclusions.map(path => html`<p>Remove from Git index: <code>${path}</code></p>`)}
-          <vaadin-checkbox label="Approve this complete folder/control and exclusion group" .checked=${this.scopeAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('scope',event.target.checked,event.target)}></vaadin-checkbox>
-          <vaadin-details><vaadin-details-summary slot="summary">Exact folder control before / after</vaadin-details-summary><pre>${review.previous_scope_document || 'No previous control document.'}</pre><pre>${review.scope_document}</pre></vaadin-details>` : nothing}
-        ${review.ambiguous_preserved.length ? html`<p>Unproven old ownership: these repository entries are preserved.</p>${review.ambiguous_preserved.map(path => html`<p><code>${path}</code></p>`)}` : nothing}
-        <vaadin-details><vaadin-details-summary slot="summary">Exact permissions control before / after</vaadin-details-summary><pre>${review.previous_permissions || 'No historical numeric metadata.'}</pre><pre>${this.parentsAck ? review.permissions_with_parents : review.permissions_preserved || 'Parent acknowledgement required before this manifest can be saved.'}</pre></vaadin-details>
-        <vaadin-button data-testid="native-confirm-save" ?disabled=${blocked || review.parent_required && !this.parentsAck || review.scope_changed && !this.scopeAck} @click=${() => {this.saveConfirmOpen=true;}}>Confirm Save to Git</vaadin-button>
+      ${this.result && this.result.intent !== 'apply' ? html`<div class="save-footer"><label for="git-commit-title" @click=${() => this.renderRoot?.querySelector('#git-commit-title')?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${'Git Commit Title'} .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => this.setSaveSubject(event.detail.value)}></vaadin-text-field><div class="selection-action">${!review ? this.selectedCountTemplate() : nothing}
+        <vaadin-button data-testid="native-review-save" ?disabled=${blocked || this.dirty || this.scopeDirty} @click=${() => this.reviewSave()}>Review Save</vaadin-button></div></div>` : nothing}
+      ${review ? html`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code title=${review.source}>${this.shortSource(review.source)}</code>, branch <code>${review.branch}</code></p><p>Git Commit Title: ${review.subject}</p>
+        ${(review.files || []).filter(file => file.patch || this.rowMetadataText(file.metadata)).map(file => html`<vaadin-details opened><vaadin-details-summary slot="summary">${file.path}</vaadin-details-summary>${this.rowMetadataText(file.metadata) ? html`<p>${this.rowMetadataText(file.metadata)}</p>` : nothing}${file.patch ? html`<pre>${file.patch}</pre>` : nothing}</vaadin-details>`)}
+        ${directories.length ? html`<h4>Selected folder properties</h4>${directories.map(row => html`<p><code>${row.path}</code>: ${this.rowMetadataText(row)}</p>`)}` : nothing}
+        ${parents.length ? html`<h4>Parent folder properties</h4>${parents.map(row => html`<p><code>${row.path}</code>: ${this.rowMetadataText(row)}</p>`)}` : nothing}
+        ${review.parent_required ? html`<vaadin-checkbox label="Include folder properties needed to restore these files" .checked=${this.parentsAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('parents',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
+        ${this.saveScopeTemplate(review)}
+        ${(review.ambiguous_preserved || []).length ? html`<p>Unproven old ownership: these repository entries are preserved.</p>${review.ambiguous_preserved.map(path => html`<p><code>${path}</code></p>`)}` : nothing}
+        <div class="review-actions">${this.selectedCountTemplate()}<vaadin-button data-testid="native-confirm-save" ?disabled=${blocked || this.dirty || this.scopeDirty || review.parent_required && !this.parentsAck} @click=${() => this.openSaveConfirmation()}>Confirm Save to Git</vaadin-button></div>
       </section>` : nothing}
-      <vaadin-confirm-dialog .opened=${this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" confirm-text="Save to Git" cancel-button-visible @confirm=${() => this.confirmSave()} @cancel=${() => {this.saveConfirmOpen=false;}}><p>Publish only the selected files and exact reviewed control groups to ${review?.branch || ''}?</p><p>${review?.subject || ''}</p><p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
+      <vaadin-confirm-dialog .opened=${Boolean(context) && this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" .confirmText=${exclusions.length ? 'Stop tracking and save to Git' : 'Save to Git'} cancel-button-visible @confirm=${event => this.confirmSave(context, event)} @cancel=${() => this.cancelSaveConfirmation(context)} @opened-changed=${event => { if (!event.detail.value && this.saveConfirmation === context) this.cancelSaveConfirmation(); }}><p>Save the reviewed changes to <code>${context?.review.branch || ''}</code>?</p><p>${context?.review.subject || ''}</p>${context ? this.saveScopeTemplate(context.review, true) : nothing}<p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
   }
   treeName = (root, _column, {item}) => {
     if (item.kind === 'continuation') {
@@ -1774,18 +1841,17 @@ class HaOpsNativePreview extends LitElement {
       ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}
       ${this.result ? html`<section data-testid="native-result">
         <div class="actions">
-          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : diffFiles.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(true)}>Select All</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(false)}>Select None</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : diffFiles.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
         </div>
         <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
-        <p role="status" data-testid="native-selected-count">Selected entries: ${[...this.selectedFiles].filter(path => files.some(row => row.path === path && row.eligible !== false)).length} / ${files.filter(row => row.eligible !== false).length}</p>
         ${this.copyStatusTemplate()}
         ${files.length ? html`<div class="change-columns"><span>Path</span><span>Details</span></div>${this.fileRows()}` : html`<p>No confirmed changes found.</p>`}
-        <vaadin-details><vaadin-details-summary slot="summary">Preview source and diagnostics</vaadin-details-summary>
-          <p>Source: <code>${this.result.source}</code></p><p>${this.result.normalization}</p>
+        <vaadin-details><vaadin-details-summary slot="summary">Preview details</vaadin-details-summary>
+          <p>Source: <code title=${this.result.source}>${this.shortSource(this.result.source)}</code></p>
           ${this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`)}
           ${[...this.result.blocked,...this.result.issues].map(p => html`<p><code>${p.path}</code>: ${p.reason}${p.policy ? ` (${p.policy}:${p.line} ${p.pattern})` : ''}</p>`)}
         </vaadin-details>
@@ -2786,6 +2852,10 @@ class HaOpsApp extends LitElement {
   }
 
   setConnection(connection) {
+    // Clear Save consent at the transport boundary even if Lit coalesces a reconnect.
+    if (!['connected','http'].includes(connection)) {
+      for (const panel of this.querySelectorAll?.('ha-ops-native-preview') || []) panel.cancelSaveConfirmation();
+    }
     if (["connecting", "reconnecting", "unknown"].includes(connection)) this.forgetCommandIntent();
     if (connection !== "http" && this.httpPollTimer) {
       clearTimeout(this.httpPollTimer);
