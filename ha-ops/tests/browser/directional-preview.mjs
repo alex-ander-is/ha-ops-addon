@@ -184,10 +184,31 @@ async (page) => {
       const path='homeassistant/folder/long-example.yaml';
       const row=panel.locator(`[data-file-path="${path}"]`), checkbox=row.locator('vaadin-checkbox');
       await checkbox.scrollIntoViewIfNeeded();
-      const geometry=await checkbox.evaluate(el=>({host:el.getBoundingClientRect().toJSON(),input:el.querySelector('input').getBoundingClientRect().toJSON()}));
-      check(geometry.input.width>=24&&geometry.input.height>=24&&geometry.input.left>=geometry.host.left-.5&&geometry.input.right<=geometry.host.right+.5,'Native compact input is contained and at least 24px');
-      await checkbox.click({position:{x:12,y:12}});check(await panel.evaluate((n,p)=>n.selectedFiles.has(p),path),'Center checkbox click selects only the file');
-      await checkbox.click({position:{x:23,y:12}});check(!await panel.evaluate((n,p)=>n.selectedFiles.has(p),path),'Right edge click toggles the same checkbox');
+      const compactProof=async (control,name)=>{
+        await control.scrollIntoViewIfNeeded();
+        const geometry=await control.evaluate(el=>{
+          const reference=document.createElement('vaadin-checkbox');reference.style.font=getComputedStyle(el).font;document.body.append(reference);
+          const native=reference.shadowRoot.querySelector('[part="checkbox"]').getBoundingClientRect().toJSON();reference.remove();
+          return {host:el.getBoundingClientRect().toJSON(),part:el.shadowRoot.querySelector('[part="checkbox"]').getBoundingClientRect().toJSON(),input:el.querySelector('input').getBoundingClientRect().toJSON(),native};
+        });
+        check(Math.abs(geometry.part.width-geometry.native.width)<.5&&Math.abs(geometry.part.height-geometry.native.height)<.5,name+' retains the native Vaadin marker size');
+        check(Math.abs(geometry.host.width-geometry.part.width)<.5&&Math.abs(geometry.host.height-geometry.part.height)<.5,name+' host contains the hit area at marker size');
+        const before=await control.evaluate(el=>el.checked);
+        for(const side of ['left','right','top','bottom']){
+          const box=await control.boundingBox();
+          const x=side==='left'?box.x-1:side==='right'?box.x+box.width+1:box.x+box.width/2,y=side==='top'?box.y-1:side==='bottom'?box.y+box.height+1:box.y+box.height/2;
+          await page.mouse.click(x,y);check(await control.evaluate(el=>el.checked)===before,name+' ignores clicks 1px outside the square');
+        }
+        const box=await control.boundingBox();
+        await page.mouse.click(box.x+box.width/2,box.y+box.height/2);check(await control.evaluate(el=>el.checked)!==before,name+' center click toggles');
+        await control.locator('input').press('Shift+Tab');await page.keyboard.press('Tab');
+        await control.locator('input').press('Space');check(await control.evaluate(el=>el.checked)===before,name+' keyboard Space toggles');
+        check(await control.evaluate(el=>el.hasAttribute('focus-ring')&&getComputedStyle(el.shadowRoot.querySelector('[part="checkbox"]')).outlineStyle==='solid'),name+' retains visible keyboard focus');
+        return geometry;
+      };
+      const geometry=await compactProof(checkbox,'File checkbox');
+      await checkbox.click();check(await panel.evaluate((n,p)=>n.selectedFiles.has(p),path),'Center checkbox click selects only the file');
+      await checkbox.click();check(!await panel.evaluate((n,p)=>n.selectedFiles.has(p),path),'Second center click clears the same checkbox');
       await checkbox.locator('input').press('Space');check(await panel.evaluate((n,p)=>n.selectedFiles.has(p),path),'Keyboard Space selects file');
       check(await checkbox.evaluate(el=>el.hasAttribute('focus-ring')||el.getRootNode().activeElement===el||el.contains(el.getRootNode().activeElement)),'Keyboard checkbox focus remains visible');
       const folder=panel.locator('[data-file-path="homeassistant/folder"]');
@@ -200,7 +221,9 @@ async (page) => {
       await folder.getByRole('button',{name:'Collapse folder for homeassistant/folder',exact:true}).click();
       check(await own.isVisible()&&!await row.isVisible(),'Collapse hides descendants and retains own properties');
       await folder.getByRole('button',{name:'Expand folder for homeassistant/folder',exact:true}).click();
-      check(await panel.locator('[data-directory-properties="homeassistant/standalone"] vaadin-checkbox').isVisible(),'Standalone directory remains selectable');
+      const standalone=panel.locator('[data-directory-properties="homeassistant/standalone"] vaadin-checkbox');
+      check(await standalone.isVisible(),'Standalone directory remains selectable');
+      await compactProof(standalone,'Standalone directory properties checkbox');
       const disabled=panel.locator('[data-file-path="homeassistant/blocked.yaml"] vaadin-checkbox');
       const appearance=await disabled.evaluate(el=>({host:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderWidth,part:getComputedStyle(el.shadowRoot.querySelector('[part="checkbox"]')).backgroundColor}));
       check(appearance.host==='rgba(0, 0, 0, 0)'&&appearance.border==='0px'&&appearance.part==='rgb(233, 236, 239)','Disabled checkbox has a gray part without a host rectangle');
@@ -218,6 +241,9 @@ async (page) => {
       const beforeSave=await countAbove('native-review-save');
       const title=panel.getByRole('textbox',{name:'Git Commit Title',exact:true});check(await title.inputValue()==='Save selected Home Assistant changes','Exact title label and default value');
       const titleBox=await title.boundingBox();check(titleBox.width>=(width===390?200:300),'Commit title has usable width');
+      const footerBox=await panel.locator('.save-footer').boundingBox(),labelBox=await panel.locator('.save-footer > label').boundingBox();
+      check(Math.abs(beforeSave.count.x-footerBox.x)<1,'Save count aligns to the left edge of the footer');
+      check(beforeSave.count.y+beforeSave.count.height<=Math.min(labelBox.y,titleBox.y)+.5,'Save count occupies its own row above the commit title controls');
       check(await panel.locator('.save-footer > label').innerText()==='Git Commit Title','Git Commit Title case is exact');
       await panel.evaluate(async()=>window.__saveUiReview(false));const afterSave=await countAbove('native-confirm-save');
       check(!await panel.getByTestId('native-save-review').getByText('Save the list of tracked folders to Git.',{exact:true}).count(),'No additive zero-removal notice');
@@ -249,7 +275,8 @@ async (page) => {
       await panel.evaluate(async()=>window.__saveUiSetup('apply'));const beforeApply=await countAbove('native-review-apply');
       await panel.evaluate(async n=>{n.applyReview={review_id:'inert-apply',source:'source',patch:'patch',attributes:[],parent_changes:[],backup_status:'fresh'};await n.updateComplete;});const afterApply=await countAbove('native-confirm-apply');
       check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No page-wide horizontal overflow');
-      return {width,checkbox:geometry,alignment,beforeSave,afterSave,beforeApply,afterApply,passed:true};
+      const trackedCheckbox=await compactProof(structure.locator('vaadin-checkbox[data-track-path]').filter({visible:true}).first(),'Tracked Structure checkbox');
+      return {width,checkbox:geometry,trackedCheckbox,alignment,beforeSave,afterSave,beforeApply,afterApply,passed:true};
     };
     const renderedProofs=[];for(const width of [1280,390])renderedProofs.push(await uiProof(width));
     return {passed: true, renderedProofs, treeReads: requests.filter(request => request.url.includes('/native-tree')).length,

@@ -2797,15 +2797,17 @@ var h2=globalThis,v2=h2.ShadowRoot&&(h2.ShadyCSS===void 0||h2.ShadyCSS.nativeSha
     .file-row[hidden] { display:none; }
     .tree-name { display:flex; align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
     .path-cell { display:grid; grid-template-columns:28px 24px 28px minmax(0,1fr); align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
-    .path-cell vaadin-checkbox { margin:0; width:24px; min-height:24px; --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
     .checkbox-space { width:24px; }
     .directory-properties { padding-block:2px; }
     .directory-properties .row-metadata { grid-column:4; }
-    vaadin-checkbox:not([has-label]) { --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
+    /* Keep Vaadin's native marker size and contain its enlarged input target. */
+    vaadin-checkbox:not([has-label]) { margin:0; width:1lh; height:1lh; min-height:0; --vaadin-checkbox-gap:0; overflow:clip; }
+    vaadin-checkbox:not([has-label])[focus-ring]::part(checkbox) { outline-offset:-2px; }
     .save-footer, .review-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-block:16px; }
     .selection-action { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
     .review-actions { flex-direction:column; align-items:flex-start; gap:4px; }
     .save-footer .selection-action { margin-inline-start:auto; }
+    .save-footer > [data-testid="native-selected-count"] { flex-basis:100%; }
     .save-footer label { flex:none; }
     .save-footer vaadin-text-field { flex:1 1 24rem; width:auto; min-width:min(100%,24rem); }
     [data-testid="native-selected-count"] { white-space:nowrap; }
@@ -2919,7 +2921,7 @@ var h2=globalThis,v2=h2.ShadowRoot&&(h2.ShadyCSS===void 0||h2.ShadyCSS.nativeSha
         ${!H.storage&&!H.app_service&&(!H.lifecycle||["returned_success","returned_error","never_sent"].includes(H.lifecycle.outcome))?n`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending||!H.available||!["connected","http"].includes(this.connection)} @click=${()=>this.resolveApply("native_leave_apply")}>Leave as Is</vaadin-button>`:l}`:l}
       ${this.applyMessage&&this.applyMessage!==this.rollbackReceipt?.message?n`<p role="status">${this.applyMessage}</p>`:l}`}selectedCountTemplate(){let C=this.result?.patches||[];return n`<span role="status" data-testid="native-selected-count">Selected entries: ${[...this.selectedFiles].filter(e=>C.some(t=>t.path===e&&t.eligible!==!1)).length} / ${C.filter(e=>e.eligible!==!1).length}</span>`}shortSource(C){return String(C||"").slice(0,12)}saveScopeTemplate(C,e=!1){if(!C?.scope_changed)return l;let t=C.exclusions||[];return t.length?n`<p>Stop tracking ${t.length} ${t.length===1?"file":"files"} in Git</p><vaadin-details><vaadin-details-summary slot="summary">Show files</vaadin-details-summary>${t.map(H=>n`<code class="folder-path">${H}</code>`)}</vaadin-details>`:e?n`<p>Save the list of tracked folders to Git.</p>`:l}saveTemplate(C){let e=this.saveReview,t=this.saveConfirmation,H=(e?.selected_directories||[]).filter(i=>this.rowMetadataText(i)),r=(e?.parent_changes||[]).filter(i=>this.rowMetadataText(i)),L=t?.review.exclusions||[];return n`${this.config?.save_operation?n`<p role="status">${this.config.save_operation.phase==="recovery_required"?"Native Save publication is fenced. Inspect checks evidence and never retries publication.":"Save is running. Other actions remain disabled."}</p><vaadin-button data-testid="native-inspect-save" ?disabled=${this.pending||!this.config.save_operation.inspect_available||!["connected","http"].includes(this.connection)} @click=${()=>this.inspectSave()}>Inspect Save publication</vaadin-button>`:l}
       ${this.saveMessage?n`<p role="status" data-testid="native-save-message">${this.saveMessage}</p>`:l}
-      ${this.result&&this.result.intent!=="apply"?n`<div class="save-footer"><label for="git-commit-title" @click=${()=>this.renderRoot?.querySelector("#git-commit-title")?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${"Git Commit Title"} .value=${this.saveSubject} ?disabled=${C} @value-changed=${i=>this.setSaveSubject(i.detail.value)}></vaadin-text-field><div class="selection-action">${e?l:this.selectedCountTemplate()}
+      ${this.result&&this.result.intent!=="apply"?n`<div class="save-footer">${e?l:this.selectedCountTemplate()}<label for="git-commit-title" @click=${()=>this.renderRoot?.querySelector("#git-commit-title")?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${"Git Commit Title"} .value=${this.saveSubject} ?disabled=${C} @value-changed=${i=>this.setSaveSubject(i.detail.value)}></vaadin-text-field><div class="selection-action">
         <vaadin-button data-testid="native-review-save" ?disabled=${C||this.dirty||this.scopeDirty} @click=${()=>this.reviewSave()}>Review Save</vaadin-button></div></div>`:l}
       ${e?n`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code title=${e.source}>${this.shortSource(e.source)}</code>, branch <code>${e.branch}</code></p><p>Git Commit Title: ${e.subject}</p>
         ${(e.files||[]).filter(i=>i.patch||this.rowMetadataText(i.metadata)).map(i=>n`<vaadin-details opened><vaadin-details-summary slot="summary">${i.path}</vaadin-details-summary>${this.rowMetadataText(i.metadata)?n`<p>${this.rowMetadataText(i.metadata)}</p>`:l}${i.patch?n`<pre>${i.patch}</pre>`:l}</vaadin-details>`)}

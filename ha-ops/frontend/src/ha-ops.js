@@ -775,15 +775,17 @@ class HaOpsNativePreview extends LitElement {
     .file-row[hidden] { display:none; }
     .tree-name { display:flex; align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
     .path-cell { display:grid; grid-template-columns:28px 24px 28px minmax(0,1fr); align-items:center; min-width:0; gap:2px; padding-inline-start:min(calc(var(--path-depth, 0) * 12px), 48px); }
-    .path-cell vaadin-checkbox { margin:0; width:24px; min-height:24px; --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
     .checkbox-space { width:24px; }
     .directory-properties { padding-block:2px; }
     .directory-properties .row-metadata { grid-column:4; }
-    vaadin-checkbox:not([has-label]) { --vaadin-checkbox-gap:0; --vaadin-checkbox-size:24px; }
+    /* Keep Vaadin's native marker size and contain its enlarged input target. */
+    vaadin-checkbox:not([has-label]) { margin:0; width:1lh; height:1lh; min-height:0; --vaadin-checkbox-gap:0; overflow:clip; }
+    vaadin-checkbox:not([has-label])[focus-ring]::part(checkbox) { outline-offset:-2px; }
     .save-footer, .review-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-block:16px; }
     .selection-action { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
     .review-actions { flex-direction:column; align-items:flex-start; gap:4px; }
     .save-footer .selection-action { margin-inline-start:auto; }
+    .save-footer > [data-testid="native-selected-count"] { flex-basis:100%; }
     .save-footer label { flex:none; }
     .save-footer vaadin-text-field { flex:1 1 24rem; width:auto; min-width:min(100%,24rem); }
     [data-testid="native-selected-count"] { white-space:nowrap; }
@@ -1738,7 +1740,7 @@ class HaOpsNativePreview extends LitElement {
     const exclusions = context?.review.exclusions || [];
     return html`${this.config?.save_operation ? html`<p role="status">${this.config.save_operation.phase === 'recovery_required' ? 'Native Save publication is fenced. Inspect checks evidence and never retries publication.' : 'Save is running. Other actions remain disabled.'}</p><vaadin-button data-testid="native-inspect-save" ?disabled=${this.pending || !this.config.save_operation.inspect_available || !['connected','http'].includes(this.connection)} @click=${() => this.inspectSave()}>Inspect Save publication</vaadin-button>` : nothing}
       ${this.saveMessage ? html`<p role="status" data-testid="native-save-message">${this.saveMessage}</p>` : nothing}
-      ${this.result && this.result.intent !== 'apply' ? html`<div class="save-footer"><label for="git-commit-title" @click=${() => this.renderRoot?.querySelector('#git-commit-title')?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${'Git Commit Title'} .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => this.setSaveSubject(event.detail.value)}></vaadin-text-field><div class="selection-action">${!review ? this.selectedCountTemplate() : nothing}
+      ${this.result && this.result.intent !== 'apply' ? html`<div class="save-footer">${!review ? this.selectedCountTemplate() : nothing}<label for="git-commit-title" @click=${() => this.renderRoot?.querySelector('#git-commit-title')?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${'Git Commit Title'} .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => this.setSaveSubject(event.detail.value)}></vaadin-text-field><div class="selection-action">
         <vaadin-button data-testid="native-review-save" ?disabled=${blocked || this.dirty || this.scopeDirty} @click=${() => this.reviewSave()}>Review Save</vaadin-button></div></div>` : nothing}
       ${review ? html`<section data-testid="native-save-review"><h3>Review Save to Git</h3><p>Source <code title=${review.source}>${this.shortSource(review.source)}</code>, branch <code>${review.branch}</code></p><p>Git Commit Title: ${review.subject}</p>
         ${(review.files || []).filter(file => file.patch || this.rowMetadataText(file.metadata)).map(file => html`<vaadin-details opened><vaadin-details-summary slot="summary">${file.path}</vaadin-details-summary>${this.rowMetadataText(file.metadata) ? html`<p>${this.rowMetadataText(file.metadata)}</p>` : nothing}${file.patch ? html`<pre>${file.patch}</pre>` : nothing}</vaadin-details>`)}
