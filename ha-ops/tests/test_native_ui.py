@@ -1155,12 +1155,13 @@ def test_proposed_raw_render_preserves_exact_unified_text():
     classes=source[source.index('class HaOpsPendingRawDiff extends'):source.index('function renderRetainedDevicesTable')]
     script="""
 const assert=require('node:assert/strict');class LitElement{};const TEXT={},customElements={define(){}},css=()=>'',html=(strings,...values)=>({strings,values});
-const highlightedDiffLines=()=>{throw Error('Proposed raw text must not be interleaved or unescaped');};
+const highlightedDiffLines=()=>{throw Error('Proposed raw text must not use semantic diff rewriting');};
+const coloredRawDiffLines=(diff)=>[{raw:diff,className:'diff-del'}];
 """+classes+r'''
 const n=new HaOpsProposedRawDiff();n.diffState='loaded';
 n.diff='--- registry\n+++ registry\n@@ -1,3 +1 @@\n-[\n-"literal \\u0061 <script>"\n-]\n+[]\n';
 const templates=value=>Array.isArray(value)?value.flatMap(templates):value?.strings?[value,...value.values.flatMap(templates)]:[];
-const pre=templates(n.render()).find(t=>t.strings[0].includes('<pre aria-label='));assert(pre);assert.equal(pre.values[1],n.diff);
+const pre=templates(n.render()).find(t=>t.strings[0].includes('<pre aria-label='));assert(pre);assert.equal(pre.values[1][0].raw,n.diff);
 assert.equal(pre.values[0],'Proposed removal raw diff');
 const summary=templates(n.render()).find(t=>t.strings.join('').includes('<vaadin-details-summary'));assert(summary.values.includes('Proposed removal raw diff'));
 assert(new HaOpsPendingRawDiff().render().values.includes('Advanced raw diff'));

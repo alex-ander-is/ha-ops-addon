@@ -170,6 +170,7 @@ async (page) => {
     await proposed.locator('pre').waitFor();const proposedText=await proposed.locator('pre').innerText();
     check(proposedText.includes('data.deleted_devices')&&proposedText.includes('data.deleted_entities')&&proposedText.includes('sensor.removed')&&proposedText.includes('AA:BB:CC:DD:11:22')&&proposedText.includes('AA:BB:CC:DD:33:44')&&proposedText.includes('+[]'),'Pre-Remove exact device and entity array diff');
     check(!proposedText.includes('CANARY'),'Pre-Remove diff excludes all active entries');
+    check(await proposed.locator('.diff-del').count()>0&&await proposed.locator('.diff-add').count()>0,'Raw diff colors deleted and added lines');
     check(await proposed.locator('script').count()===0,'Deleted markup stays text');
     const hashesAfter=await page.evaluate(async()=>{const r=await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=observe'});return r.json();});
     check(JSON.stringify(hashesAfter.registry_hashes)===JSON.stringify(registrySeed.registry_hashes),'Check and raw expansion preserve registry bytes');

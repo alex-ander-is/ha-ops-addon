@@ -258,6 +258,13 @@ function highlightedDiffLines(diff) {
   return rendered;
 }
 
+function coloredRawDiffLines(diff) {
+  const classes = { add: "diff-add", del: "diff-del", hunk: "diff-hunk", meta: "diff-file", ctx: "diff-context" };
+  return (String(diff || "").match(/[^\n]*\n|[^\n]+$/g) || []).map((line) =>
+    html`<span class=${`raw-line ${classes[diffLineKind(line)]}`}>${line}</span>`
+  );
+}
+
 function uuid() {
   if (globalThis.crypto?.randomUUID) {
     return globalThis.crypto.randomUUID();
@@ -672,6 +679,7 @@ class HaOpsPendingRawDiff extends LitElement {
     vaadin-details::part(content) { min-width: 0; max-width: 100%; overflow: hidden; }
     vaadin-details-summary { width: 100%; }
     pre { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; margin: 0; padding: .75rem; overflow-x: auto; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--ha-ops-border, #d0d7de); background: var(--ha-ops-code-bg, #f6f8fa); }
+    .raw-line { white-space: pre-wrap; }
     .line { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ha-ops-code-text, #24292f); }
     .diff-add { color: var(--ha-ops-diff-add-text, #116329); background: var(--ha-ops-diff-add-bg, #dafbe1); }
     .diff-del { color: var(--ha-ops-diff-del-text, #82071e); background: var(--ha-ops-diff-del-bg, #ffebe9); }
@@ -690,7 +698,7 @@ class HaOpsPendingRawDiff extends LitElement {
       <vaadin-details .opened=${this.opened} @opened-changed=${this.onOpenedChanged}>
         <vaadin-details-summary slot="summary">${this.rawDiffLabel || TEXT.advancedRawDiff || "Advanced raw diff"}</vaadin-details-summary>
         ${this.diffState === "loaded"
-          ? html`<pre aria-label=${this.rawDiffLabel || TEXT.conflictDiffTitle || "Conflict diff"}>${this.preserveRaw === true ? this.diff : highlightedDiffLines(this.diff)}</pre>`
+          ? html`<pre aria-label=${this.rawDiffLabel || TEXT.conflictDiffTitle || "Conflict diff"}>${this.preserveRaw === true ? coloredRawDiffLines(this.diff) : highlightedDiffLines(this.diff)}</pre>`
           : html`<div role="status">${this.diffState === "error" ? this.diff : TEXT.rawDiffLoadsOnExpand || "Raw registry diff loads only when this section is expanded."}</div>`}
       </vaadin-details>
     `;
