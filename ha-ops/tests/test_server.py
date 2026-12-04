@@ -701,7 +701,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn('deletedEntriesLabel(this.state, "deleted_devices_pending")', script)
         self.assertIn("class HaOpsPendingRawDiff", script)
         self.assertIn('fetch("pending-deleted-devices-diff-get")', script)
-        self.assertIn("renderDeletedDevicesTree(pendingTree)", script)
+        self.assertIn("renderDeletedDevicesTree(pendingTree, true)", script)
         self.assertNotIn("highlightedDiffLines(pendingDiff)", script)
         self.assertNotIn("<ul><li>${removedText}</li></ul>", script)
         self.assertIn("const pending = Boolean(this.state.deleted_devices_pending_confirmation);", script)
@@ -2954,7 +2954,7 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(projection["deleted_devices_pending_confirmation"])
             self.assertIn("Old Button", json.dumps(projection["deleted_devices_pending_tree"]))
             source = (ROOT / "frontend" / "src" / "ha-ops.js").read_text()
-            self.assertIn("renderDeletedDevicesTree(pendingTree)", source)
+            self.assertIn("renderDeletedDevicesTree(pendingTree, true)", source)
             self.assertIn("<ha-ops-pending-raw-diff>", source)
 
 
@@ -3414,7 +3414,7 @@ class ServerTests(unittest.TestCase):
             self.assertIn("Old Button", json.dumps(projection["deleted_devices_pending_tree"]))
             source = (ROOT / "frontend" / "src" / "ha-ops.js").read_text()
             self.assertIn('const status = pending ? "pending decision"', source)
-            self.assertIn("renderDeletedDevicesTree(pendingTree)", source)
+            self.assertIn("renderDeletedDevicesTree(pendingTree, true)", source)
             self.assertIn("TEXT.deletedDevicesPendingNotice", source)
 
     def test_pending_deleted_devices_cleanup_blocks_check_and_delete(self):

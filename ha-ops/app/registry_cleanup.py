@@ -1386,6 +1386,19 @@ def _entity_summary(entity):
     }
 
 
+def _bluetooth_address_suffix(device):
+    connections = device.get("connections")
+    if not isinstance(connections, list):
+        return ""
+    for connection in connections:
+        if not isinstance(connection, (list, tuple)) or len(connection) != 2 or connection[0] != "bluetooth":
+            continue
+        address = connection[1]
+        if isinstance(address, str) and re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
+            return address[-5:].upper()
+    return ""
+
+
 def _device_display(device, areas, row_by_id=None, enrichment_by_id=None):
     device_id = _text_value(device.get("id"))
     row = (row_by_id or {}).get(device_id, {})
@@ -1417,6 +1430,7 @@ def _device_display(device, areas, row_by_id=None, enrichment_by_id=None):
         "model_id": model_id,
         "area": areas.get(area_id) or area_id,
         "identifiers": enrichment.get("identifiers") or row.get("recovered_identifiers") or _identifiers_display(device.get("identifiers")),
+        "bluetooth_suffix": _bluetooth_address_suffix(device),
         "source_commit": _text_value(enrichment.get("source_commit") or row.get("source_commit")),
         "source_path": _text_value(enrichment.get("source_path") or row.get("source_path")),
     }
@@ -1491,7 +1505,7 @@ def _synthetic_deleted_entity_groups(entities):
                 },
                 "deleted_entities": [_entity_summary(entity) for entity in bucket],
                 "active_entities": [],
-                "counts": {"deleted_entities": len(bucket), "active_entities": 0},
+                "counts": {"deleted_devices": 0, "deleted_entities": len(bucket), "active_entities": 0},
             }
         )
     remaining = [entity for entity in entities if id(entity) not in consumed_ids]
@@ -1557,6 +1571,7 @@ def build_deleted_devices_tree_from_data(
                 "deleted_entities": [_entity_summary(entity) for entity in related_deleted],
                 "active_entities": [_entity_summary(entity) for entity in related_active],
                 "counts": {
+                    "deleted_devices": 1,
                     "deleted_entities": len(related_deleted),
                     "active_entities": len(related_active),
                 },
@@ -1586,7 +1601,7 @@ def build_deleted_devices_tree_from_data(
                 "device_id": device_id,
                 "label": device_id or _("label.deleted_entities"),
                 "deleted_entities": [_entity_summary(entity) for entity in entities],
-                "counts": {"deleted_entities": len(entities)},
+                "counts": {"deleted_devices": 0, "deleted_entities": len(entities)},
             }
         )
     return {

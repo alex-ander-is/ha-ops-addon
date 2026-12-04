@@ -733,6 +733,40 @@ def test_proposed_cleanup_diff_is_array_only_bound_and_read_only(workflow, compa
     assert not rejected['ok'] and 'diff' not in rejected
 
 
+def test_deleted_preview_counts_actual_tombstones_and_bluetooth_suffixes():
+    import registry_cleanup as r
+    devices = [
+        {'id':'kitchen-a', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:11:22']]},
+        {'id':'kitchen-b', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','aa:bb:cc:dd:33:44']]},
+        {'id':'mixed', 'name':'Mixed device'},
+    ]
+    entity_data = {'data':{
+        'entities':[{'entity_id':'sensor.active', 'device_id':'mixed'}],
+        'deleted_entities':[
+            {'entity_id':'sensor.removed', 'device_id':'mixed'},
+            {'entity_id':'sensor.p1s_01_temperature'},
+            {'entity_id':'sensor.p1s_01_humidity'},
+            {'entity_id':'sensor.orphan'},
+        ],
+    }}
+    tree = r.build_deleted_devices_tree_from_data({'data':{'devices':[{'id':'active-p1s'}], 'deleted_devices':devices}}, entity_data)
+    groups = {group['device']['id']: group for group in tree['device_groups']}
+    for device_id, suffix in [('kitchen-a','11:22'), ('kitchen-b','33:44')]:
+        assert groups[device_id]['device']['label'] == 'Kitchen Bluetooth'
+        assert groups[device_id]['device']['bluetooth_suffix'] == suffix
+        assert groups[device_id]['counts'] == {'deleted_devices':1, 'deleted_entities':0, 'active_entities':0}
+    assert groups['mixed']['counts'] == {'deleted_devices':1, 'deleted_entities':1, 'active_entities':1}
+    assert groups['mixed']['active_entities'][0]['entity_id'] == 'sensor.active'
+    assert groups['p1s_01']['counts'] == {'deleted_devices':0, 'deleted_entities':2, 'active_entities':0}
+    assert tree['orphan_entity_groups'][0]['counts'] == {'deleted_devices':0, 'deleted_entities':1}
+    assert sum(group['counts']['deleted_devices'] for group in tree['device_groups']) == len(devices)
+    assert 'AA:BB:CC:DD' not in json.dumps(tree)
+    for invalid in [None, [], ['bluetooth'], ['bluetooth','AA:BB:CC:DD:11:22','extra'], ['mac','AA:BB:CC:DD:11:22'], ['bluetooth','prefix AA:BB:CC:DD:11:22'], ['bluetooth',42]]:
+        assert r._device_display({'connections':[invalid]}, {})['bluetooth_suffix'] == ''
+    for invalid_connections in [None, 42, 'AA:BB:CC:DD:11:22', {'bluetooth':'AA:BB:CC:DD:11:22'}]:
+        assert r._device_display({'connections':invalid_connections}, {})['bluetooth_suffix'] == ''
+
+
 def test_proposed_cleanup_diff_missing_malformed_stale_and_bounds(tmp_path, monkeypatch):
     import registry_cleanup as r
     storage = tmp_path / '.storage'

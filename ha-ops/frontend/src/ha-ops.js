@@ -74,6 +74,7 @@ const TEXT_KEYS = {
   "deletedDevicesAndEntitiesLabel": "label.deleted_devices_and_entities",
   "activeEntitiesLabel": "label.active_entities",
   "entitiesToRemoveLabel": "label.entities_to_remove",
+  "entitiesRemovedLabel": "label.entities_removed",
   "deletedDevicesPendingNotice": "notice.deleted_devices_pending",
   "pendingDeletedDevicesMessage": "message.pending_deleted_devices",
   "pendingDeletedDevicesRemoved": "text.cleanup_removed",
@@ -89,6 +90,13 @@ const TEXT_KEYS = {
   "rawDiffLoadsOnExpand": "text.raw_diff_loads_on_expand",
   "deletedDeviceGroupActiveCount": "text.deleted_device_group_active_count",
   "deletedDeviceGroupRemoveCount": "text.deleted_device_group_remove_count",
+  "deletedDeviceGroupEntryCount": "text.deleted_device_group_entry_count",
+  "deletedDeviceGroupRemovedEntryCount": "text.deleted_device_group_removed_entry_count",
+  "deviceEntryLabel": "label.device_entry",
+  "deviceEntriesLabel": "label.device_entries",
+  "entityEntryLabel": "label.entity_entry",
+  "entityEntriesLabel": "label.entity_entries",
+  "proposedRemovalRawDiff": "heading.proposed_removal_raw_diff",
   "deletedDevicePreviousZigbee2mqttApp": "text.deleted_device_previous_zigbee2mqtt_app",
   "conflictDiffTitle": "title.conflict_diff",
   "statusDone": "status.done",
@@ -579,12 +587,20 @@ function entityLabel(entity) {
   return entity?.entity_id || entity?.name || entity?.id || "";
 }
 
+function deletedEntryCount(kind, count, removed) {
+  const entries = kind === "device"
+    ? count === 1 ? TEXT.deviceEntryLabel || "device entry" : TEXT.deviceEntriesLabel || "device entries"
+    : count === 1 ? TEXT.entityEntryLabel || "entity entry" : TEXT.entityEntriesLabel || "entity entries";
+  return (removed ? TEXT.deletedDeviceGroupRemovedEntryCount || "{count} {entries} removed" : TEXT.deletedDeviceGroupEntryCount || "{count} {entries} to remove")
+    .replace("{count}", String(count)).replace("{entries}", entries);
+}
+
 function renderEntityList(label, entities) {
   if (!entities?.length) return nothing;
   return html`<p class="deleted-entity-label">${label}</p><ul>${entities.map((entity) => html`<li>${entityLabel(entity)}</li>`)}</ul>`;
 }
 
-function renderDeletedDevicesTree(tree) {
+function renderDeletedDevicesTree(tree, removed = false) {
   if (!tree || typeof tree !== "object") return html`<p>${TEXT.noDeletedDevices}</p>`;
   const deviceGroups = tree.device_groups || [];
   const orphanGroups = tree.orphan_entity_groups || [];
@@ -599,9 +615,12 @@ function renderDeletedDevicesTree(tree) {
         const summary = [device.label || device.id || TEXT.deletedDevicesLabel, model, device.area].filter(Boolean).join(" · ");
         const deletedCount = Number(counts.deleted_entities || 0);
         const activeCount = Number(counts.active_entities || 0);
-        const metaParts = [
-          (TEXT.deletedDeviceGroupRemoveCount || "{deleted} entities to remove").replace("{deleted}", String(deletedCount)),
-        ];
+        // Older persisted trees lack the device count; do not infer a tombstone
+        // from a presentation group, which may contain only orphan entities.
+        const hasDeviceCount = Number.isInteger(counts.deleted_devices) && counts.deleted_devices >= 0;
+        const metaParts = [];
+        if (hasDeviceCount && counts.deleted_devices > 0) metaParts.push(deletedEntryCount("device", counts.deleted_devices, removed));
+        if (deletedCount > 0 || !hasDeviceCount) metaParts.push(deletedEntryCount("entity", deletedCount, removed));
         if (activeCount > 0) {
           metaParts.push((TEXT.deletedDeviceGroupActiveCount || "{active} active entities").replace("{active}", String(activeCount)));
         }
@@ -610,6 +629,7 @@ function renderDeletedDevicesTree(tree) {
         const identifiers = (device.identifiers || []).slice(0, 3).map((identifier) =>
           Array.isArray(identifier) ? identifier.join(":") : String(identifier)
         ).join(", ");
+        const bluetooth = /^[0-9A-F]{2}:[0-9A-F]{2}$/.test(device.bluetooth_suffix || "") ? `Bluetooth …${device.bluetooth_suffix}` : "";
         const reason = group.presentation_reason || {};
         return html`
           <vaadin-details class="deleted-device-group" opened>
@@ -619,12 +639,12 @@ function renderDeletedDevicesTree(tree) {
                   <span class="deleted-device-summary-main">${summary}</span>
                   <span class="deleted-device-summary-meta">${meta}</span>
                 </span>
-                ${identifiers ? html`<code class="deleted-device-summary-identifier">${identifiers}</code>` : nothing}
+                ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
               </div>
             </vaadin-details-summary>
             ${source ? html`<p><small>${source}</small></p>` : nothing}
             ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}
-            ${renderEntityList(TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
+            ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
             ${renderEntityList(TEXT.activeEntitiesLabel || "Active entities", group.active_entities || [])}
           </vaadin-details>
         `;
@@ -633,8 +653,9 @@ function renderDeletedDevicesTree(tree) {
         <vaadin-details class="deleted-device-group orphan-entities" opened>
           <vaadin-details-summary slot="summary">
             <span class="deleted-device-summary-main">${group.label || TEXT.deletedEntitiesLabel}</span>
+            <span class="deleted-device-summary-meta">${deletedEntryCount("entity", Number(group.counts?.deleted_entities ?? group.deleted_entities?.length ?? 0), removed)}</span>
           </vaadin-details-summary>
-          ${renderEntityList(TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
+          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
         </vaadin-details>
       `)}
     </div>
@@ -665,9 +686,9 @@ class HaOpsPendingRawDiff extends LitElement {
   render() {
     return html`
       <vaadin-details .opened=${this.opened} @opened-changed=${this.onOpenedChanged}>
-        <vaadin-details-summary slot="summary">${TEXT.advancedRawDiff || "Advanced raw diff"}</vaadin-details-summary>
+        <vaadin-details-summary slot="summary">${this.rawDiffLabel || TEXT.advancedRawDiff || "Advanced raw diff"}</vaadin-details-summary>
         ${this.diffState === "loaded"
-          ? html`<pre aria-label=${TEXT.conflictDiffTitle || "Conflict diff"}>${this.preserveRaw === true ? this.diff : highlightedDiffLines(this.diff)}</pre>`
+          ? html`<pre aria-label=${this.rawDiffLabel || TEXT.conflictDiffTitle || "Conflict diff"}>${this.preserveRaw === true ? this.diff : highlightedDiffLines(this.diff)}</pre>`
           : html`<div role="status">${this.diffState === "error" ? this.diff : TEXT.rawDiffLoadsOnExpand || "Raw registry diff loads only when this section is expanded."}</div>`}
       </vaadin-details>
     `;
@@ -693,6 +714,7 @@ customElements.define("ha-ops-pending-raw-diff", HaOpsPendingRawDiff);
 
 class HaOpsProposedRawDiff extends HaOpsPendingRawDiff {
   static properties = { identity: {type:String} };
+  get rawDiffLabel() { return TEXT.proposedRemovalRawDiff || "Proposed removal raw diff"; }
   constructor() { super(); this.identity = ''; this.preserveRaw = true; }
   resetDiff() {
     this.controller?.abort(); this.controller = null;
@@ -2768,7 +2790,7 @@ class HaOpsApp extends LitElement {
           <p>${this.state.last_message || TEXT.pendingDeletedDevicesMessage || "Deleted devices cleanup is waiting for your decision."}</p>
           <p>${removedText}</p>
           <p>${TEXT.deletedDevicesPendingNotice || "Confirm Changes keeps this cleanup. Revert Changes restores only entries removed by this cleanup."}</p>
-          ${pendingTree ? renderDeletedDevicesTree(pendingTree) : html`<p>${unavailableTemplate.replace("{error}", pendingTreeError)}</p>`}
+          ${pendingTree ? renderDeletedDevicesTree(pendingTree, true) : html`<p>${unavailableTemplate.replace("{error}", pendingTreeError)}</p>`}
           <ha-ops-pending-raw-diff></ha-ops-pending-raw-diff>
           <div class="actions deletion-actions"><div class="action-row">
             ${this.actionButton("deleted_devices_confirm", TEXT.confirmChanges || "Confirm Changes", { disabled: this.directMode || this.mutationBlocked(), theme: "primary" })}

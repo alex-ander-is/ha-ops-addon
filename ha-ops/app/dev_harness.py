@@ -800,12 +800,26 @@ class DevHarnessContext(app_context.AppContext):
                     stream.write('# changed after summary\n')
             elif mode in {'registry', 'empty'}:
                 self.real_registry_preview_fixture = True
+                devices = [
+                    {'id':'kitchen-bluetooth-a', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:11:22']]},
+                    {'id':'kitchen-bluetooth-b', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:33:44']]},
+                    {'id':'mixed-device', 'name':'Mixed deleted device'},
+                ]
+                entities = [
+                    {'id':'removed-id', 'entity_id':'sensor.removed', 'device_id':'mixed-device', 'note':'<script>exact deleted value</script>'},
+                    {'id':'p1s-a', 'entity_id':'sensor.p1s_01_temperature'},
+                    {'id':'p1s-b', 'entity_id':'sensor.p1s_01_humidity'},
+                    {'id':'orphan-id', 'entity_id':'sensor.orphan'},
+                ]
                 for name, active, deleted in (
-                    ('device', 'devices', []),
-                    ('entity', 'entities', [] if mode == 'empty' else [{'id':'removed-id', 'entity_id':'sensor.removed', 'note':'<script>exact deleted value</script>'}]),
+                    ('device', 'devices', [] if mode == 'empty' else devices),
+                    ('entity', 'entities', [] if mode == 'empty' else entities),
                 ):
                     path = self.config_dir / '.storage' / f'core.{name}_registry'
-                    path.write_text(json.dumps({'version':1, 'data':{active:[{'id':f'ACTIVE_{name}_CANARY'}], 'deleted_'+active:deleted}}))
+                    active_entries = [{'id':f'ACTIVE_{name}_CANARY'}]
+                    if name == 'entity':
+                        active_entries.append({'id':'ACTIVE_RELATED_CANARY', 'entity_id':'sensor.active_canary', 'device_id':'mixed-device'})
+                    path.write_text(json.dumps({'version':1, 'data':{active:active_entries, 'deleted_'+active:deleted}}))
             elif mode != 'observe':
                 return {'ok':False, 'status':400}
             paths = [self.config_dir / '.storage' / f'core.{name}_registry' for name in ('device','entity')]
