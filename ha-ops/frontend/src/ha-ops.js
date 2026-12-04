@@ -629,7 +629,9 @@ function renderDeletedDevicesTree(tree, removed = false) {
         const identifiers = (device.identifiers || []).slice(0, 3).map((identifier) =>
           Array.isArray(identifier) ? identifier.join(":") : String(identifier)
         ).join(", ");
-        const bluetooth = /^[0-9A-F]{2}:[0-9A-F]{2}$/.test(device.bluetooth_suffix || "") ? `Bluetooth …${device.bluetooth_suffix}` : "";
+        const bluetooth = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(device.bluetooth_address || "")
+          ? `Bluetooth ${device.bluetooth_address}`
+          : /^[0-9A-F]{2}:[0-9A-F]{2}$/.test(device.bluetooth_suffix || "") ? `Bluetooth …${device.bluetooth_suffix}` : "";
         const reason = group.presentation_reason || {};
         return html`
           <vaadin-details class="deleted-device-group" opened>

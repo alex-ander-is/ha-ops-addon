@@ -153,12 +153,11 @@ async (page) => {
     const cleanupTree=page.getByTestId('deleted-devices-preview-section').locator('.deleted-devices-tree');
     const kitchen=cleanupTree.locator('.deleted-device-group').filter({hasText:'Kitchen Bluetooth'});
     check(await kitchen.count()===2,'Two Kitchen Bluetooth tombstones are distinct groups');
-    for(const suffix of ['11:22','33:44']){
-      const card=kitchen.filter({hasText:'Bluetooth …'+suffix});
-      check(await card.count()===1,'Bluetooth suffix distinguishes '+suffix);
-      check((await card.locator('.deleted-device-summary-meta').innerText())==='1 device entry to remove','Device-only tombstone count '+suffix);
+    for(const address of ['AA:BB:CC:DD:11:22','AA:BB:CC:DD:33:44']){
+      const card=kitchen.filter({hasText:'Bluetooth '+address});
+      check(await card.count()===1,'Full Bluetooth address distinguishes '+address);
+      check((await card.locator('.deleted-device-summary-meta').innerText())==='1 device entry to remove','Device-only tombstone count '+address);
     }
-    check(!(await cleanupTree.innerText()).includes('AA:BB:CC:DD'),'Summary exposes only the final two Bluetooth octets');
     const mixed=cleanupTree.locator('.deleted-device-group').filter({hasText:'Mixed deleted device'});
     check((await mixed.locator('.deleted-device-summary-meta').innerText())==='1 device entry to remove, 1 entity entry to remove, 1 active entities','Mixed group counts include actual device and entity records');
     check((await mixed.innerText()).includes('sensor.active_canary'),'Active entity context is preserved');

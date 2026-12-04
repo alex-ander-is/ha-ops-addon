@@ -1130,20 +1130,21 @@ def test_deleted_tree_distinguishes_record_counts_and_preserves_pending_context(
 const assert=require('node:assert/strict');const TEXT={},nothing=null,html=(strings,...values)=>({strings,values});
 const text=value=>Array.isArray(value)?value.map(text).join(' '):value?.strings?value.values.map(text).join(' '):String(value??'');
 """ + renderer + """
-const device={label:'Kitchen Bluetooth',bluetooth_suffix:'11:22',identifiers:[],source_commit:'1234567890abcdef',source_path:'homeassistant/.storage/core.device_registry'};
+const device={label:'Kitchen Bluetooth',bluetooth_address:'AA:BB:CC:DD:11:22',identifiers:[],source_commit:'1234567890abcdef',source_path:'homeassistant/.storage/core.device_registry'};
 const group={device,counts:{deleted_devices:1,deleted_entities:0,active_entities:1},deleted_entities:[],active_entities:[{entity_id:'sensor.keep'}]};
 const tree={device_groups:[group,{device:{label:'P1S'},counts:{deleted_devices:0,deleted_entities:2},deleted_entities:[{entity_id:'sensor.p1s_01_temperature'}]}],orphan_entity_groups:[{label:'Orphan',deleted_entities:[{entity_id:'sensor.orphan'}],counts:{deleted_entities:1}}]};
 const before=JSON.stringify(tree),preview=text(renderDeletedDevicesTree(tree));
 assert.match(preview,/1 device entry to remove/);assert(!preview.includes('0 entity entries'));assert(!preview.includes('0 device entries'));
 assert.match(preview,/2 entity entries to remove/);
-assert.match(preview,/1 entity entry to remove/);assert.match(preview,/Bluetooth …11:22/);
+assert.match(preview,/1 entity entry to remove/);assert.match(preview,/Bluetooth AA:BB:CC:DD:11:22/);
 for(const expected of ['1234567890ab homeassistant/.storage/core.device_registry','sensor.keep','1 active entities'])assert(preview.includes(expected));
 const pending=text(renderDeletedDevicesTree(tree,true));assert.match(pending,/1 device entry removed/);assert(!pending.includes('to remove'));
 assert(pending.includes('sensor.keep'));assert.equal(JSON.stringify(tree),before);
 const legacy={device_groups:[{device:{label:'Legacy'},counts:{deleted_entities:2},deleted_entities:[]}]};
 assert.match(text(renderDeletedDevicesTree(legacy)),/2 entity entries to remove/);assert(!text(renderDeletedDevicesTree(legacy)).includes('Device entries'));
 assert.match(text(renderDeletedDevicesTree(legacy,true)),/2 entity entries removed/);
-device.bluetooth_suffix='AA:BB:CC:DD:11:22';assert(!text(renderDeletedDevicesTree(tree)).includes('Bluetooth …'));
+device.bluetooth_address='invalid';assert(!text(renderDeletedDevicesTree(tree)).includes('Bluetooth invalid'));
+device.bluetooth_suffix='11:22';assert(text(renderDeletedDevicesTree(tree,true)).includes('Bluetooth …11:22'));
 """
     result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=8)
     assert result.returncode == 0, result.stderr

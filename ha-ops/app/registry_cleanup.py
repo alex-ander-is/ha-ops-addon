@@ -1386,7 +1386,7 @@ def _entity_summary(entity):
     }
 
 
-def _bluetooth_address_suffix(device):
+def _bluetooth_address(device):
     connections = device.get("connections")
     if not isinstance(connections, list):
         return ""
@@ -1395,7 +1395,7 @@ def _bluetooth_address_suffix(device):
             continue
         address = connection[1]
         if isinstance(address, str) and re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
-            return address[-5:].upper()
+            return address.upper()
     return ""
 
 
@@ -1430,7 +1430,7 @@ def _device_display(device, areas, row_by_id=None, enrichment_by_id=None):
         "model_id": model_id,
         "area": areas.get(area_id) or area_id,
         "identifiers": enrichment.get("identifiers") or row.get("recovered_identifiers") or _identifiers_display(device.get("identifiers")),
-        "bluetooth_suffix": _bluetooth_address_suffix(device),
+        "bluetooth_address": _bluetooth_address(device),
         "source_commit": _text_value(enrichment.get("source_commit") or row.get("source_commit")),
         "source_path": _text_value(enrichment.get("source_path") or row.get("source_path")),
     }
