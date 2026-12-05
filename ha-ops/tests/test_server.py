@@ -734,7 +734,7 @@ class ServerTests(unittest.TestCase):
             "TEXT.deletedEntitiesLabel",
             "TEXT.deletedDevicesLabel",
             "TEXT.entitiesToRemoveLabel",
-            "TEXT.deletedDeviceGroupRemoveCount",
+            "TEXT.deletedDeviceGroupEntryCount",
             "TEXT.deletedDeviceGroupActiveCount",
         ):
             self.assertIn(key, script)
@@ -2857,7 +2857,9 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(groups_by_id["b31f14db9f048950d3525ebb1f34ed93"]["deleted_entities"][0]["entity_id"], "binary_sensor.zigbee2mqtt_running")
             self.assertEqual(groups_by_id["mosquitto-app"]["device"]["label"], "Mosquitto")
             self.assertNotIn("presentation_reason", groups_by_id["mosquitto-app"])
-            self.assertEqual(groups_by_id["physical-z2m"]["deleted_entities"][0]["entity_id"], "sensor.unlinked_physical")
+            self.assertEqual(groups_by_id["physical-z2m"]["deleted_entities"], [])
+            dangling = next(group for group in tree["orphan_entity_groups"] if group["device_id"] == "stale-device-id")
+            self.assertEqual(dangling["deleted_entities"][0]["entity_id"], "sensor.unlinked_physical")
             self.assertEqual(groups_by_id["kitchen_presence"]["device"]["label"], "Kitchen Presence")
             self.assertEqual(
                 [entity["entity_id"] for entity in groups_by_id["kitchen_presence"]["deleted_entities"]],

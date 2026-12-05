@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
-import { mdiFileOutline, mdiFolder, mdiChevronRight, mdiChevronDown } from "@mdi/js";
+import { mdiFileOutline, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -602,9 +602,17 @@ function deletedEntryCount(kind, count, removed) {
     .replace("{count}", String(count)).replace("{entries}", entries);
 }
 
-function renderEntityList(label, entities) {
+function deletedTreeIcon(path, kind = "") {
+  return html`<svg class="deleted-tree-icon" data-removal-icon=${kind || nothing} aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d=${path}></path></svg>`;
+}
+
+function renderEntityList(label, entities, deleted = false) {
   if (!entities?.length) return nothing;
-  return html`<p class="deleted-entity-label">${label}</p><ul>${entities.map((entity) => html`<li>${entityLabel(entity)}</li>`)}</ul>`;
+  return html`<p class="deleted-entity-label">${label}</p><ul class="deleted-entity-list">${entities.map((entity) => html`<li class="deleted-entity-leaf">
+    ${deleted ? deletedTreeIcon(mdiToyBrickRemoveOutline, "entity") : nothing}<span>${entityLabel(entity)}
+      ${entity.association?.kind === "inferred_name" ? html`<small class="deleted-entity-association">Matched by device name</small>` : nothing}
+      ${entity.association?.kind === "zigbee_ieee" ? html`<small class="deleted-entity-association">Matched by Zigbee IEEE identity</small>` : nothing}
+    </span></li>`)}</ul>`;
 }
 
 function renderDeletedDevicesTree(tree, removed = false) {
@@ -615,6 +623,13 @@ function renderDeletedDevicesTree(tree, removed = false) {
   return html`
     <div class="deleted-devices-tree">
       ${(tree.warnings || []).map((warning) => html`<p class="action-hint">${warning}</p>`)}
+      <vaadin-details class="deleted-devices-root" opened>
+        <vaadin-details-summary slot="summary"><span class="deleted-tree-root-icon">${deletedTreeIcon(mdiDevices)}</span><span class="deleted-tree-root-label">Deleted registry entries
+          <span class="deleted-device-summary-meta">${[
+            Number.isInteger(tree.counts?.deleted_devices) && tree.counts.deleted_devices > 0 ? deletedEntryCount("device", tree.counts.deleted_devices, removed) : "",
+            Number.isInteger(tree.counts?.deleted_entities) ? deletedEntryCount("entity", tree.counts.deleted_entities, removed) : ""
+          ].filter(Boolean).join(", ")}</span></span></vaadin-details-summary>
+      <ul class="deleted-device-branches">
       ${deviceGroups.map((group) => {
         const device = group.device || {};
         const counts = group.counts || {};
@@ -641,11 +656,13 @@ function renderDeletedDevicesTree(tree, removed = false) {
           : /^[0-9A-F]{2}:[0-9A-F]{2}$/.test(device.bluetooth_suffix || "") ? `Bluetooth …${device.bluetooth_suffix}` : "";
         const reason = group.presentation_reason || {};
         return html`
-          <vaadin-details class="deleted-device-group" opened>
+          <li><vaadin-details class="deleted-device-group" opened>
             <vaadin-details-summary slot="summary">
+              ${hasDeviceCount && counts.deleted_devices > 0 ? deletedTreeIcon(mdiToyBrickRemoveOutline, "device") : nothing}
               <div class="deleted-device-summary-row">
                 <span class="deleted-device-summary-left">
                   <span class="deleted-device-summary-main">${summary}</span>
+                  ${group.kind === "current_device" ? html`<span class="deleted-device-kind">Current device (kept)</span>` : group.kind === "synthetic_group" ? html`<span class="deleted-device-kind">Probable group</span>` : nothing}
                   <span class="deleted-device-summary-meta">${meta}</span>
                 </span>
                 ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
@@ -653,20 +670,21 @@ function renderDeletedDevicesTree(tree, removed = false) {
             </vaadin-details-summary>
             ${source ? html`<p><small>${source}</small></p>` : nothing}
             ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}
-            ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
-            ${renderEntityList(TEXT.activeEntitiesLabel || "Active entities", group.active_entities || [])}
-          </vaadin-details>
+            ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
+            ${renderEntityList(`${TEXT.activeEntitiesLabel || "Active entities"} (kept)`, group.active_entities || [])}
+          </vaadin-details></li>
         `;
       })}
       ${orphanGroups.map((group) => html`
-        <vaadin-details class="deleted-device-group orphan-entities" opened>
+        <li><vaadin-details class="deleted-device-group orphan-entities" opened>
           <vaadin-details-summary slot="summary">
             <span class="deleted-device-summary-main">${group.label || TEXT.deletedEntitiesLabel}</span>
             <span class="deleted-device-summary-meta">${deletedEntryCount("entity", Number(group.counts?.deleted_entities ?? group.deleted_entities?.length ?? 0), removed)}</span>
           </vaadin-details-summary>
-          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [])}
-        </vaadin-details>
+          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
+        </vaadin-details></li>
       `)}
+      </ul></vaadin-details>
     </div>
   `;
 }
@@ -1938,61 +1956,6 @@ class HaOpsApp extends LitElement {
     vaadin-confirm-dialog.version-mismatch vaadin-button.version-mismatch-ack:focus-visible {
       outline: 2px solid #0969da;
       outline-offset: 2px;
-    }
-    .deleted-device-summary-row {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 10px;
-      min-width: 0;
-      width: 100%;
-    }
-    vaadin-details-summary::part(content) {
-      width: 100%;
-      min-width: 0;
-    }
-    .deleted-device-summary-left {
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-    .deleted-device-summary-main {
-      display: block;
-      font-size: 1rem;
-      font-weight: 700;
-      overflow-wrap: anywhere;
-    }
-    .deleted-device-summary-meta {
-      display: block;
-      color: var(--ha-ops-muted-text, #57606a);
-      font-size: .9rem;
-      font-weight: 400;
-      margin-top: 2px;
-      overflow-wrap: anywhere;
-    }
-    .deleted-device-summary-identifier {
-      flex: 0 1 auto;
-      max-width: 48%;
-      color: var(--ha-ops-muted-text, #57606a);
-      font-size: .85rem;
-      font-weight: 400;
-      overflow-wrap: anywhere;
-      text-align: right;
-      white-space: normal;
-    }
-    .deleted-device-group li {
-      min-width: 0;
-      overflow-wrap: anywhere;
-      word-break: break-word;
-    }
-    @media (max-width: 640px) {
-      .deleted-device-summary-row {
-        flex-wrap: wrap;
-      }
-      .deleted-device-summary-identifier {
-        flex-basis: 100%;
-        max-width: 100%;
-        text-align: left;
-      }
     }
   `;
 

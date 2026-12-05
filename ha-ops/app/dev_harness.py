@@ -809,6 +809,7 @@ class DevHarnessContext(app_context.AppContext):
                     {'id':'removed-id', 'entity_id':'sensor.removed', 'device_id':'mixed-device', 'note':'<script>exact deleted value</script>'},
                     {'id':'p1s-a', 'entity_id':'sensor.p1s_01_temperature'},
                     {'id':'p1s-b', 'entity_id':'sensor.p1s_01_humidity'},
+                    {'id':'wc-fan-a', 'entity_id':'fan.wc_fan_speed'},
                     {'id':'orphan-id', 'entity_id':'sensor.orphan'},
                 ]
                 for name, active, deleted in (
@@ -817,6 +818,8 @@ class DevHarnessContext(app_context.AppContext):
                 ):
                     path = self.config_dir / '.storage' / f'core.{name}_registry'
                     active_entries = [{'id':f'ACTIVE_{name}_CANARY'}]
+                    if name == 'device':
+                        active_entries.extend([{'id':'current-p1s', 'name':'P1S'}, {'id':'current-wc-fan', 'name':'WC Fan'}])
                     if name == 'entity':
                         active_entries.append({'id':'ACTIVE_RELATED_CANARY', 'entity_id':'sensor.active_canary', 'device_id':'mixed-device'})
                     path.write_text(json.dumps({'version':1, 'data':{active:active_entries, 'deleted_'+active:deleted}}))

@@ -1522,107 +1522,106 @@ def build_deleted_devices_tree_from_data(
     current_zigbee2mqtt_slug=None,
 ):
     deleted = [device for device in validated_deleted_devices(device_data) if isinstance(device, dict)]
-    deleted_device_ids = {_text_value(device.get("id")) for device in deleted}
-    current_devices = [device for device in validated_devices(device_data) if isinstance(device, dict)]
-    deleted_entities_list = [
-        entity for entity in (validated_deleted_entities(entity_data) if entity_data is not None else []) if isinstance(entity, dict)
-    ]
-    active_entities = [
-        entity for entity in (validated_entities(entity_data) if entity_data is not None else []) if isinstance(entity, dict)
-    ]
+    current = [device for device in validated_devices(device_data) if isinstance(device, dict)]
+    deleted_entities_list = [entity for entity in (validated_deleted_entities(entity_data) if entity_data is not None else []) if isinstance(entity, dict)]
+    active_entities = [entity for entity in (validated_entities(entity_data) if entity_data is not None else []) if isinstance(entity, dict)]
     areas = area_names_from_data(area_data) if area_data is not None else {}
-    row_by_id = {
-        str(row.get("id")): row
-        for row in rows or []
-        if isinstance(row, dict) and row.get("id") and row.get("kind") != "deleted_entity"
-    }
+    row_by_id = {str(row.get("id")): row for row in rows or [] if isinstance(row, dict) and row.get("id") and row.get("kind") != "deleted_entity"}
     enrichment_result = sanitize_deleted_devices_enrichment(enrichment)
-    enrichment_by_id = enrichment_result["by_id"]
-    warnings = list(enrichment_result["warnings"])
-    device_displays = {}
-    candidates_by_device_id = {}
-    ieee_by_device_id = _deleted_device_ieee_index(deleted)
-    for device in deleted:
+    # Occurrence keys preserve duplicate ids and prevent synthetic/real collisions.
+    records = [(('deleted_device', index), device) for index, device in enumerate(deleted)]
+    records += [(('current_device', index), device) for index, device in enumerate(current)]
+    by_id, by_ieee, candidates, displays = {}, {}, {}, {}
+    for key, device in records:
         device_id = _text_value(device.get("id"))
-        display = _device_display(device, areas, row_by_id=row_by_id, enrichment_by_id=enrichment_by_id)
-        device_displays[device_id] = display
-        candidates_by_device_id[device_id] = _device_entity_prefix_candidates(device, display)
-    deleted_entity_groups = {}
+        if device_id:
+            by_id.setdefault(device_id, []).append(key)
+    for key, device in records:
+        device_id = _text_value(device.get("id"))
+        raw_display = _device_display(device, areas)
+        if key[0] == 'deleted_device':
+            ieee = deleted_device_zigbee_ieee(device)
+            if ieee:
+                by_ieee.setdefault(ieee, []).append(key)
+            # History is display-only: truncation/optional enrichment must never
+            # change grouping between preview and a durable rollback snapshot.
+            candidates[key] = _device_entity_prefix_candidates(device, raw_display)
+            candidates[key].update(slug for name in (device.get('name'), device.get('name_by_user')) if len(slug := _semantic_slug(name)) >= 3)
+            displays[key] = _device_display(device, areas, row_by_id=row_by_id if len(by_id.get(device_id, [])) == 1 else None,
+                                            enrichment_by_id=enrichment_result['by_id'] if len(by_id.get(device_id, [])) == 1 else None)
+        else:
+            candidates[key] = {slug for name in (device.get('name'), device.get('name_by_user')) if len(slug := _semantic_slug(name)) >= 3}
+            displays[key] = raw_display
+    related, orphans = {}, {}
     for entity in deleted_entities_list:
-        device_id = _text_value(entity.get("device_id"))
-        if device_id not in deleted_device_ids:
-            device_id = ieee_by_device_id.get(_unique_id_ieee(entity), "")
-        if not device_id:
-            device_id = _infer_deleted_entity_device_id(entity, candidates_by_device_id)
-        deleted_entity_groups.setdefault(device_id, []).append(entity)
-    active_entity_groups = {}
+        device_id = _text_value(entity.get('device_id'))
+        key, association = None, None
+        if device_id:
+            matches = by_id.get(device_id, [])
+            if len(matches) == 1:
+                key, association = matches[0], {'kind': 'registry_id'}
+        else:
+            matches = by_ieee.get(_unique_id_ieee(entity), [])
+            if len(matches) == 1:
+                key, association = matches[0], {'kind': 'zigbee_ieee'}
+            else:
+                key = _infer_deleted_entity_device_id(entity, candidates)
+                if key:
+                    object_id = _entity_object_id(entity)
+                    prefix = max((value for value in candidates[key] if object_id == value or object_id.startswith(value + '_')), key=len)
+                    association = {'kind': 'inferred_name', 'matched_prefix': prefix}
+        summary = _entity_summary(entity)
+        if association:
+            summary['association'] = association
+        if key:
+            related.setdefault(key, []).append(summary)
+        else:
+            orphans.setdefault(device_id, []).append(entity)
+    active_by_id = {}
     for entity in active_entities:
-        active_entity_groups.setdefault(_text_value(entity.get("device_id")), []).append(entity)
+        active_by_id.setdefault(_text_value(entity.get('device_id')), []).append(entity)
     device_groups = []
-    deleted_device_ids = set()
-    for device in deleted:
-        device_id = _text_value(device.get("id"))
-        deleted_device_ids.add(device_id)
-        related_deleted = deleted_entity_groups.pop(device_id, [])
-        related_active = active_entity_groups.get(device_id, [])
-        display = device_displays.get(device_id) or _device_display(device, areas, row_by_id=row_by_id, enrichment_by_id=enrichment_by_id)
-        group = {
-                "device": display,
-                "deleted_entities": [_entity_summary(entity) for entity in related_deleted],
-                "active_entities": [_entity_summary(entity) for entity in related_active],
-                "counts": {
-                    "deleted_devices": 1,
-                    "deleted_entities": len(related_deleted),
-                    "active_entities": len(related_active),
-                },
-            }
+    for key, device in records:
+        leaves = related.get(key, [])
+        is_deleted = key[0] == 'deleted_device'
+        if not is_deleted and not leaves:
+            continue
+        device_id = _text_value(device.get('id'))
+        # Ambiguous ids cannot lend active context to multiple device records.
+        active = active_by_id.get(device_id, []) if is_deleted and device_id and len(by_id.get(device_id, [])) == 1 else []
+        group = {'kind': key[0], 'device': displays[key], 'deleted_entities': leaves,
+                 'active_entities': [_entity_summary(entity) for entity in active],
+                 'counts': {'deleted_devices': int(is_deleted), 'deleted_entities': len(leaves), 'active_entities': len(active)}}
         reason = _device_group_presentation_reason(device, current_zigbee2mqtt_slug)
         if reason:
-            group["presentation_reason"] = reason
+            group['presentation_reason'] = reason
         device_groups.append(group)
-    synthetic_groups = []
-    regrouped_deleted_entity_groups = {}
-    for device_id, entities in deleted_entity_groups.items():
-        if device_id:
-            regrouped_deleted_entity_groups[device_id] = entities
-            continue
-        groups, remaining = _synthetic_deleted_entity_groups(entities)
-        synthetic_groups.extend(groups)
-        if remaining:
-            regrouped_deleted_entity_groups[device_id] = remaining
-    deleted_entity_groups = regrouped_deleted_entity_groups
-    device_groups.extend(synthetic_groups)
-    orphan_entities = []
-    for device_id, entities in sorted(deleted_entity_groups.items()):
-        if device_id and device_id in deleted_device_ids:
-            continue
-        orphan_entities.append(
-            {
-                "device_id": device_id,
-                "label": device_id or _("label.deleted_entities"),
-                "deleted_entities": [_entity_summary(entity) for entity in entities],
-                "counts": {"deleted_devices": 0, "deleted_entities": len(entities)},
-            }
-        )
-    return {
-        "schema": 1,
-        "generated_from": generated_from,
-        "device_groups": device_groups,
-        "orphan_entity_groups": orphan_entities,
-        "counts": {
-            "devices": len(device_groups),
-            "deleted_entities": len(deleted_entities_list),
-            "active_entities": len(active_entities),
-            "orphan_deleted_entities": sum(group["counts"]["deleted_entities"] for group in orphan_entities),
-        },
-        "warnings": warnings,
-    }
+    missing = orphans.pop('', [])
+    synthetic, remaining = _synthetic_deleted_entity_groups(missing)
+    for group in synthetic:
+        group['kind'] = 'synthetic_group'
+    device_groups.extend(synthetic)
+    if remaining:
+        orphans[''] = remaining
+    orphan_groups = [{'kind': 'unassigned_group', 'device_id': device_id,
+                      'label': ('Unassigned device ' + device_id) if device_id else _('label.deleted_entities'),
+                      'deleted_entities': [_entity_summary(entity) for entity in entities],
+                      'counts': {'deleted_devices': 0, 'deleted_entities': len(entities)}}
+                     for device_id, entities in sorted(orphans.items())]
+    return {'schema': 1, 'generated_from': generated_from, 'device_groups': device_groups,
+            'orphan_entity_groups': orphan_groups,
+            'counts': {'devices': len(device_groups), 'deleted_devices': len(deleted),
+                       'deleted_entities': len(deleted_entities_list), 'active_entities': len(active_entities),
+                       'orphan_deleted_entities': sum(group['counts']['deleted_entities'] for group in orphan_groups)},
+            'warnings': list(enrichment_result['warnings'])}
 
 
 def build_deleted_devices_enrichment_from_tree(tree):
     devices = []
     for group in (tree or {}).get("device_groups") or []:
         device = group.get("device") if isinstance(group, dict) else None
+        if not isinstance(group, dict) or group.get("counts", {}).get("deleted_devices") != 1:
+            continue
         if not isinstance(device, dict) or not device.get("id"):
             continue
         devices.append(

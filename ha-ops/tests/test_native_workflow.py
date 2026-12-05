@@ -767,6 +767,120 @@ def test_deleted_preview_counts_actual_tombstones_and_bluetooth_addresses():
         assert r._device_display({'connections':invalid_connections}, {})['bluetooth_address'] == ''
 
 
+def test_deleted_tree_real_links_precede_inference_and_preserve_occurrences():
+    import copy
+    from collections import Counter
+    import registry_cleanup as r
+
+    devices = {'data': {'devices': [
+        {'id': 'current', 'name': 'P1S', 'name_by_user': 'Printer'},
+        {'id': 'longer', 'name': 'P1S 01'},
+        {'id': 'fan', 'name': 'WC Fan'},
+        {'id': 'blank', 'model': 'Tempting Model'},
+        {'id': 'tie-a', 'name': 'Tied Name'},
+        {'id': 'tie-b', 'name': 'tied-name'},
+        {'id': 'collision-current', 'name': 'Probable Group'},
+    ], 'deleted_devices': [
+        {'id': 'deleted', 'name': 'Old Sensor', 'identifiers': [['mqtt', 'zigbee2mqtt_0x00124B000000ABCD']]},
+        {'id': 'probable_group', 'name': 'Unrelated'},
+        {'id': 'duplicate-device', 'name': 'Duplicate A'},
+        {'id': 'duplicate-device', 'name': 'Duplicate B'},
+        {'id': '', 'name': 'Blank A'}, {'id': '', 'name': 'Blank B'},
+    ]}}
+    leaves = [
+        {'id': 'direct-current', 'entity_id': 'sensor.p1s_01_direct', 'device_id': 'current'},
+        {'id': 'direct-deleted', 'entity_id': 'sensor.p1s_01_other', 'device_id': 'deleted'},
+        {'id': 'dangling', 'entity_id': 'sensor.p1s_01_dangling', 'device_id': 'missing', 'unique_id': 'z2m_0x00124B000000ABCD_lqi'},
+        {'id': 'longest', 'entity_id': 'sensor.p1s_01_temperature'},
+        {'id': 'short', 'entity_id': 'sensor.p1s_temperature'},
+        {'id': 'alias', 'entity_id': 'sensor.printer_temperature'},
+        {'id': 'fan', 'entity_id': 'fan.wc_fan_speed'},
+        {'id': 'near-prefix', 'entity_id': 'sensor.wc_fantastic'},
+        {'id': 'model-only', 'entity_id': 'sensor.tempting_model_temperature'},
+        {'id': 'tie', 'entity_id': 'sensor.tied_name_temperature'},
+        {'id': 'ieee', 'entity_id': 'sensor.opaque', 'unique_id': 'z2m_0x00124B000000ABCD_lqi'},
+        {'id': 'ambiguous-id', 'entity_id': 'sensor.unrelated', 'device_id': 'duplicate-device'},
+        {'id': 'duplicate-leaf', 'entity_id': 'sensor.probable_group_temperature'},
+        {'id': 'duplicate-leaf', 'entity_id': 'sensor.probable_group_temperature'},
+    ]
+    entities = {'data': {'entities': [{'entity_id': 'sensor.active', 'device_id': 'deleted'}], 'deleted_entities': leaves}}
+    before = copy.deepcopy((devices, entities))
+    for device_order in (devices['data']['devices'], list(reversed(devices['data']['devices']))):
+        fixture = copy.deepcopy(devices)
+        fixture['data']['devices'] = device_order
+        tree = r.build_deleted_devices_tree_from_data(fixture, entities, rows=[{'id': 'duplicate-device', 'recovered_name': 'Wrong shared history'}])
+        duplicates = [group for group in tree['device_groups'] if group['device']['id'] == 'duplicate-device']
+        assert [group['device']['label'] for group in duplicates] == ['Duplicate A', 'Duplicate B']
+        destinations = {}
+        all_leaves = []
+        for group in tree['device_groups'] + tree['orphan_entity_groups']:
+            all_leaves.extend(group['deleted_entities'])
+            for leaf in group['deleted_entities']:
+                destinations[leaf['id']] = (group, leaf)
+        assert Counter(leaf['id'] for leaf in all_leaves) == Counter(leaf['id'] for leaf in leaves)
+        assert sum(group['counts']['deleted_devices'] for group in tree['device_groups']) == 6
+        for leaf_id, device_id, association in [('direct-current', 'current', 'registry_id'), ('direct-deleted', 'deleted', 'registry_id'), ('longest', 'longer', 'inferred_name'), ('short', 'current', 'inferred_name'), ('alias', 'current', 'inferred_name'), ('fan', 'fan', 'inferred_name'), ('ieee', 'deleted', 'zigbee_ieee')]:
+            group, leaf = destinations[leaf_id]
+            assert group['device']['id'] == device_id
+            assert leaf['association']['kind'] == association
+        for leaf_id in ('dangling', 'near-prefix', 'model-only', 'tie', 'ambiguous-id'):
+            assert destinations[leaf_id][0] in tree['orphan_entity_groups']
+        assert destinations['dangling'][0]['device_id'] == 'missing'
+        assert destinations['duplicate-leaf'][0]['kind'] == 'synthetic_group'
+        assert destinations['duplicate-leaf'][0]['device']['id'] == 'probable_group'
+        enrichment = r.build_deleted_devices_enrichment_from_tree(tree)
+        assert set(item['id'] for item in enrichment['devices']) == {'deleted', 'probable_group', 'duplicate-device'}
+        sanitized = r.sanitize_manifest_deleted_devices_enrichment(enrichment)
+        assert next(item for item in sanitized['devices'] if item['id'] == 'probable_group')['recovered_name'] == 'Unrelated'
+    assert (devices, entities) == before
+    device_only = r.build_deleted_devices_tree_from_data(devices)
+    assert len(device_only['device_groups']) == 6
+    assert device_only['counts']['deleted_entities'] == 0
+
+
+def test_deleted_tree_pending_uses_raw_snapshot_names_without_history_budget_drift(tmp_path):
+    import copy
+    import registry_cleanup as r
+
+    storage = tmp_path / 'config' / '.storage'
+    storage.mkdir(parents=True)
+    deleted = [{'id': f'd{index}'} for index in range(201)]
+    devices = {'data': {'devices': [{'id': 'current', 'name': 'P1S'}], 'deleted_devices': deleted}}
+    long_name = 'Recovered ' + 'x' * 170
+    rows = [{'id': 'd200', 'recovered_name': 'Recovered P1S'}, {'id': 'd199', 'recovered_name': long_name}]
+    entities = {'data': {'entities': [], 'deleted_entities': [
+        {'id': 'history-only', 'entity_id': 'sensor.recovered_p1s_temperature'},
+        {'id': 'history-long', 'entity_id': 'sensor.' + r._semantic_slug(long_name) + '_temperature'},
+        {'id': 'current-name', 'entity_id': 'sensor.p1s_01_temperature'},
+    ]}}
+    for name, data in [('device', devices), ('entity', entities)]:
+        (storage / f'core.{name}_registry').write_text(json.dumps(data))
+    initial = copy.deepcopy((devices, entities))
+    preview = r.build_deleted_devices_tree_from_data(devices, entities, rows=rows)
+    enrichment = r.build_deleted_devices_enrichment_from_tree(preview)
+    registry_bytes = [(storage / f'core.{name}_registry').read_bytes() for name in ('device', 'entity')]
+    raw_diff = r.proposed_deleted_devices_diff(storage.parent, r.device_registry_fingerprint(storage.parent))
+    assert 'current-name' in raw_diff and 'history-only' in raw_diff
+    assert '"current"' not in raw_diff and '"name": "P1S"' not in raw_diff
+    assert registry_bytes == [(storage / f'core.{name}_registry').read_bytes() for name in ('device', 'entity')]
+    rollback = r.create_deleted_devices_rollback(storage.parent, tmp_path / 'work', r.device_registry_fingerprint(storage.parent), enrichment=enrichment)
+    devices['data']['devices'][0]['name'] = 'Renamed after review'
+    (storage / 'core.device_registry').write_text(json.dumps(devices))
+    pending = r.build_deleted_devices_pending_tree(storage.parent, rollback['path'])
+    def relationships(tree):
+        return sorted((leaf['id'], group.get('kind'), (group.get('device') or {}).get('id', group.get('device_id')), leaf.get('association', {}).get('kind'))
+                      for group in tree['device_groups'] + tree['orphan_entity_groups'] for leaf in group['deleted_entities'])
+    assert relationships(preview) == relationships(pending)
+    current = next(group for group in pending['device_groups'] if group['kind'] == 'current_device')
+    assert current['device']['label'] == 'P1S'
+    assert [leaf['id'] for leaf in current['deleted_entities']] == ['current-name']
+    assert all(not leaf.get('association') for group in preview['orphan_entity_groups'] for leaf in group['deleted_entities'])
+    assert initial[1] == entities
+    # The optional history budget may change labels, never grouping or targets.
+    assert len(enrichment['devices']) == 200
+    assert pending['counts']['deleted_devices'] == 201
+
+
 def test_proposed_cleanup_diff_missing_malformed_stale_and_bounds(tmp_path, monkeypatch):
     import registry_cleanup as r
     storage = tmp_path / '.storage'

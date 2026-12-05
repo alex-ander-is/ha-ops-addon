@@ -1125,10 +1125,12 @@ const highlightedDiffLines=value=>value;
 
 def test_deleted_tree_distinguishes_record_counts_and_preserves_pending_context():
     source = SOURCE.read_text()
+    assert 'mdiToyBrickRemoveOutline' in source.splitlines()[2]
+    assert 'mdiDeleteOutline' not in source
     renderer = source[source.index('function entityLabel('):source.index('class HaOpsPendingRawDiff extends')]
     script = """
-const assert=require('node:assert/strict');const TEXT={},nothing=null,html=(strings,...values)=>({strings,values});
-const text=value=>Array.isArray(value)?value.map(text).join(' '):value?.strings?value.values.map(text).join(' '):String(value??'');
+const assert=require('node:assert/strict');const TEXT={},nothing=null,mdiDevices='devices-path',mdiToyBrickRemoveOutline='toy-brick-remove-path',html=(strings,...values)=>({strings,values});
+const text=value=>Array.isArray(value)?value.map(text).join(' '):value?.strings?value.strings.map((part,index)=>part+text(value.values[index])).join(''):String(value??'');
 """ + renderer + """
 const device={label:'Kitchen Bluetooth',bluetooth_address:'AA:BB:CC:DD:11:22',identifiers:[],source_commit:'1234567890abcdef',source_path:'homeassistant/.storage/core.device_registry'};
 const group={device,counts:{deleted_devices:1,deleted_entities:0,active_entities:1},deleted_entities:[],active_entities:[{entity_id:'sensor.keep'}]};
@@ -1143,11 +1145,50 @@ assert(pending.includes('sensor.keep'));assert.equal(JSON.stringify(tree),before
 const legacy={device_groups:[{device:{label:'Legacy'},counts:{deleted_entities:2},deleted_entities:[]}]};
 assert.match(text(renderDeletedDevicesTree(legacy)),/2 entity entries to remove/);assert(!text(renderDeletedDevicesTree(legacy)).includes('Device entries'));
 assert.match(text(renderDeletedDevicesTree(legacy,true)),/2 entity entries removed/);
+const templates=value=>Array.isArray(value)?value.flatMap(templates):value?.strings?[value,...value.values.flatMap(templates)]:[];
+const icons=value=>templates(value).filter(t=>t.strings.join('').includes('<svg'));
+assert.equal(icons(renderDeletedDevicesTree(tree)).filter(t=>t.values.includes('device')).length,1);
+assert.equal(icons(renderDeletedDevicesTree(tree)).filter(t=>t.values.includes('entity')).length,2);
+assert.equal(icons(renderDeletedDevicesTree(legacy)).filter(t=>t.values.includes('device')).length,0);
+const removalIcons=icons(renderDeletedDevicesTree(tree)).filter(t=>t.values.includes('device')||t.values.includes('entity'));
+assert(removalIcons.every(t=>t.values[1]===mdiToyBrickRemoveOutline),'All deleted device/entity SVG paths use the agreed toy brick removal marker');
+assert(icons(renderDeletedDevicesTree(tree,true)).filter(t=>t.values.includes('device')||t.values.includes('entity')).every(t=>t.values[1]===mdiToyBrickRemoveOutline));
+const inferred={kind:'current_device',device:{label:'<script>literal</script>'},counts:{deleted_devices:0,deleted_entities:2},deleted_entities:[{entity_id:'sensor.direct',association:{kind:'registry_id'}},{entity_id:'sensor.inferred',association:{kind:'inferred_name'}}],active_entities:[{entity_id:'sensor.active'}]};
+const mixed={device_groups:[inferred,{kind:'synthetic_group',device:{label:'Probable'},counts:{deleted_devices:0},deleted_entities:[]}],orphan_entity_groups:[]};
+const immutable=JSON.stringify(mixed),rendered=renderDeletedDevicesTree(mixed),strings=templates(rendered).map(t=>t.strings.join('')).join('');
+assert(text(rendered).includes('Current device (kept)'));assert(text(rendered).includes('Probable group'));
+assert.equal(text(rendered).split('Matched by device name').length-1,1);
+assert.equal(icons(rendered).filter(t=>t.values.includes('device')).length,0);
+assert.equal(icons(rendered).filter(t=>t.values.includes('entity')).length,2);
+assert(strings.includes('<ul class="deleted-device-branches">'));assert(strings.includes('<li><vaadin-details'));
+assert(!strings.includes('role="tree'));assert(!strings.includes('<script>literal'));
+assert(icons(rendered).every(t=>t.strings.join('').includes('aria-hidden="true" focusable="false"')));
+assert.equal(JSON.stringify(mixed),immutable);
 device.bluetooth_address='invalid';assert(!text(renderDeletedDevicesTree(tree)).includes('Bluetooth invalid'));
 device.bluetooth_suffix='11:22';assert(text(renderDeletedDevicesTree(tree,true)).includes('Bluetooth …11:22'));
 """
     result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=8)
     assert result.returncode == 0, result.stderr
+
+
+def test_deleted_tree_styles_are_in_linked_light_dom_stylesheet():
+    import re
+
+    static = SOURCE.parents[2] / 'app' / 'static'
+    index = (static / 'index.html').read_text()
+    href = re.search(r'<link rel="stylesheet" href="([^"]+)"', index).group(1)
+    # The document links assets/ to app/static; HaOpsApp renders in light DOM.
+    style = (static / Path(href).name).read_text()
+    rules = {selector.strip(): declarations for selector, declarations in re.findall(r'([^{}]+)\{([^{}]*)\}', style)}
+    branch = rules['.deleted-devices-tree vaadin-details']
+    for declaration in ('border: 0;', 'border-radius: 0;', 'background: transparent;'):
+        assert declaration in branch
+    assert '.deleted-device-group' not in rules
+    assert 'border-top: 1px solid' in rules['.deleted-devices-tree li::before']
+    assert 'border-left: 1px solid' in rules['.deleted-devices-tree li']
+    assert 'background: #000;' in rules['.deleted-devices-tree .deleted-tree-root-icon']
+    assert 'fill: currentColor;' in rules['.deleted-devices-tree .deleted-tree-icon']
+    assert 'min-width: 0;' in rules['.deleted-devices-tree vaadin-details-summary::part(content)']
 
 
 def test_proposed_raw_render_preserves_exact_unified_text():
