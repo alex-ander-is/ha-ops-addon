@@ -1160,10 +1160,23 @@ assert(text(rendered).includes('Current device (kept)'));assert(text(rendered).i
 assert.equal(text(rendered).split('Matched by device name').length-1,1);
 assert.equal(icons(rendered).filter(t=>t.values.includes('device')).length,0);
 assert.equal(icons(rendered).filter(t=>t.values.includes('entity')).length,2);
-assert(strings.includes('<ul class="deleted-device-branches">'));assert(strings.includes('<li><vaadin-details'));
+assert(strings.includes('<ul class="deleted-device-branches">'));assert(strings.includes('<li>'));
+assert(strings.includes('<vaadin-details class="deleted-device-group"'));
 assert(!strings.includes('role="tree'));assert(!strings.includes('<script>literal'));
 assert(icons(rendered).every(t=>t.strings.join('').includes('aria-hidden="true" focusable="false"')));
 assert.equal(JSON.stringify(mixed),immutable);
+const leafTree={device_groups:[{kind:'deleted_device',device:{label:'Kitchen Bluetooth',bluetooth_address:'AA:BB:CC:DD:11:22',source_path:'registry'},counts:{deleted_devices:1,deleted_entities:0,active_entities:0},deleted_entities:[],active_entities:[]}],orphan_entity_groups:[]};
+const leafRender=renderDeletedDevicesTree(leafTree),leafStrings=templates(leafRender).map(t=>t.strings.join('')).join('');
+assert(leafStrings.includes('<div class="deleted-device-leaf">'));
+assert(!leafStrings.includes('<vaadin-details class="deleted-device-group"'));
+assert(text(leafRender).includes('Bluetooth AA:BB:CC:DD:11:22'));
+assert(text(leafRender).includes('registry'));
+assert.equal(icons(leafRender).filter(t=>t.values.includes('device')).length,1);
+assert(!templates(renderDeletedDevicesTree(leafTree,true)).map(t=>t.strings.join('')).join('').includes('<vaadin-details class="deleted-device-group"'));
+const emptyOrphan={device_groups:[],orphan_entity_groups:[{label:'Unassigned',deleted_entities:[],counts:{deleted_entities:0}}]};
+const emptyOrphanStrings=templates(renderDeletedDevicesTree(emptyOrphan)).map(t=>t.strings.join('')).join('');
+assert(emptyOrphanStrings.includes('<div class="deleted-orphan-leaf">'));
+assert(!emptyOrphanStrings.includes('<vaadin-details class="deleted-device-group orphan-entities"'));
 device.bluetooth_address='invalid';assert(!text(renderDeletedDevicesTree(tree)).includes('Bluetooth invalid'));
 device.bluetooth_suffix='11:22';assert(text(renderDeletedDevicesTree(tree,true)).includes('Bluetooth …11:22'));
 """
@@ -1189,6 +1202,9 @@ def test_deleted_tree_styles_are_in_linked_light_dom_stylesheet():
     assert 'background: #000;' in rules['.deleted-devices-tree .deleted-tree-root-icon']
     assert 'fill: currentColor;' in rules['.deleted-devices-tree .deleted-tree-icon']
     assert 'min-width: 0;' in rules['.deleted-devices-tree vaadin-details-summary::part(content)']
+    assert 'align-items: flex-start;' in rules['.deleted-devices-tree vaadin-details-summary']
+    assert 'padding-left:' in rules['.deleted-devices-tree .deleted-device-group::part(content)']
+    assert 'display: flex;' in rules['.deleted-devices-tree .deleted-device-leaf']
 
 
 def test_proposed_raw_render_preserves_exact_unified_text():

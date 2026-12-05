@@ -655,35 +655,38 @@ function renderDeletedDevicesTree(tree, removed = false) {
           ? `Bluetooth ${device.bluetooth_address}`
           : /^[0-9A-F]{2}:[0-9A-F]{2}$/.test(device.bluetooth_suffix || "") ? `Bluetooth …${device.bluetooth_suffix}` : "";
         const reason = group.presentation_reason || {};
+        const hasChildren = Boolean(group.deleted_entities?.length || group.active_entities?.length);
+        const summaryContent = html`
+          ${hasDeviceCount && counts.deleted_devices > 0 ? deletedTreeIcon(mdiToyBrickRemoveOutline, "device") : nothing}
+          <div class="deleted-device-summary-row">
+            <span class="deleted-device-summary-left">
+              <span class="deleted-device-summary-main">${summary}</span>
+              ${group.kind === "current_device" ? html`<span class="deleted-device-kind">Current device (kept)</span>` : group.kind === "synthetic_group" ? html`<span class="deleted-device-kind">Probable group</span>` : nothing}
+              <span class="deleted-device-summary-meta">${meta}</span>
+            </span>
+            ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
+          </div>`;
+        const detailContent = html`
+          ${source ? html`<p><small>${source}</small></p>` : nothing}
+          ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}
+          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
+          ${renderEntityList(`${TEXT.activeEntitiesLabel || "Active entities"} (kept)`, group.active_entities || [])}`;
         return html`
-          <li><vaadin-details class="deleted-device-group" opened>
-            <vaadin-details-summary slot="summary">
-              ${hasDeviceCount && counts.deleted_devices > 0 ? deletedTreeIcon(mdiToyBrickRemoveOutline, "device") : nothing}
-              <div class="deleted-device-summary-row">
-                <span class="deleted-device-summary-left">
-                  <span class="deleted-device-summary-main">${summary}</span>
-                  ${group.kind === "current_device" ? html`<span class="deleted-device-kind">Current device (kept)</span>` : group.kind === "synthetic_group" ? html`<span class="deleted-device-kind">Probable group</span>` : nothing}
-                  <span class="deleted-device-summary-meta">${meta}</span>
-                </span>
-                ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
-              </div>
-            </vaadin-details-summary>
-            ${source ? html`<p><small>${source}</small></p>` : nothing}
-            ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}
-            ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
-            ${renderEntityList(`${TEXT.activeEntitiesLabel || "Active entities"} (kept)`, group.active_entities || [])}
-          </vaadin-details></li>
+          <li>${hasChildren ? html`<vaadin-details class="deleted-device-group" opened>
+            <vaadin-details-summary slot="summary">${summaryContent}</vaadin-details-summary>
+            ${detailContent}
+          </vaadin-details>` : html`<div class="deleted-device-leaf">${summaryContent}</div>
+            ${source || reason.kind === "previous_zigbee2mqtt_app" ? html`<div class="deleted-device-leaf-meta">${detailContent}</div>` : nothing}`}</li>
         `;
       })}
-      ${orphanGroups.map((group) => html`
-        <li><vaadin-details class="deleted-device-group orphan-entities" opened>
-          <vaadin-details-summary slot="summary">
-            <span class="deleted-device-summary-main">${group.label || TEXT.deletedEntitiesLabel}</span>
-            <span class="deleted-device-summary-meta">${deletedEntryCount("entity", Number(group.counts?.deleted_entities ?? group.deleted_entities?.length ?? 0), removed)}</span>
-          </vaadin-details-summary>
-          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
-        </vaadin-details></li>
-      `)}
+      ${orphanGroups.map((group) => {
+        const summary = html`<span class="deleted-device-summary-main">${group.label || TEXT.deletedEntitiesLabel}</span>
+          <span class="deleted-device-summary-meta">${deletedEntryCount("entity", Number(group.counts?.deleted_entities ?? group.deleted_entities?.length ?? 0), removed)}</span>`;
+        return html`<li>${group.deleted_entities?.length ? html`<vaadin-details class="deleted-device-group orphan-entities" opened>
+          <vaadin-details-summary slot="summary">${summary}</vaadin-details-summary>
+          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities, true)}
+        </vaadin-details>` : html`<div class="deleted-orphan-leaf">${summary}</div>`}</li>`;
+      })}
       </ul></vaadin-details>
     </div>
   `;
