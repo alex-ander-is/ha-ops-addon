@@ -434,6 +434,10 @@
     .deleted-devices-tree {
       min-width: 0;
       overflow-wrap: anywhere;
+      --deleted-tree-indent: 1.5rem;
+      --deleted-tree-junction: 1rem;
+      --deleted-tree-child-offset: 3.25rem;
+      --deleted-tree-group-offset: .75rem;
     }
     .deleted-devices-tree vaadin-details {
       display: block;
@@ -449,14 +453,25 @@
       box-sizing: border-box;
       min-width: 0;
       max-width: 100%;
-      padding: .25rem 0 0 .65rem;
+      padding: 0;
     }
     .deleted-devices-tree vaadin-details-summary {
       width: auto;
       min-width: 0;
+      position: relative;
       align-items: flex-start;
       padding: .35rem 0;
       background: transparent;
+    }
+    .deleted-devices-tree .deleted-devices-root[opened] > vaadin-details-summary::after,
+    .deleted-devices-tree .deleted-device-group[opened] > vaadin-details-summary::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: var(--deleted-tree-child-offset);
+      top: var(--deleted-tree-junction);
+      bottom: 0;
+      border-inline-start: 1px solid var(--ha-border);
+      pointer-events: none;
     }
     .deleted-devices-tree vaadin-details-summary::part(content) {
       display: flex;
@@ -467,9 +482,6 @@
     }
     .deleted-devices-tree .orphan-entities vaadin-details-summary::part(content) {
       display: block;
-    }
-    .deleted-devices-tree .deleted-device-group::part(content) {
-      padding-left: 4.75rem;
     }
     .deleted-devices-tree .deleted-device-leaf {
       display: flex;
@@ -544,26 +556,60 @@
       text-align: right;
       white-space: normal;
     }
-    .deleted-devices-tree ul {
+    .deleted-devices-tree .deleted-tree-children {
       list-style: none;
-      padding: 0 0 0 .75rem;
-      margin: .25rem 0 .4rem .3rem;
+      padding: 0;
+      margin: 0;
     }
-    .deleted-devices-tree li {
+    .deleted-devices-tree .deleted-device-branches,
+    .deleted-devices-tree .deleted-device-children {
+      margin-inline-start: var(--deleted-tree-child-offset);
+    }
+    .deleted-devices-tree .deleted-entity-list {
+      margin-inline-start: var(--deleted-tree-group-offset);
+    }
+    .deleted-devices-tree .deleted-tree-node {
       position: relative;
       min-width: 0;
-      padding: 0 0 .25rem .8rem;
-      border-left: 1px solid var(--ha-border);
+      padding: 0 0 .25rem var(--deleted-tree-indent);
       overflow-wrap: anywhere;
       word-break: break-word;
     }
-    .deleted-devices-tree li::before {
+    .deleted-devices-tree .deleted-tree-node::before {
       content: "";
       position: absolute;
-      top: .95rem;
-      left: 0;
-      width: .65rem;
-      border-top: 1px solid var(--ha-border);
+      inset-inline-start: 0;
+      top: 0;
+      width: var(--deleted-tree-indent);
+      height: var(--deleted-tree-junction);
+      box-sizing: border-box;
+      border-inline-start: 1px solid var(--ha-border);
+      border-block-end: 1px solid var(--ha-border);
+      pointer-events: none;
+    }
+    .deleted-devices-tree .deleted-tree-node:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0;
+      top: var(--deleted-tree-junction);
+      bottom: 0;
+      border-inline-start: 1px solid var(--ha-border);
+      pointer-events: none;
+    }
+    .deleted-devices-tree .deleted-tree-group-label {
+      position: relative;
+      min-width: 0;
+      padding: .35rem 0;
+      font-weight: 600;
+    }
+    .deleted-devices-tree .deleted-tree-group-label::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: var(--deleted-tree-group-offset);
+      top: var(--deleted-tree-junction);
+      bottom: 0;
+      border-inline-start: 1px solid var(--ha-border);
+      pointer-events: none;
     }
     .deleted-devices-tree .deleted-entity-leaf {
       display: flex;
@@ -579,10 +625,6 @@
       display: block;
       font-size: .85rem;
       color: var(--ha-muted);
-    }
-    .deleted-devices-tree .deleted-entity-label {
-      margin: .4rem 0;
-      font-weight: 600;
     }
     @media (max-width: 640px) {
       .deleted-devices-tree .deleted-device-summary-row {

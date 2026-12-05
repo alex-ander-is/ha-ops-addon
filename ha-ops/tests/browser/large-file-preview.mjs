@@ -151,7 +151,8 @@ async (page) => {
     await page.getByTestId('cleanup-check-outcome').getByText('See findings below…',{exact:true}).waitFor();
     await page.waitForFunction(()=>window.__cleanupScrolls.length===1);
     const cleanupTree=page.getByTestId('deleted-devices-preview-section').locator('.deleted-devices-tree');
-    const kitchen=cleanupTree.locator('.deleted-device-group').filter({hasText:'Kitchen Bluetooth'});
+    const hasConnector=width=>Number(width.replace('px',''))>0;
+    const kitchen=cleanupTree.locator('.deleted-device-leaf').filter({hasText:'Kitchen Bluetooth'});
     check(await kitchen.count()===2,'Two Kitchen Bluetooth tombstones are distinct groups');
     for(const address of ['AA:BB:CC:DD:11:22','AA:BB:CC:DD:33:44']){
       const card=kitchen.filter({hasText:'Bluetooth '+address});
@@ -161,11 +162,20 @@ async (page) => {
     const mixed=cleanupTree.locator('.deleted-device-group').filter({hasText:'Mixed deleted device'});
     check((await mixed.locator('.deleted-device-summary-meta').innerText())==='1 device entry to remove, 1 entity entry to remove, 1 active entities','Mixed group counts include actual device and entity records');
     check((await mixed.innerText()).includes('sensor.active_canary'),'Active entity context is preserved');
+    const mixedBranches=await mixed.evaluate(el=>{
+      const groups=[...el.querySelectorAll(':scope > .deleted-device-children > .deleted-entity-group')];
+      const leaves=groups.map(group=>[...group.querySelectorAll(':scope > .deleted-entity-list > .deleted-entity-leaf')]);
+      return {groups:groups.length,leaves:leaves.map(items=>items.length),terminal:leaves.map(items=>getComputedStyle(items.at(-1),'::after').borderLeftWidth),continuation:getComputedStyle(groups[0],'::after').borderLeftWidth};
+    });
+    check(mixedBranches.groups===2&&mixedBranches.leaves.join(',')==='1,1','Mixed device has distinct removed and kept child groups');
+    check(mixedBranches.terminal.every(width=>width==='0px')&&hasConnector(mixedBranches.continuation),'Last entity connectors stop while group sibling trunk continues');
     const p1s=cleanupTree.locator('.deleted-device-group').filter({hasText:'sensor.p1s_01_temperature'});
     check((await p1s.locator('.deleted-device-summary-meta').innerText())==='2 entity entries to remove','Current P1S group removes entity entries only');
     check((await p1s.innerText()).includes('Current device (kept)'),'P1S is visibly kept');
     check(await p1s.locator('[data-removal-icon="device"]').count()===0,'Current P1S has no device removal marker');
     check(await p1s.locator('[data-removal-icon="entity"]').count()===2,'Both P1S tombstones have removal markers');
+    const p1sEnds=await p1s.locator('.deleted-entity-leaf').evaluateAll(items=>items.map(item=>getComputedStyle(item,'::after').borderLeftWidth));
+    check(hasConnector(p1sEnds[0])&&p1sEnds[1]==='0px','P1S sibling line stops at the last entity');
     check(await p1s.getByText('Matched by device name',{exact:true}).count()===2,'Both inferred P1S links are explicit');
     const fan=cleanupTree.locator('.deleted-device-group').filter({hasText:'fan.wc_fan_speed'});
     check((await fan.innerText()).includes('Current device (kept)'),'WC Fan is visibly kept');
@@ -174,12 +184,15 @@ async (page) => {
     check(await cleanupTree.locator('[data-removal-icon="entity"]').count()===5,'Every entity tombstone occurs once');
     check(await cleanupTree.locator('.deleted-tree-root-icon svg').count()===1,'Tree has one bundled root device icon');
     check(await cleanupTree.locator('[role="tree"],[role="treeitem"]').count()===0,'Semantic lists do not claim tree keyboard semantics');
-    const appearance=await p1s.evaluate(el=>({border:getComputedStyle(el).borderWidth,radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor,connector:getComputedStyle(el.parentElement,'::before').borderTopWidth}));
-    check(appearance.border==='0px'&&appearance.radius==='0px'&&appearance.background==='rgba(0, 0, 0, 0)'&&appearance.connector==='1px','Branches show connectors without cards');
+    const appearance=await p1s.evaluate(el=>({border:getComputedStyle(el).borderWidth,radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor,connector:getComputedStyle(el.parentElement,'::before').borderBottomWidth}));
+    check(appearance.border==='0px'&&appearance.radius==='0px'&&appearance.background==='rgba(0, 0, 0, 0)'&&hasConnector(appearance.connector),'Branches show connectors without cards');
     const p1sSummary=p1s.locator('vaadin-details-summary');
+    check(hasConnector(await p1sSummary.evaluate(el=>getComputedStyle(el,'::after').borderLeftWidth)),'Open device branch bridges to its child list');
     await p1sSummary.press('Enter');check(!await p1s.evaluate(el=>el.opened),'Enter collapses only current device branch');
+    check(await p1sSummary.evaluate(el=>getComputedStyle(el,'::after').borderLeftWidth)==='0px','Closed device branch hides its child connector');
     check(await cleanupTree.locator('.deleted-devices-root').evaluate(el=>el.opened),'Parent remains expanded');
     await p1sSummary.press('Space');check(await p1s.evaluate(el=>el.opened),'Space expands current device branch');
+    check(hasConnector(await p1sSummary.evaluate(el=>getComputedStyle(el,'::after').borderLeftWidth)),'Reopened device restores its child connector');
     check((await cleanupTree.locator('.orphan-entities .deleted-device-summary-meta').innerText())==='1 entity entry to remove','Orphan entry count is explicit');
     const proposed=page.locator('ha-ops-proposed-raw-diff');
     const rawControl=proposed.getByText('Proposed removal raw diff',{exact:true});

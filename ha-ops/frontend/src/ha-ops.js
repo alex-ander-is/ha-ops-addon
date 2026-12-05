@@ -608,11 +608,12 @@ function deletedTreeIcon(path, kind = "") {
 
 function renderEntityList(label, entities, deleted = false) {
   if (!entities?.length) return nothing;
-  return html`<p class="deleted-entity-label">${label}</p><ul class="deleted-entity-list">${entities.map((entity) => html`<li class="deleted-entity-leaf">
+  return html`<li class="deleted-tree-node deleted-entity-group"><div class="deleted-tree-group-label">${label}</div>
+    <ul class="deleted-tree-children deleted-entity-list">${entities.map((entity) => html`<li class="deleted-tree-node deleted-entity-leaf">
     ${deleted ? deletedTreeIcon(mdiToyBrickRemoveOutline, "entity") : nothing}<span>${entityLabel(entity)}
       ${entity.association?.kind === "inferred_name" ? html`<small class="deleted-entity-association">Matched by device name</small>` : nothing}
       ${entity.association?.kind === "zigbee_ieee" ? html`<small class="deleted-entity-association">Matched by Zigbee IEEE identity</small>` : nothing}
-    </span></li>`)}</ul>`;
+    </span></li>`)}</ul></li>`;
 }
 
 function renderDeletedDevicesTree(tree, removed = false) {
@@ -629,7 +630,7 @@ function renderDeletedDevicesTree(tree, removed = false) {
             Number.isInteger(tree.counts?.deleted_devices) && tree.counts.deleted_devices > 0 ? deletedEntryCount("device", tree.counts.deleted_devices, removed) : "",
             Number.isInteger(tree.counts?.deleted_entities) ? deletedEntryCount("entity", tree.counts.deleted_entities, removed) : ""
           ].filter(Boolean).join(", ")}</span></span></vaadin-details-summary>
-      <ul class="deleted-device-branches">
+      <ul class="deleted-tree-children deleted-device-branches">
       ${deviceGroups.map((group) => {
         const device = group.device || {};
         const counts = group.counts || {};
@@ -666,25 +667,27 @@ function renderDeletedDevicesTree(tree, removed = false) {
             </span>
             ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
           </div>`;
-        const detailContent = html`
+        const annotationContent = html`
           ${source ? html`<p><small>${source}</small></p>` : nothing}
-          ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}
+          ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}`;
+        const childGroups = html`<ul class="deleted-tree-children deleted-device-children">
           ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
-          ${renderEntityList(`${TEXT.activeEntitiesLabel || "Active entities"} (kept)`, group.active_entities || [])}`;
+          ${renderEntityList(`${TEXT.activeEntitiesLabel || "Active entities"} (kept)`, group.active_entities || [])}
+        </ul>`;
         return html`
-          <li>${hasChildren ? html`<vaadin-details class="deleted-device-group" opened>
+          <li class="deleted-tree-node deleted-device-node">${hasChildren ? html`<vaadin-details class="deleted-device-group" opened>
             <vaadin-details-summary slot="summary">${summaryContent}</vaadin-details-summary>
-            ${detailContent}
+            ${childGroups}${annotationContent}
           </vaadin-details>` : html`<div class="deleted-device-leaf">${summaryContent}</div>
-            ${source || reason.kind === "previous_zigbee2mqtt_app" ? html`<div class="deleted-device-leaf-meta">${detailContent}</div>` : nothing}`}</li>
+            ${source || reason.kind === "previous_zigbee2mqtt_app" ? html`<div class="deleted-device-leaf-meta">${annotationContent}</div>` : nothing}`}</li>
         `;
       })}
       ${orphanGroups.map((group) => {
         const summary = html`<span class="deleted-device-summary-main">${group.label || TEXT.deletedEntitiesLabel}</span>
           <span class="deleted-device-summary-meta">${deletedEntryCount("entity", Number(group.counts?.deleted_entities ?? group.deleted_entities?.length ?? 0), removed)}</span>`;
-        return html`<li>${group.deleted_entities?.length ? html`<vaadin-details class="deleted-device-group orphan-entities" opened>
+        return html`<li class="deleted-tree-node deleted-device-node">${group.deleted_entities?.length ? html`<vaadin-details class="deleted-device-group orphan-entities" opened>
           <vaadin-details-summary slot="summary">${summary}</vaadin-details-summary>
-          ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities, true)}
+          <ul class="deleted-tree-children deleted-device-children">${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities, true)}</ul>
         </vaadin-details>` : html`<div class="deleted-orphan-leaf">${summary}</div>`}</li>`;
       })}
       </ul></vaadin-details>

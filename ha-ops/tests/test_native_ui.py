@@ -1160,7 +1160,11 @@ assert(text(rendered).includes('Current device (kept)'));assert(text(rendered).i
 assert.equal(text(rendered).split('Matched by device name').length-1,1);
 assert.equal(icons(rendered).filter(t=>t.values.includes('device')).length,0);
 assert.equal(icons(rendered).filter(t=>t.values.includes('entity')).length,2);
-assert(strings.includes('<ul class="deleted-device-branches">'));assert(strings.includes('<li>'));
+assert(strings.includes('<ul class="deleted-tree-children deleted-device-branches">'));
+assert(strings.includes('<li class="deleted-tree-node deleted-device-node">'));
+assert(strings.includes('<li class="deleted-tree-node deleted-entity-group"><div class="deleted-tree-group-label">'));
+assert(strings.includes('<ul class="deleted-tree-children deleted-entity-list">'));
+assert(strings.includes('<li class="deleted-tree-node deleted-entity-leaf">'));
 assert(strings.includes('<vaadin-details class="deleted-device-group"'));
 assert(!strings.includes('role="tree'));assert(!strings.includes('<script>literal'));
 assert(icons(rendered).every(t=>t.strings.join('').includes('aria-hidden="true" focusable="false"')));
@@ -1197,13 +1201,21 @@ def test_deleted_tree_styles_are_in_linked_light_dom_stylesheet():
     for declaration in ('border: 0;', 'border-radius: 0;', 'background: transparent;'):
         assert declaration in branch
     assert '.deleted-device-group' not in rules
-    assert 'border-top: 1px solid' in rules['.deleted-devices-tree li::before']
-    assert 'border-left: 1px solid' in rules['.deleted-devices-tree li']
+    elbow = rules['.deleted-devices-tree .deleted-tree-node::before']
+    assert 'border-inline-start: 1px solid' in elbow
+    assert 'border-block-end: 1px solid' in elbow
+    continuation = rules['.deleted-devices-tree .deleted-tree-node:not(:last-child)::after']
+    assert 'bottom: 0;' in continuation
+    assert 'border-inline-start: 1px solid' in continuation
+    assert '.deleted-devices-tree .deleted-tree-group-label::after' in rules
+    assert '.deleted-devices-tree .deleted-devices-root[opened] > vaadin-details-summary::after' in style
+    assert '.deleted-devices-tree .deleted-device-group[opened] > vaadin-details-summary::after' in style
+    assert '.deleted-devices-tree .deleted-device-group > vaadin-details-summary::after' not in style
     assert 'background: #000;' in rules['.deleted-devices-tree .deleted-tree-root-icon']
     assert 'fill: currentColor;' in rules['.deleted-devices-tree .deleted-tree-icon']
     assert 'min-width: 0;' in rules['.deleted-devices-tree vaadin-details-summary::part(content)']
     assert 'align-items: flex-start;' in rules['.deleted-devices-tree vaadin-details-summary']
-    assert 'padding-left:' in rules['.deleted-devices-tree .deleted-device-group::part(content)']
+    assert 'margin-inline-start:' in rules['.deleted-devices-tree .deleted-entity-list']
     assert 'display: flex;' in rules['.deleted-devices-tree .deleted-device-leaf']
 
 
