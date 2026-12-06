@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.10
+
+- Show deleted registry entries as a device tree with clear removal and kept-state markers.
+- Show full Bluetooth addresses, grouped entity relationships, and a colored raw diff in the preview.
+- Align tree connectors and removal icons with their labels without crossing text.
+
 ## 3.0.9
 
 - Separate Change List diff disclosure, file selection, and path copying.
