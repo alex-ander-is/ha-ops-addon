@@ -436,8 +436,8 @@
       overflow-wrap: anywhere;
       --deleted-tree-indent: 1.5rem;
       --deleted-tree-junction: 1rem;
-      --deleted-tree-child-offset: 3.25rem;
-      --deleted-tree-group-offset: .75rem;
+      --deleted-tree-child-offset: 2.6rem;
+      --deleted-tree-group-offset: 0rem;
     }
     .deleted-devices-tree vaadin-details {
       display: block;
@@ -468,10 +468,13 @@
       content: "";
       position: absolute;
       inset-inline-start: var(--deleted-tree-child-offset);
-      top: var(--deleted-tree-junction);
+      top: calc(100% - .35rem);
       bottom: 0;
       border-inline-start: 1px solid var(--ha-border);
       pointer-events: none;
+    }
+    .deleted-devices-tree .deleted-devices-root[opened] > vaadin-details-summary::after {
+      top: var(--deleted-tree-junction);
     }
     .deleted-devices-tree vaadin-details-summary::part(content) {
       display: flex;
@@ -488,10 +491,10 @@
       align-items: flex-start;
       gap: .4rem;
       min-width: 0;
-      padding: .35rem 0 .35rem calc(var(--vaadin-icon-size, 1lh) + var(--vaadin-gap-s, .5rem));
+      padding: .35rem 0 .35rem .4rem;
     }
     .deleted-devices-tree .deleted-device-leaf-meta {
-      padding-left: 4.75rem;
+      padding-left: .4rem;
     }
     .deleted-devices-tree .deleted-orphan-leaf {
       padding: .35rem 0 .35rem calc(var(--vaadin-icon-size, 1lh) + var(--vaadin-gap-s, .5rem));
@@ -599,7 +602,7 @@
     .deleted-devices-tree .deleted-tree-group-label {
       position: relative;
       min-width: 0;
-      padding: .35rem 0;
+      padding: .35rem 0 .35rem .4rem;
       font-weight: 600;
     }
     .deleted-devices-tree .deleted-tree-group-label::after {
@@ -612,10 +615,17 @@
       pointer-events: none;
     }
     .deleted-devices-tree .deleted-entity-leaf {
+      --deleted-tree-junction: 1.2rem;
       display: flex;
       align-items: flex-start;
       gap: .4rem;
       padding-top: .35rem;
+    }
+    .deleted-devices-tree .deleted-entity-leaf > .deleted-tree-icon {
+      margin-top: .25rem;
+    }
+    .deleted-devices-tree .deleted-entity-leaf:not(:has(> .deleted-tree-icon)) {
+      padding-inline-start: calc(var(--deleted-tree-indent) + .4rem);
     }
     .deleted-devices-tree .deleted-entity-leaf > span {
       min-width: 0;
