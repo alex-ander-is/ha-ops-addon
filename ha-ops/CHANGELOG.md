@@ -2,6 +2,11 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.11
+
+- Hide saved deleted registry previews after page reload until a new check runs.
+- Keep pending cleanup confirmation and recovery visible across reloads.
+
 ## 3.0.10
 
 - Show deleted registry entries as a device tree with clear removal and kept-state markers.
