@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.12
+
+Clarify historical device names in deleted registry preview
+
+- Show the actual device registry ID for each removed device so it can be found in the raw diff.
+- Explain names recovered from Git history without presenting commit hashes or source paths as deletion candidates.
+- Cover the HACS history case in the isolated test harness and automated checks.
+
 ## 3.0.11
 
 - Hide saved deleted registry previews after page reload until a new check runs.
