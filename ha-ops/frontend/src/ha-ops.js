@@ -623,7 +623,9 @@ function renderDeletedDevicesTree(tree, removed = false) {
   if (!deviceGroups.length && !orphanGroups.length) return html`<p>${TEXT.noDeletedDevices}</p>`;
   return html`
     <div class="deleted-devices-tree">
-      ${(tree.warnings || []).map((warning) => html`<p class="action-hint">${warning}</p>`)}
+      ${(tree.warnings || []).map((warning) => html`<p class="action-hint">${warning.startsWith("Native registry history source:")
+        ? "Some device names come from Git history; only marked registry entries are removed."
+        : warning}</p>`)}
       <vaadin-details class="deleted-devices-root" opened>
         <vaadin-details-summary slot="summary"><span class="deleted-tree-root-icon">${deletedTreeIcon(mdiDevices)}</span><span class="deleted-tree-root-label">Deleted registry entries
           <span class="deleted-device-summary-meta">${[
@@ -648,7 +650,7 @@ function renderDeletedDevicesTree(tree, removed = false) {
           metaParts.push((TEXT.deletedDeviceGroupActiveCount || "{active} active entities").replace("{active}", String(activeCount)));
         }
         const meta = metaParts.join(", ");
-        const source = [String(device.source_commit || "").slice(0, 12), device.source_path].filter(Boolean).join(" ");
+        const historicalName = Boolean(device.source_commit || device.source_path);
         const identifiers = (device.identifiers || []).slice(0, 3).map((identifier) =>
           Array.isArray(identifier) ? identifier.join(":") : String(identifier)
         ).join(", ");
@@ -664,11 +666,12 @@ function renderDeletedDevicesTree(tree, removed = false) {
               <span class="deleted-device-summary-main">${summary}</span>
               ${group.kind === "current_device" ? html`<span class="deleted-device-kind">Current device (kept)</span>` : group.kind === "synthetic_group" ? html`<span class="deleted-device-kind">Probable group</span>` : nothing}
               <span class="deleted-device-summary-meta">${meta}</span>
+              ${historicalName ? html`<small class="deleted-device-kind">Name from Git history; not an additional removal</small>` : nothing}
+              ${hasDeviceCount && counts.deleted_devices > 0 && device.id ? html`<small class="deleted-device-kind">Device ID in raw diff: <code>${device.id}</code></small>` : nothing}
             </span>
             ${identifiers || bluetooth ? html`<code class="deleted-device-summary-identifier">${[identifiers, bluetooth].filter(Boolean).join(" · ")}</code>` : nothing}
           </div>`;
         const annotationContent = html`
-          ${source ? html`<p><small>${source}</small></p>` : nothing}
           ${reason.kind === "previous_zigbee2mqtt_app" ? html`<p class="action-hint">${(TEXT.deletedDevicePreviousZigbee2mqttApp || "Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}", reason.old_slug || "").replace("{current_slug}", reason.current_slug || "")}</p>` : nothing}`;
         const childGroups = html`<ul class="deleted-tree-children deleted-device-children">
           ${renderEntityList(removed ? TEXT.entitiesRemovedLabel || "Entity entries removed" : TEXT.entitiesToRemoveLabel || "Entities to remove", group.deleted_entities || [], true)}
@@ -679,7 +682,7 @@ function renderDeletedDevicesTree(tree, removed = false) {
             <vaadin-details-summary slot="summary">${summaryContent}</vaadin-details-summary>
             ${childGroups}${annotationContent}
           </vaadin-details>` : html`<div class="deleted-device-leaf">${summaryContent}</div>
-            ${source || reason.kind === "previous_zigbee2mqtt_app" ? html`<div class="deleted-device-leaf-meta">${annotationContent}</div>` : nothing}`}</li>
+            ${reason.kind === "previous_zigbee2mqtt_app" ? html`<div class="deleted-device-leaf-meta">${annotationContent}</div>` : nothing}`}</li>
         `;
       })}
       ${orphanGroups.map((group) => {

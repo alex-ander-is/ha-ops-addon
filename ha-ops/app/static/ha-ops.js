@@ -2717,22 +2717,23 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
       ${t.association?.kind==="zigbee_ieee"?M`<small class="deleted-entity-association">Matched by Zigbee IEEE identity</small>`:l}
     </span></li>`)}</ul></li>`:l}function g4(V,C=!1){if(!V||typeof V!="object")return M`<p>${m.noDeletedDevices}</p>`;let e=V.device_groups||[],t=V.orphan_entity_groups||[];return!e.length&&!t.length?M`<p>${m.noDeletedDevices}</p>`:M`
     <div class="deleted-devices-tree">
-      ${(V.warnings||[]).map(H=>M`<p class="action-hint">${H}</p>`)}
+      ${(V.warnings||[]).map(H=>M`<p class="action-hint">${H.startsWith("Native registry history source:")?"Some device names come from Git history; only marked registry entries are removed.":H}</p>`)}
       <vaadin-details class="deleted-devices-root" opened>
         <vaadin-details-summary slot="summary"><span class="deleted-tree-root-icon">${Q3(p0)}</span><span class="deleted-tree-root-label">Deleted registry entries
           <span class="deleted-device-summary-meta">${[Number.isInteger(V.counts?.deleted_devices)&&V.counts.deleted_devices>0?u2("device",V.counts.deleted_devices,C):"",Number.isInteger(V.counts?.deleted_entities)?u2("entity",V.counts.deleted_entities,C):""].filter(Boolean).join(", ")}</span></span></vaadin-details-summary>
       <ul class="deleted-tree-children deleted-device-branches">
-      ${e.map(H=>{let r=H.device||{},L=H.counts||{},i=[r.manufacturer,r.model,r.model_id].filter(Boolean).join(" / "),o=[r.label||r.id||m.deletedDevicesLabel,i,r.area].filter(Boolean).join(" \xB7 "),a=Number(L.deleted_entities||0),s=Number(L.active_entities||0),n=Number.isInteger(L.deleted_devices)&&L.deleted_devices>=0,d=[];n&&L.deleted_devices>0&&d.push(u2("device",L.deleted_devices,C)),(a>0||!n)&&d.push(u2("entity",a,C)),s>0&&d.push((m.deletedDeviceGroupActiveCount||"{active} active entities").replace("{active}",String(s)));let A=d.join(", "),c=[String(r.source_commit||"").slice(0,12),r.source_path].filter(Boolean).join(" "),p=(r.identifiers||[]).slice(0,3).map(J=>Array.isArray(J)?J.join(":"):String(J)).join(", "),b=/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(r.bluetooth_address||"")?`Bluetooth ${r.bluetooth_address}`:/^[0-9A-F]{2}:[0-9A-F]{2}$/.test(r.bluetooth_suffix||"")?`Bluetooth \u2026${r.bluetooth_suffix}`:"",Z=H.presentation_reason||{},f=!!(H.deleted_entities?.length||H.active_entities?.length),T=M`
+      ${e.map(H=>{let r=H.device||{},L=H.counts||{},i=[r.manufacturer,r.model,r.model_id].filter(Boolean).join(" / "),o=[r.label||r.id||m.deletedDevicesLabel,i,r.area].filter(Boolean).join(" \xB7 "),a=Number(L.deleted_entities||0),s=Number(L.active_entities||0),n=Number.isInteger(L.deleted_devices)&&L.deleted_devices>=0,d=[];n&&L.deleted_devices>0&&d.push(u2("device",L.deleted_devices,C)),(a>0||!n)&&d.push(u2("entity",a,C)),s>0&&d.push((m.deletedDeviceGroupActiveCount||"{active} active entities").replace("{active}",String(s)));let A=d.join(", "),c=!!(r.source_commit||r.source_path),p=(r.identifiers||[]).slice(0,3).map(J=>Array.isArray(J)?J.join(":"):String(J)).join(", "),b=/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(r.bluetooth_address||"")?`Bluetooth ${r.bluetooth_address}`:/^[0-9A-F]{2}:[0-9A-F]{2}$/.test(r.bluetooth_suffix||"")?`Bluetooth \u2026${r.bluetooth_suffix}`:"",Z=H.presentation_reason||{},f=!!(H.deleted_entities?.length||H.active_entities?.length),T=M`
           ${n&&L.deleted_devices>0?Q3(F5,"device"):l}
           <div class="deleted-device-summary-row">
             <span class="deleted-device-summary-left">
               <span class="deleted-device-summary-main">${o}</span>
               ${H.kind==="current_device"?M`<span class="deleted-device-kind">Current device (kept)</span>`:H.kind==="synthetic_group"?M`<span class="deleted-device-kind">Probable group</span>`:l}
               <span class="deleted-device-summary-meta">${A}</span>
+              ${c?M`<small class="deleted-device-kind">Name from Git history; not an additional removal</small>`:l}
+              ${n&&L.deleted_devices>0&&r.id?M`<small class="deleted-device-kind">Device ID in raw diff: <code>${r.id}</code></small>`:l}
             </span>
             ${p||b?M`<code class="deleted-device-summary-identifier">${[p,b].filter(Boolean).join(" \xB7 ")}</code>`:l}
           </div>`,z=M`
-          ${c?M`<p><small>${c}</small></p>`:l}
           ${Z.kind==="previous_zigbee2mqtt_app"?M`<p class="action-hint">${(m.deletedDevicePreviousZigbee2mqttApp||"Historical presentation only: these entities are associated with previous Zigbee2MQTT App/Supervisor slug {old_slug}; current App slug is {current_slug}.").replace("{old_slug}",Z.old_slug||"").replace("{current_slug}",Z.current_slug||"")}</p>`:l}`,W=M`<ul class="deleted-tree-children deleted-device-children">
           ${G3(C?m.entitiesRemovedLabel||"Entity entries removed":m.entitiesToRemoveLabel||"Entities to remove",H.deleted_entities||[],!0)}
           ${G3(`${m.activeEntitiesLabel||"Active entities"} (kept)`,H.active_entities||[])}
@@ -2741,7 +2742,7 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
             <vaadin-details-summary slot="summary">${T}</vaadin-details-summary>
             ${W}${z}
           </vaadin-details>`:M`<div class="deleted-device-leaf">${T}</div>
-            ${c||Z.kind==="previous_zigbee2mqtt_app"?M`<div class="deleted-device-leaf-meta">${z}</div>`:l}`}</li>
+            ${Z.kind==="previous_zigbee2mqtt_app"?M`<div class="deleted-device-leaf-meta">${z}</div>`:l}`}</li>
         `})}
       ${t.map(H=>{let r=M`<span class="deleted-device-summary-main">${H.label||m.deletedEntitiesLabel}</span>
           <span class="deleted-device-summary-meta">${u2("entity",Number(H.counts?.deleted_entities??H.deleted_entities?.length??0),C)}</span>`;return M`<li class="deleted-tree-node deleted-device-node">${H.deleted_entities?.length?M`<vaadin-details class="deleted-device-group orphan-entities" opened>
