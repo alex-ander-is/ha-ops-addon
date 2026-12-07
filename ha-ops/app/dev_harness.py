@@ -798,20 +798,35 @@ class DevHarnessContext(app_context.AppContext):
                 path = self.config_dir / 'large_files' / 'small.yaml'
                 with path.open('a') as stream:
                     stream.write('# changed after summary\n')
-            elif mode in {'registry', 'empty'}:
+            elif mode in {'registry', 'registry-history', 'empty'}:
                 self.real_registry_preview_fixture = True
-                devices = [
+                if mode == 'registry-history' and not getattr(self, 'registry_history_fixture_seeded', False):
+                    source = self.dev_harness_root / 'seed-repo' / 'homeassistant' / '.storage' / 'core.device_registry'
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_text(json.dumps({'version':1, 'data':{'devices':[
+                        {'id':'cabb69d1cd433b4145c3fe6c7003bfde', 'name':'HACS', 'manufacturer':'hacs.xyz'}
+                    ], 'deleted_devices':[]}}))
+                    _run(['git','add','--','homeassistant/.storage/core.device_registry'], cwd=self.dev_harness_root / 'seed-repo')
+                    _run(['git','commit','-m','Seed historical HACS device name'], cwd=self.dev_harness_root / 'seed-repo')
+                    _run(['git','push','origin','main'], cwd=self.dev_harness_root / 'seed-repo')
+                    self.registry_history_fixture_seeded = True
+                if mode == 'registry-history':
+                    self.native_workflow.prepare(self.load_options())
+                devices = ([{'id':'cabb69d1cd433b4145c3fe6c7003bfde'}] if mode == 'registry-history' else [
                     {'id':'kitchen-bluetooth-a', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:11:22']]},
                     {'id':'kitchen-bluetooth-b', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:33:44']]},
                     {'id':'mixed-device', 'name':'Mixed deleted device'},
-                ]
-                entities = [
+                ])
+                entities = ([
+                    {'id':'hacs-switch', 'entity_id':'switch.hacs_pre_release', 'device_id':'cabb69d1cd433b4145c3fe6c7003bfde'},
+                    {'id':'hacs-update', 'entity_id':'update.hacs_update', 'device_id':'cabb69d1cd433b4145c3fe6c7003bfde'},
+                ] if mode == 'registry-history' else [
                     {'id':'removed-id', 'entity_id':'sensor.removed', 'device_id':'mixed-device', 'note':'<script>exact deleted value</script>'},
                     {'id':'p1s-a', 'entity_id':'sensor.p1s_01_temperature'},
                     {'id':'p1s-b', 'entity_id':'sensor.p1s_01_humidity'},
                     {'id':'wc-fan-a', 'entity_id':'fan.wc_fan_speed'},
                     {'id':'orphan-id', 'entity_id':'sensor.orphan'},
-                ]
+                ])
                 for name, active, deleted in (
                     ('device', 'devices', [] if mode == 'empty' else devices),
                     ('entity', 'entities', [] if mode == 'empty' else entities),

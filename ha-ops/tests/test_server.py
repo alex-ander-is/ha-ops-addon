@@ -4859,6 +4859,26 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(fixture["options"]["repo_path"], "ha-config")
             self.assertTrue(str(fixture["root"]).startswith(str(Path(tempfile.gettempdir()).resolve())))
 
+    def test_dev_harness_history_preview_matches_deleted_registry_diff(self):
+        _server, harness = load_dev_harness()
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = harness.create_context(Path(tmp) / "fixture")
+            response = ctx.dev_harness_handle_post(
+                "/__dev_harness__/preview-detail-scenario", {"mode": ["registry-history"]}
+            )
+            self.assertTrue(response["ok"])
+            preview = ctx.build_deleted_devices_preview()
+            self.assertEqual(preview["device_count"], 1)
+            self.assertEqual(preview["entity_count"], 2)
+            group = preview["tree"]["device_groups"][0]
+            self.assertEqual(group["device"]["label"], "HACS")
+            self.assertEqual(group["device"]["id"], "cabb69d1cd433b4145c3fe6c7003bfde")
+            self.assertEqual(len(group["device"]["source_commit"]), 40)
+            self.assertEqual(group["device"]["source_path"], "homeassistant/.storage/core.device_registry")
+            patch = _server.app_context.registry_cleanup.proposed_deleted_devices_diff(ctx.config_dir, preview["fingerprint"])
+            self.assertIn('"id": "cabb69d1cd433b4145c3fe6c7003bfde"', patch)
+            self.assertNotIn(group["device"]["source_commit"], patch)
+
     def test_dev_harness_fake_supervisor_records_and_rejects_live_risk_calls(self):
         _server, harness = load_dev_harness()
         fake = harness.FakeSupervisor()
