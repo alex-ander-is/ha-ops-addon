@@ -2781,7 +2781,11 @@ class HaOpsApp extends LitElement {
     const rows = this.state.last_deleted_devices_rows || [];
     const tree = this.state.last_deleted_devices_tree;
     const count = Number(this.state.last_deleted_devices_count || 0);
-    const visible = Boolean(this.state.last_deleted_devices_generated_at) || cleanupRunning && this.state.last_action === "deleted_devices_preview";
+    // A persisted check is historical evidence, not a fresh preview for this page.
+    const visible = Boolean(this.cleanupCheck && !this.cleanupCheck.failed && (
+      this.cleanupCheck.identity === this.cleanupIdentity()
+      || cleanupRunning && this.state.last_action === "deleted_devices_preview"
+    ));
     if (!visible) return nothing;
     const disabled = this.directMode || this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !count || !this.state.last_deleted_devices_fingerprint;
     const entries = deletedEntriesLabel(this.state);

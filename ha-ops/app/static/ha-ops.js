@@ -3171,7 +3171,7 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
             ${this.actionButton("deleted_devices_revert",m.revertDeletedDevices||"Revert Changes",{disabled:this.directMode||this.isRunning()})}
           </div></div>
         </section>
-      `}let e=this.state.last_deleted_devices_rows||[],t=this.state.last_deleted_devices_tree,H=Number(this.state.last_deleted_devices_count||0);if(!(!!this.state.last_deleted_devices_generated_at||C&&this.state.last_action==="deleted_devices_preview"))return l;let L=this.directMode||this.isRunning()||!!this.state.deleted_devices_pending_confirmation||!H||!this.state.last_deleted_devices_fingerprint,i=Z4(this.state),o=m.confirmDeletedDevicesDelete.replace("{entries}",i);return M`
+      `}let e=this.state.last_deleted_devices_rows||[],t=this.state.last_deleted_devices_tree,H=Number(this.state.last_deleted_devices_count||0);if(!!!(this.cleanupCheck&&!this.cleanupCheck.failed&&(this.cleanupCheck.identity===this.cleanupIdentity()||C&&this.state.last_action==="deleted_devices_preview")))return l;let L=this.directMode||this.isRunning()||!!this.state.deleted_devices_pending_confirmation||!H||!this.state.last_deleted_devices_fingerprint,i=Z4(this.state),o=m.confirmDeletedDevicesDelete.replace("{entries}",i);return M`
       <section class="card wide" data-testid="deleted-devices-preview-section">
         <h2>${m.deletedDevicesPreview}</h2>
         <p>${m.generatedAt} <span data-transient="deleted-devices-generated">${this.view.display_times?.last_deleted_devices_generated_at||this.state.last_deleted_devices_generated_at||""}</span></p>

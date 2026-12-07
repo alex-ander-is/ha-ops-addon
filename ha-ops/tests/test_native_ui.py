@@ -325,6 +325,7 @@ class LitElement {requestUpdate(){} connectedCallback(){} disconnectedCallback()
 const css=()=>'',html=()=>'',nothing=null;
 let TEXT={},TEXT_KEYS={};const knownVersion=v=>typeof v==='string' && !!v;
 const normalizePendingDeletedDevicesState=x=>x;
+const deletedEntriesLabel=()=>'';
 const baseUrl=()=>new URL('https://ha.test/direct/');
 const DIRECT_RECOVERY=new Set(['native_rollback_apply']),WS_COMMANDS=new Set(['native_rollback_apply']);
 const TERMINAL_STATE_SYNC_COMMANDS=new Set();
@@ -1075,11 +1076,13 @@ def test_cleanup_check_exact_owner_outcome_and_single_cancelable_scroll():
     _rollback_js("""
  const app=new HaOpsApp();app.connection='connected';app.isConnected=true;app.updateComplete=Promise.resolve();let scrolls=[];app.querySelector=()=>({scrollIntoView:o=>scrolls.push(o)});window.matchMedia=()=>({matches:false});
  const state=(id,count=1)=>({command_records:{[id]:{command_id:id,command:'deleted_devices_preview',status:'terminal',result:{ok:true}}},last_deleted_devices_command_id:id,last_deleted_devices_fingerprint:'same',last_deleted_devices_generated_at:'same-time',last_deleted_devices_count:count});
+ TEXT.confirmDeletedDevicesDelete='{entries}';
+ const reloaded=new HaOpsApp();reloaded.state=state(request,0);assert.equal(reloaded.renderDeletedPreview(false),nothing);
  app.cleanupCheck={id:request};app.state=state(other);app.state.command_records[request]={command_id:request,command:'deleted_devices_preview',status:'terminal',result:{ok:true}};app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'');assert.equal(timers.size,0);assert.equal(app.cleanupCheck,null);
  app.cleanupCheck={id:request};app.state=state(request);app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'See findings below…');assert.equal(scrolls.length,0);assert.equal([...timers.values()].filter(t=>t.delay===500).length,1);
  app.reconcileCleanupCheck();await flush();assert.equal([...timers.values()].filter(t=>t.delay===500).length,1);let elapsed=0;const advance=async ms=>{elapsed+=ms;if(elapsed>=500)await runTimer(500);};await advance(499);assert.equal(scrolls.length,0);await advance(1);assert.equal(scrolls.length,1);assert.equal(scrolls[0].behavior,'smooth');app.reconcileCleanupCheck();await flush();assert.equal(timers.size,0);
  app.cleanupCheck={id:request};app.reconcileCleanupCheck();await flush();app.state=state(other);app.reconcileCleanupCheck();assert.equal(timers.size,0);assert.equal(app.cleanupOutcome,'');
- app.cleanupCheck={id:request};app.state=state(request,0);app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'No deleted devices or entities found');assert.equal(timers.size,0);
+ app.cleanupCheck={id:request};app.state=state(request,0);app.reconcileCleanupCheck();await flush();assert.equal(app.cleanupOutcome,'No deleted devices or entities found');assert.notEqual(app.renderDeletedPreview(false),nothing);assert.equal(timers.size,0);
  app.cleanupCheck={id:request};app.state=state(request);app.state.command_records[request].result.ok=false;app.reconcileCleanupCheck();assert.match(app.cleanupOutcome,/failed/);assert.equal(timers.size,0);
  app.cleanupCheck={id:request};app.state=state(request);window.matchMedia=()=>({matches:true});app.reconcileCleanupCheck();await flush();await runTimer(500);assert.equal(scrolls.at(-1).behavior,'instant');
  for(const invalidation of ['deleted_devices_pending_confirmation','disconnect']){app.cleanupCheck={id:request};app.state=state(request);app.reconcileCleanupCheck();await flush();if(invalidation==='disconnect')app.isConnected=false;else app.state[invalidation]=true;app.reconcileCleanupCheck();assert.equal(timers.size,0);app.isConnected=true;}
