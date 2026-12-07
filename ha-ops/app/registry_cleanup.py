@@ -1363,6 +1363,18 @@ def _identifier_slug_candidates(identifiers):
     return candidates
 
 
+def _config_entry_identifier_candidates(device):
+    """Use raw identifier owners only within one matching config entry."""
+    candidates = set()
+    for identifier in device.get("identifiers") or []:
+        if not isinstance(identifier, list) or len(identifier) < 2:
+            continue
+        owner = _semantic_slug(identifier[0])
+        if len(owner) >= 3:
+            candidates.add(owner)
+    return candidates
+
+
 def _identifiers_display(identifiers, limit=3):
     result = []
     for identifier in identifiers or []:
@@ -1532,12 +1544,18 @@ def build_deleted_devices_tree_from_data(
     records = [(('deleted_device', index), device) for index, device in enumerate(deleted)]
     records += [(('current_device', index), device) for index, device in enumerate(current)]
     by_id, by_ieee, candidates, displays = {}, {}, {}, {}
+    config_entry_candidates = {}
     for key, device in records:
         device_id = _text_value(device.get("id"))
         if device_id:
             by_id.setdefault(device_id, []).append(key)
     for key, device in records:
         device_id = _text_value(device.get("id"))
+        config_entry_id = _text_value(device.get("config_entry_id"))
+        if config_entry_id:
+            owners = _config_entry_identifier_candidates(device)
+            if owners:
+                config_entry_candidates.setdefault(config_entry_id, {})[key] = owners
         raw_display = _device_display(device, areas)
         if key[0] == 'deleted_device':
             ieee = deleted_device_zigbee_ieee(device)
@@ -1570,6 +1588,14 @@ def build_deleted_devices_tree_from_data(
                     object_id = _entity_object_id(entity)
                     prefix = max((value for value in candidates[key] if object_id == value or object_id.startswith(value + '_')), key=len)
                     association = {'kind': 'inferred_name', 'matched_prefix': prefix}
+                else:
+                    config_entry_id = _text_value(entity.get('config_entry_id'))
+                    scoped = config_entry_candidates.get(config_entry_id, {}) if config_entry_id else {}
+                    key = _infer_deleted_entity_device_id(entity, scoped)
+                    if key:
+                        object_id = _entity_object_id(entity)
+                        prefix = max((value for value in scoped[key] if object_id == value or object_id.startswith(value + '_')), key=len)
+                        association = {'kind': 'inferred_config_entry_identifier', 'matched_prefix': prefix}
         summary = _entity_summary(entity)
         if association:
             summary['association'] = association

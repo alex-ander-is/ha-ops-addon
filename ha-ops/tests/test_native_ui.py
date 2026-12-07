@@ -1162,6 +1162,8 @@ const mixed={device_groups:[inferred,{kind:'synthetic_group',device:{label:'Prob
 const immutable=JSON.stringify(mixed),rendered=renderDeletedDevicesTree(mixed),strings=templates(rendered).map(t=>t.strings.join('')).join('');
 assert(text(rendered).includes('Current device (kept)'));assert(text(rendered).includes('Probable group'));
 assert.equal(text(rendered).split('Matched by device name').length-1,1);
+const configLinked={device_groups:[{kind:'deleted_device',device:{id:'hacs',label:'HACS'},counts:{deleted_devices:1,deleted_entities:1},deleted_entities:[{entity_id:'switch.hacs_pre_release',association:{kind:'inferred_config_entry_identifier'}}]}],orphan_entity_groups:[]};
+assert(text(renderDeletedDevicesTree(configLinked)).includes('Matched by config entry and identifier'));
 assert.equal(icons(rendered).filter(t=>t.values.includes('device')).length,0);
 assert.equal(icons(rendered).filter(t=>t.values.includes('entity')).length,2);
 assert(strings.includes('<ul class="deleted-tree-children deleted-device-branches">'));

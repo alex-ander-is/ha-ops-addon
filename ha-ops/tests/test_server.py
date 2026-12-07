@@ -4875,9 +4875,26 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(group["device"]["id"], "cabb69d1cd433b4145c3fe6c7003bfde")
             self.assertEqual(len(group["device"]["source_commit"]), 40)
             self.assertEqual(group["device"]["source_path"], "homeassistant/.storage/core.device_registry")
+            self.assertEqual(
+                [entity["association"]["kind"] for entity in group["deleted_entities"]],
+                ["inferred_config_entry_identifier", "inferred_config_entry_identifier"],
+            )
             patch = _server.app_context.registry_cleanup.proposed_deleted_devices_diff(ctx.config_dir, preview["fingerprint"])
             self.assertIn('"id": "cabb69d1cd433b4145c3fe6c7003bfde"', patch)
+            self.assertIn('"config_entry_id": "marketplace-entry"', patch)
             self.assertNotIn(group["device"]["source_commit"], patch)
+            rollback = ctx.create_deleted_devices_rollback(preview["fingerprint"], preview["enrichment"])
+            pending = _server.app_context.registry_cleanup.build_deleted_devices_pending_tree(
+                ctx.config_dir, rollback["path"]
+            )
+            pending_group = next(item for item in pending["device_groups"]
+                                 if item["device"]["id"] == "cabb69d1cd433b4145c3fe6c7003bfde")
+            self.assertEqual(
+                [(item["entity_id"], item["association"]["kind"])
+                 for item in group["deleted_entities"]],
+                [(item["entity_id"], item["association"]["kind"])
+                 for item in pending_group["deleted_entities"]],
+            )
 
     def test_dev_harness_fake_supervisor_records_and_rejects_live_risk_calls(self):
         _server, harness = load_dev_harness()

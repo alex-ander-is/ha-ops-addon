@@ -838,6 +838,37 @@ def test_deleted_tree_real_links_precede_inference_and_preserve_occurrences():
     assert device_only['counts']['deleted_entities'] == 0
 
 
+def test_deleted_tree_links_shared_config_entry_only_with_unique_identifier_owner():
+    import registry_cleanup as r
+
+    hacs = {'id': 'hacs-device', 'config_entry_id': 'marketplace-entry',
+            'identifiers': [['hacs', 'historical-hacs-id']]}
+    sibling = {'id': 'marketplace-sibling', 'name': 'mini-graph-card',
+               'config_entry_id': 'marketplace-entry', 'identifiers': [['marketplace', 'card-id']]}
+    devices = {'data': {'devices': [sibling], 'deleted_devices': [hacs]}}
+    entities = {'data': {'entities': [], 'deleted_entities': [
+        {'id': 'linked', 'entity_id': 'switch.hacs_pre_release', 'config_entry_id': 'marketplace-entry'},
+        {'id': 'wrong-entry', 'entity_id': 'switch.hacs_other', 'config_entry_id': 'different-entry'},
+        {'id': 'dangling-id', 'entity_id': 'switch.hacs_test', 'device_id': 'missing-device',
+         'config_entry_id': 'marketplace-entry'},
+    ]}}
+    tree = r.build_deleted_devices_tree_from_data(devices, entities,
+        rows=[{'id': 'hacs-device', 'recovered_name': 'HACS'}])
+    group = next(group for group in tree['device_groups'] if group['device']['id'] == 'hacs-device')
+    assert [leaf['id'] for leaf in group['deleted_entities']] == ['linked']
+    assert group['deleted_entities'][0]['association'] == {
+        'kind': 'inferred_config_entry_identifier', 'matched_prefix': 'hacs'}
+    assert sorted(leaf['id'] for group in tree['orphan_entity_groups']
+                  for leaf in group['deleted_entities']) == ['dangling-id', 'wrong-entry']
+    devices['data']['devices'].append({'id': 'duplicate-hacs', 'config_entry_id': 'marketplace-entry',
+                                       'identifiers': [['hacs', 'second-id']]})
+    ambiguous = r.build_deleted_devices_tree_from_data(devices, entities)
+    assert all(leaf['id'] != 'linked' for group in ambiguous['device_groups']
+               for leaf in group['deleted_entities'])
+    assert any(leaf['id'] == 'linked' for group in ambiguous['orphan_entity_groups']
+               for leaf in group['deleted_entities'])
+
+
 def test_deleted_tree_pending_uses_raw_snapshot_names_without_history_budget_drift(tmp_path):
     import copy
     import registry_cleanup as r

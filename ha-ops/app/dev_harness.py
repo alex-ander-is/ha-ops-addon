@@ -804,7 +804,7 @@ class DevHarnessContext(app_context.AppContext):
                     source = self.dev_harness_root / 'seed-repo' / 'homeassistant' / '.storage' / 'core.device_registry'
                     source.parent.mkdir(parents=True, exist_ok=True)
                     source.write_text(json.dumps({'version':1, 'data':{'devices':[
-                        {'id':'cabb69d1cd433b4145c3fe6c7003bfde', 'name':'HACS', 'manufacturer':'hacs.xyz'}
+                        {'id':'cabb69d1cd433b4145c3fe6c7003bfde', 'name':'HACS', 'manufacturer':'hacs.xyz', 'config_entry_id':'marketplace-entry', 'identifiers':[['hacs','historical-hacs-id']]}
                     ], 'deleted_devices':[]}}))
                     _run(['git','add','--','homeassistant/.storage/core.device_registry'], cwd=self.dev_harness_root / 'seed-repo')
                     _run(['git','commit','-m','Seed historical HACS device name'], cwd=self.dev_harness_root / 'seed-repo')
@@ -812,14 +812,14 @@ class DevHarnessContext(app_context.AppContext):
                     self.registry_history_fixture_seeded = True
                 if mode == 'registry-history':
                     self.native_workflow.prepare(self.load_options())
-                devices = ([{'id':'cabb69d1cd433b4145c3fe6c7003bfde'}] if mode == 'registry-history' else [
+                devices = ([{'id':'cabb69d1cd433b4145c3fe6c7003bfde', 'config_entry_id':'marketplace-entry', 'identifiers':[['hacs','historical-hacs-id']]}] if mode == 'registry-history' else [
                     {'id':'kitchen-bluetooth-a', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:11:22']]},
                     {'id':'kitchen-bluetooth-b', 'name':'Kitchen Bluetooth', 'identifiers':[], 'connections':[['bluetooth','AA:BB:CC:DD:33:44']]},
                     {'id':'mixed-device', 'name':'Mixed deleted device'},
                 ])
                 entities = ([
-                    {'id':'hacs-switch', 'entity_id':'switch.hacs_pre_release', 'device_id':'cabb69d1cd433b4145c3fe6c7003bfde'},
-                    {'id':'hacs-update', 'entity_id':'update.hacs_update', 'device_id':'cabb69d1cd433b4145c3fe6c7003bfde'},
+                    {'id':'hacs-switch', 'entity_id':'switch.hacs_pre_release', 'config_entry_id':'marketplace-entry', 'platform':'marketplace'},
+                    {'id':'hacs-update', 'entity_id':'update.hacs_update', 'config_entry_id':'marketplace-entry', 'platform':'marketplace'},
                 ] if mode == 'registry-history' else [
                     {'id':'removed-id', 'entity_id':'sensor.removed', 'device_id':'mixed-device', 'note':'<script>exact deleted value</script>'},
                     {'id':'p1s-a', 'entity_id':'sensor.p1s_01_temperature'},
@@ -835,6 +835,8 @@ class DevHarnessContext(app_context.AppContext):
                     active_entries = [{'id':f'ACTIVE_{name}_CANARY'}]
                     if name == 'device':
                         active_entries.extend([{'id':'current-p1s', 'name':'P1S'}, {'id':'current-wc-fan', 'name':'WC Fan'}])
+                        if mode == 'registry-history':
+                            active_entries.append({'id':'marketplace-sibling', 'name':'mini-graph-card', 'config_entry_id':'marketplace-entry', 'identifiers':[['marketplace','mini-graph-card']]})
                     if name == 'entity':
                         active_entries.append({'id':'ACTIVE_RELATED_CANARY', 'entity_id':'sensor.active_canary', 'device_id':'mixed-device'})
                     path.write_text(json.dumps({'version':1, 'data':{active:active_entries, 'deleted_'+active:deleted}}))

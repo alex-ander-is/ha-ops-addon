@@ -2714,6 +2714,7 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
     <ul class="deleted-tree-children deleted-entity-list">${C.map(t=>M`<li class="deleted-tree-node deleted-entity-leaf">
     ${e?Q3(F5,"entity"):l}<span>${h6(t)}
       ${t.association?.kind==="inferred_name"?M`<small class="deleted-entity-association">Matched by device name</small>`:l}
+      ${t.association?.kind==="inferred_config_entry_identifier"?M`<small class="deleted-entity-association">Matched by config entry and identifier</small>`:l}
       ${t.association?.kind==="zigbee_ieee"?M`<small class="deleted-entity-association">Matched by Zigbee IEEE identity</small>`:l}
     </span></li>`)}</ul></li>`:l}function g4(V,C=!1){if(!V||typeof V!="object")return M`<p>${m.noDeletedDevices}</p>`;let e=V.device_groups||[],t=V.orphan_entity_groups||[];return!e.length&&!t.length?M`<p>${m.noDeletedDevices}</p>`:M`
     <div class="deleted-devices-tree">

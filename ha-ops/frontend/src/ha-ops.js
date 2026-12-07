@@ -612,6 +612,7 @@ function renderEntityList(label, entities, deleted = false) {
     <ul class="deleted-tree-children deleted-entity-list">${entities.map((entity) => html`<li class="deleted-tree-node deleted-entity-leaf">
     ${deleted ? deletedTreeIcon(mdiToyBrickRemoveOutline, "entity") : nothing}<span>${entityLabel(entity)}
       ${entity.association?.kind === "inferred_name" ? html`<small class="deleted-entity-association">Matched by device name</small>` : nothing}
+      ${entity.association?.kind === "inferred_config_entry_identifier" ? html`<small class="deleted-entity-association">Matched by config entry and identifier</small>` : nothing}
       ${entity.association?.kind === "zigbee_ieee" ? html`<small class="deleted-entity-association">Matched by Zigbee IEEE identity</small>` : nothing}
     </span></li>`)}</ul></li>`;
 }

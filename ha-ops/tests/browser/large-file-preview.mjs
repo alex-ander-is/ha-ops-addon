@@ -212,12 +212,14 @@ async (page) => {
     check(await hacs.count()===1,'Historical HACS name resolves to one deleted device');
     check((await hacs.innerText()).includes('Device ID in raw diff: cabb69d1cd433b4145c3fe6c7003bfde'),'HACS shows its actual deleted device ID');
     check((await hacs.innerText()).includes('switch.hacs_pre_release')&&(await hacs.innerText()).includes('update.hacs_update'),'HACS deleted entities remain grouped');
+    check(await hacs.getByText('Matched by config entry and identifier',{exact:true}).count()===2,'HACS links without device IDs are visibly marked as inferred');
     const historicalTreeText=await historicalTree.innerText();
     check(!historicalTreeText.includes('homeassistant/.storage/core.device_registry')&&!/[0-9a-f]{40}/.test(historicalTreeText.replaceAll('cabb69d1cd433b4145c3fe6c7003bfde','')),'Git commit and path never appear as removals');
     const historicalDiff=page.locator('ha-ops-proposed-raw-diff');
     await historicalDiff.getByText('Proposed removal raw diff',{exact:true}).click();
     const historicalPatch=await historicalDiff.locator('pre').innerText();
     check(historicalPatch.includes('"id": "cabb69d1cd433b4145c3fe6c7003bfde"')&&historicalPatch.includes('switch.hacs_pre_release')&&historicalPatch.includes('update.hacs_update'),'HACS tree entries match exact raw diff');
+    check(!historicalPatch.includes('"device_id"'),'HACS fixture proves config-entry association without stored device IDs');
     check(!historicalPatch.includes('Seed historical HACS device name'),'Historical source commit is absent from removal diff');
     await page.evaluate(async()=>{await fetch('__dev_harness__/preview-detail-scenario',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mode=empty'});});
     await page.getByRole('button',{name:'Check deleted devices and entities',exact:true}).click();
