@@ -711,8 +711,8 @@ class AppContext:
         return job_logic.run_retained_devices_delete_job(selected, self.job_deps(), lock_acquired=lock_acquired)
 
 
-    def run_deleted_devices_delete_job(self, lock_acquired=False):
-        return job_logic.run_deleted_devices_delete_job(self.job_deps(), lock_acquired=lock_acquired)
+    def run_deleted_devices_delete_job(self, approval=None, lock_acquired=False):
+        return job_logic.run_deleted_devices_delete_job(self.job_deps(), approval, lock_acquired=lock_acquired)
 
     def run_deleted_devices_confirm_job(self, lock_acquired=False):
         return job_logic.run_deleted_devices_confirm_job(self.job_deps(), lock_acquired=lock_acquired)

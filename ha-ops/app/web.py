@@ -342,8 +342,11 @@ def start_reserved_background(ctx, target, *args, state_updates=None, lock_acqui
                 try:
                     outcome = target(*args, lock_acquired=reserved_lock, **({"command_id": command_id} if action == "deleted_devices_preview" else {}))
                     final_state = ctx.read_state()
-                    result = {"ok": final_state.get("last_status") not in {"error", "interrupted"},
+                    result = {"ok": final_state.get("last_status") not in {"error", "interrupted"}
+                              and not (action == "deleted_devices_delete" and final_state.get("last_status") == "warning"),
                         "status": final_state.get("last_status"), "message": final_state.get("last_message", "")}
+                    if action == "deleted_devices_delete" and not result["ok"] and getattr(ctx, "deleted_devices_safe_failure", False):
+                        result["safe_terminal"] = True
                     ctx.update_command(command_id, "terminal", result)
                 except BaseException as exc:
                     ctx.update_command(command_id, "terminal", {"ok": False, "message": str(exc)})
@@ -398,7 +401,7 @@ UI_STATE_FIELDS = frozenset({
     "apply_preview_id", "apply_decision_revision", "save_preview_id", "save_decision_revision",
     "last_deleted_devices_rows", "last_deleted_devices_tree", "last_deleted_devices_count",
     "last_deleted_devices_device_count", "last_deleted_devices_entity_count", "last_deleted_devices_fingerprint",
-    "last_deleted_devices_generated_at", "last_deleted_devices_command_id", "deleted_devices_pending_confirmation", "deleted_devices_pending_device_count",
+    "last_deleted_devices_generated_at", "last_deleted_devices_command_id", "deleted_devices_backup_refusal", "deleted_devices_pending_confirmation", "deleted_devices_pending_device_count",
     "deleted_devices_pending_entity_count", "deleted_devices_pending_tree", "deleted_devices_pending_tree_error",
     "deleted_devices_recovery_phase", "last_retained_devices_rows", "last_retained_devices_fingerprint",
     "last_retained_devices_generated_at",
@@ -836,7 +839,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
         "deleted_devices_preview": (ctx.run_deleted_devices_preview_job, [], state_store.ALL_PREVIEW_CLEAR_UPDATES, "message.deleted_devices_check_started"),
         "retained_devices_preview": (ctx.run_retained_devices_preview_job, [], state_store.ALL_PREVIEW_CLEAR_UPDATES, "message.retained_devices_check_started"),
         "retained_devices_delete": (ctx.run_retained_devices_delete_job, [envelope_payload], None, "message.retained_devices_delete_started"),
-        "deleted_devices_delete": (ctx.run_deleted_devices_delete_job, [], None, "message.deleted_devices_delete_started"),
+        "deleted_devices_delete": (ctx.run_deleted_devices_delete_job, [envelope_payload], None, "message.deleted_devices_delete_started"),
         "deleted_devices_confirm": (ctx.run_deleted_devices_confirm_job, [], None, "message.deleted_devices_cleanup_confirm_started"),
         "deleted_devices_revert": (ctx.run_deleted_devices_revert_job, [], None, "message.deleted_devices_cleanup_revert_started"),
     }

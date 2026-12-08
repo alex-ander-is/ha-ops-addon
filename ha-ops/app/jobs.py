@@ -1,4 +1,7 @@
 
+import secrets
+
+import backups
 import i18n
 import disk_usage
 import registry_cleanup
@@ -508,7 +511,7 @@ def run_retained_devices_delete_job(selected, ctx, lock_acquired=False):
         release_run_lock(ctx)
 
 
-def run_deleted_devices_delete_job(ctx, lock_acquired=False):
+def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
     write_state = ctx.write_state
     utc_now = ctx.utc_now
 
@@ -519,6 +522,9 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
     options = ctx.load_options()
     backup_slug = None
     core_stopped = False
+    backup_operation_started = False
+    mutation_started = False
+    ctx.deleted_devices_safe_failure = False
     registry_changed = False
     result = None
     rollback = None
@@ -527,8 +533,10 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
     state = ctx.read_state()
     entries = state_deleted_entries_label(state)
     log_action(ctx, "deleted_devices delete: started")
+    refusal = state.get("deleted_devices_backup_refusal")
     write_state(
         {
+            "deleted_devices_backup_refusal": None,
             "last_run_at": utc_now(),
             "last_status": "running",
             "last_action": "deleted_devices_delete",
@@ -538,6 +546,14 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
     )
 
     try:
+        if approval is None:
+            approval = {}
+        expected_approval_fields = {"backup_ack", "refusal_id", "fingerprint", "generated_at"}
+        if not isinstance(approval, dict) or set(approval) not in (set(), expected_approval_fields):
+            raise i18n.error("error.deleted_devices_backup_ack_invalid")
+        acknowledged = bool(approval) and approval.get("backup_ack") is True
+        if approval and not acknowledged:
+            raise i18n.error("error.deleted_devices_backup_ack_invalid")
         if state.get("deleted_devices_pending_confirmation"):
             raise i18n.error("error.deleted_devices_pending_before_delete")
         fingerprint = state.get("last_deleted_devices_fingerprint")
@@ -550,10 +566,33 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
         if ctx.device_registry_fingerprint() != fingerprint:
             raise i18n.error("error.deleted_devices_preview_changed", entries=entries)
 
-        backup_slug = ctx.ensure_fresh_system_backup(options, details)
+        if acknowledged:
+            refusal_matches = isinstance(refusal, dict) and all(
+                approval.get(key) == refusal.get(key)
+                for key in ("refusal_id", "fingerprint", "generated_at")
+            )
+            if not refusal_matches or (
+                refusal.get("fingerprint") != fingerprint
+                or refusal.get("generated_at") != state.get("last_deleted_devices_generated_at")
+                or refusal.get("policy_identity") != backups.policy_identity(options, ctx.option_bool)
+            ):
+                raise i18n.error("error.deleted_devices_backup_ack_stale")
+            backup_status, backup_slug, _checked_policy = backups.read_only_admission(ctx, options)
+            if backup_status in {"missing", "stale"}:
+                backup_slug = None
+                ctx.add_detail(details, _("detail.deleted_devices_backup_acknowledged_once"))
+            elif backup_status == "fresh":
+                backup_operation_started = True
+                backup_slug = ctx.ensure_fresh_system_backup(options, details)
+            else:
+                raise i18n.error("error.deleted_devices_backup_unavailable")
+        else:
+            backup_operation_started = True
+            backup_slug = ctx.ensure_fresh_system_backup(options, details)
         if ctx.device_registry_fingerprint() != fingerprint:
             raise i18n.error("error.deleted_devices_preview_changed", entries=entries)
         ctx.add_detail(details, _("detail.stopping_core_for_deleted_devices"))
+        mutation_started = True
         ctx.core_stop()
         core_stopped = True
         rollback = ctx.create_deleted_devices_rollback(fingerprint, state.get("last_deleted_devices_enrichment"))
@@ -651,6 +690,20 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
         )
         return True
     except Exception as exc:
+        ctx.deleted_devices_safe_failure = not mutation_started and (
+            not backup_operation_started or not ctx.option_bool(options, "create_ha_backup", True)
+        )
+        backup_refusal = (
+            {
+                "refusal_id": secrets.token_urlsafe(24),
+                "fingerprint": fingerprint,
+                "generated_at": state.get("last_deleted_devices_generated_at"),
+                "policy_identity": backups.policy_identity(options, ctx.option_bool),
+                "message": str(exc),
+            }
+            if isinstance(exc, backups.FreshBackupRequired) and not approval and not core_stopped
+            else None
+        )
         rollback_restore_failed = rollback_restore_failed or bool(getattr(exc, "manual_recovery", False))
         details.append(str(exc))
         log_action(ctx, f"deleted_devices delete: failed: {exc}")
@@ -667,8 +720,9 @@ def run_deleted_devices_delete_job(ctx, lock_acquired=False):
                 details.append(_("detail.failed_discard_deleted_devices_rollback", error=rollback_exc))
         write_state(
             {
+                "deleted_devices_backup_refusal": backup_refusal,
                 "last_run_at": utc_now(),
-                "last_status": "error",
+                "last_status": "warning" if backup_refusal else "error",
                 "last_action": "deleted_devices_delete",
                 "last_message": (
                     _("message.deleted_devices_cleanup_manual_recovery")

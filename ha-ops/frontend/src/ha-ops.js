@@ -2048,7 +2048,13 @@ class HaOpsApp extends LitElement {
     const check = this.cleanupCheck;
     if (!check) return;
     const record = this.state.command_records?.[check.id];
-    if (check.identity && !this.cleanupCurrent(check)) {
+    const deletingCurrent = check.identity === this.cleanupIdentity() && (
+      this.commandIntent?.command === 'deleted_devices_delete'
+      || this.state.last_action === 'deleted_devices_delete' && this.cleanupBusy()
+      || Object.values(this.state.command_records || {}).some(row => row.command === 'deleted_devices_delete'
+        && ['accepted', 'running', 'failed_unknown'].includes(row.status))
+    );
+    if (check.identity && !this.cleanupCurrent(check) && !deletingCurrent) {
       this.cancelCleanupScroll(); this.cleanupCheck = null; this.cleanupOutcome = ''; this.requestUpdate(); return;
     }
     if (!record || record.command_id !== check.id || record.command !== 'deleted_devices_preview') return;
@@ -2794,15 +2800,23 @@ class HaOpsApp extends LitElement {
     const disabled = this.directMode || this.isRunning() || Boolean(this.state.deleted_devices_pending_confirmation) || !count || !this.state.last_deleted_devices_fingerprint;
     const entries = deletedEntriesLabel(this.state);
     const confirmMessage = TEXT.confirmDeletedDevicesDelete.replace("{entries}", entries);
+    const refusal = this.state.deleted_devices_backup_refusal;
+    const backupRefusal = refusal?.fingerprint === this.state.last_deleted_devices_fingerprint
+      && refusal?.generated_at === this.state.last_deleted_devices_generated_at ? refusal : null;
     return html`
       <section class="card wide" data-testid="deleted-devices-preview-section">
         <h2>${TEXT.deletedDevicesPreview}</h2>
         <p>${TEXT.generatedAt} <span data-transient="deleted-devices-generated">${this.view.display_times?.last_deleted_devices_generated_at || this.state.last_deleted_devices_generated_at || ""}</span></p>
         <div data-transient="deleted-devices-preview">${this.cleanupBusy() ? html`<p role="status">Checking deleted entries…</p>` : this.state.last_deleted_devices_generated_at ? count ? tree ? renderDeletedDevicesTree(tree) : renderDeletedDevicesTable(rows) : html`<p>No deleted devices or entities found.</p>` : nothing}</div>
         ${count > 0 && this.state.last_deleted_devices_generated_at && this.state.last_deleted_devices_command_id && !this.cleanupBusy() && (!this.cleanupCheck || this.cleanupCheck.identity) ? html`<ha-ops-proposed-raw-diff .identity=${this.cleanupIdentity()}></ha-ops-proposed-raw-diff>` : nothing}
+        ${backupRefusal ? html`<p role="alert" data-testid="deleted-devices-backup-warning"><ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge> ${backupRefusal.message} You can retry after creating a fresh system backup or explicitly proceed without one for this cleanup attempt.</p>` : nothing}
         ${count > 0 ? html`
           <div class="actions deletion-actions"><div class="action-row">
-            ${this.actionButton("deleted_devices_delete", TEXT.removeDeletedEntries, { disabled, confirm: confirmMessage, theme: "primary" })}
+            ${backupRefusal ? this.actionButton("deleted_devices_delete", TEXT.acknowledgeBackup, {
+              disabled, confirm: `${confirmMessage} No fresh system backup is available. Proceed without one for this cleanup attempt?`,
+              payload: { backup_ack: true, refusal_id: backupRefusal.refusal_id, fingerprint: backupRefusal.fingerprint, generated_at: backupRefusal.generated_at }
+            }) : nothing}
+            ${this.actionButton("deleted_devices_delete", backupRefusal ? "Retry after backup" : TEXT.removeDeletedEntries, { disabled, confirm: confirmMessage, theme: "primary" })}
           </div></div>
         ` : nothing}
       </section>

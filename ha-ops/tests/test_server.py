@@ -3517,6 +3517,133 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(events, [])
             self.assertIn("changed since preview", server.read_state()["last_message"])
 
+    def test_deleted_devices_stale_backup_requires_one_exact_acknowledgement(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.configure_paths(server, Path(tmp))
+            server.OPTIONS_PATH.write_text(json.dumps({
+                "require_fresh_backup": True, "create_ha_backup": False,
+                "backup_max_age_hours": 24,
+            }))
+            registry = server.CONFIG_DIR / ".storage" / "core.device_registry"
+            self.write_device_registry_file(registry, deleted_devices=[{"id": "deleted-1"}])
+            server.latest_system_backup_status = lambda options=None: {
+                "available": True, "refusal_reason": "stale", "stale": True,
+                "max_age_hours": 24, "message": "Old system backup",
+            }
+            events = []
+            server.core_stop = lambda: events.append("stop")
+            server.core_start = lambda: events.append("start")
+
+            self.assertTrue(server.run_deleted_devices_preview_job())
+            self.assertFalse(server.run_deleted_devices_delete_job())
+            state = self.client_state(server)
+            refusal = state["deleted_devices_backup_refusal"]
+            self.assertEqual(events, [])
+            self.assertEqual(refusal["fingerprint"], state["last_deleted_devices_fingerprint"])
+            self.assertIn("No fresh system backup", refusal["message"])
+
+            approval = {
+                "backup_ack": True, "refusal_id": refusal["refusal_id"],
+                "fingerprint": refusal["fingerprint"], "generated_at": refusal["generated_at"],
+            }
+            self.assertFalse(server.run_deleted_devices_delete_job({**approval, "refusal_id": "wrong"}))
+            self.assertEqual(events, [])
+            self.assertIsNone(server.read_state()["deleted_devices_backup_refusal"])
+
+            self.assertFalse(server.run_deleted_devices_delete_job())
+            refusal = server.read_state()["deleted_devices_backup_refusal"]
+            approval.update(refusal_id=refusal["refusal_id"])
+            self.assertTrue(server.run_deleted_devices_delete_job(approval))
+            self.assertEqual(events, ["stop", "start"])
+            state = server.read_state()
+            self.assertTrue(state["deleted_devices_pending_confirmation"])
+            self.assertIsNone(state["deleted_devices_backup_refusal"])
+            self.assertIn("acknowledged for this cleanup attempt only", " ".join(state["last_details"]))
+
+    def test_deleted_devices_backup_acknowledgement_expires_with_policy_or_restart(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.configure_paths(server, Path(tmp))
+            server.OPTIONS_PATH.write_text(json.dumps({"require_fresh_backup": True, "create_ha_backup": False}))
+            self.write_device_registry_file(server.CONFIG_DIR / ".storage" / "core.device_registry",
+                                            deleted_devices=[{"id": "deleted-1"}])
+            server.latest_system_backup_status = lambda options=None: {
+                "available": True, "refusal_reason": "missing", "stale": True,
+                "max_age_hours": 24, "message": "No system Home Assistant backups found.",
+            }
+            server.core_stop = mock.Mock()
+            self.assertTrue(server.run_deleted_devices_preview_job())
+            self.assertFalse(server.run_deleted_devices_delete_job())
+            refusal = server.read_state()["deleted_devices_backup_refusal"]
+            approval = {"backup_ack": True, "refusal_id": refusal["refusal_id"],
+                        "fingerprint": refusal["fingerprint"], "generated_at": refusal["generated_at"]}
+            server.OPTIONS_PATH.write_text(json.dumps({"require_fresh_backup": True, "create_ha_backup": False,
+                                                       "backup_max_age_hours": 12}))
+            self.assertFalse(server.run_deleted_devices_delete_job(approval))
+            self.assertIn("acknowledgement changed", server.read_state()["last_message"])
+            server.core_stop.assert_not_called()
+
+            server.OPTIONS_PATH.write_text(json.dumps({"require_fresh_backup": True, "create_ha_backup": False}))
+            self.assertFalse(server.run_deleted_devices_delete_job())
+            self.assertIsNotNone(server.read_state()["deleted_devices_backup_refusal"])
+            server.context().operation_store.begin_repair()
+            self.assertIsNone(server.read_state()["deleted_devices_backup_refusal"])
+
+    def test_deleted_devices_web_command_passes_exact_backup_acknowledgement_to_job(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.configure_paths(server, Path(tmp))
+            approval = {"backup_ack": True, "refusal_id": "one-use-token",
+                        "fingerprint": "preview-fingerprint", "generated_at": "preview-time"}
+            scheduled = []
+            result = server.web.dispatch_command(server.context(), "deleted_devices_delete", {
+                "command_id": str(uuid.uuid4()),
+                "generation": server.read_state()["operation_generation"],
+                "payload": approval,
+            }, start_job=lambda target, *args, **kwargs: scheduled.append((target.__name__, args)) or True)
+            self.assertTrue(result["ok"])
+            self.assertEqual(scheduled, [("run_deleted_devices_delete_job", (approval,))])
+
+    def test_deleted_devices_web_backup_refusal_is_safe_and_can_continue(self):
+        server = load_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.configure_paths(server, Path(tmp))
+            server.OPTIONS_PATH.write_text(json.dumps({"require_fresh_backup": True, "create_ha_backup": False}))
+            self.write_device_registry_file(server.CONFIG_DIR / ".storage" / "core.device_registry",
+                                            deleted_devices=[{"id": "deleted-1"}])
+            server.latest_system_backup_status = lambda options=None: {
+                "available": True, "refusal_reason": "stale", "stale": True,
+                "max_age_hours": 24, "message": "Old system backup",
+            }
+            events = []
+            server.core_stop = lambda: events.append("stop")
+            server.core_start = lambda: events.append("start")
+            self.assertTrue(server.run_deleted_devices_preview_job())
+            with mock.patch.object(server.web, "start_background", side_effect=lambda task: task()):
+                def send(payload):
+                    return server.web.dispatch_command(server.context(), "deleted_devices_delete", {
+                        "command_id": str(uuid.uuid4()),
+                        "generation": server.read_state()["operation_generation"],
+                        "payload": payload,
+                    })
+
+                self.assertTrue(send({})["ok"])
+                state = server.read_state()
+                self.assertIsNone(state["active_operation"])
+                self.assertEqual(state["last_status"], "warning")
+                self.assertEqual(events, [])
+                self.assertIsNotNone(state["deleted_devices_backup_refusal"])
+                record = next(row for row in state["command_records"].values()
+                              if row["command"] == "deleted_devices_delete")
+                self.assertTrue(record["result"]["safe_terminal"])
+                refusal = state["deleted_devices_backup_refusal"]
+                self.assertTrue(send({"backup_ack": True, "refusal_id": refusal["refusal_id"],
+                                      "fingerprint": refusal["fingerprint"],
+                                      "generated_at": refusal["generated_at"]})["ok"])
+                self.assertEqual(events, ["stop", "start"])
+                self.assertTrue(server.read_state()["deleted_devices_pending_confirmation"])
+
     def test_deleted_devices_revalidates_after_backup_before_core_stop(self):
         server = load_server()
         with tempfile.TemporaryDirectory() as tmp:

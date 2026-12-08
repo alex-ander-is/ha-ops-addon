@@ -735,7 +735,7 @@ class DevHarnessContext(app_context.AppContext):
             self.write_state({"last_deleted_devices_command_id": command_id})
         return result
 
-    def run_deleted_devices_delete_job(self, lock_acquired=False):
+    def run_deleted_devices_delete_job(self, approval=None, lock_acquired=False):
         return self.harness_controller.run_job(self, "deleted_devices_delete", lock_acquired=lock_acquired)
 
     def run_deleted_devices_revert_job(self, lock_acquired=False):

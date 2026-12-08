@@ -362,6 +362,7 @@ SAVE_PUSH_RETRY_CLEAR_UPDATES = {
     "save_push_retry_commit": None,
 }
 DELETED_DEVICES_PREVIEW_CLEAR_UPDATES = {
+    "deleted_devices_backup_refusal": None,
     "last_deleted_devices_preview": "",
     "last_deleted_devices_rows": [],
     "last_deleted_devices_tree": None,
@@ -526,6 +527,7 @@ def default_state():
         "last_deleted_devices_entity_count": 0,
         "last_deleted_devices_fingerprint": None,
         "last_deleted_devices_generated_at": None,
+        "deleted_devices_backup_refusal": None,
         "last_deleted_devices_command_id": None,
         "last_retained_devices_preview": "",
         "last_retained_devices_rows": [],
@@ -792,7 +794,8 @@ class OperationStore:
         with self._condition:
             self._expire_retired_git_authority()
             # A restart expires the warning; no consent survives process recovery.
-            write_state(self.path, {"apply_backup_refusal": None, "preview_backup_refusal": None, "preview_backup_check": None})
+            write_state(self.path, {"apply_backup_refusal": None, "preview_backup_refusal": None, "preview_backup_check": None,
+                                    "deleted_devices_backup_refusal": None})
             self._readiness_generation += 1
             self._readiness = READINESS_RUNNING
             self._blocked_message = ""
