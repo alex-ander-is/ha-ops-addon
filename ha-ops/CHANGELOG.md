@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.14
+
+- Show a warning with Retry after backup and Acknowledge & Proceed actions when the backup freshness gate refuses deleted registry cleanup.
+- Bind acknowledgement to one preview, backup policy, and one attempt; recheck the registry and backup status before stopping Home Assistant Core.
+- Keep the preview usable after a pre-Core backup refusal instead of requiring manual recovery.
+
 ## 3.0.13
 
 - Group HACS entity entries under the HACS device when their config entry and identifier match uniquely.
