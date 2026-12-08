@@ -2,6 +2,11 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.13
+
+- Group HACS entity entries under the HACS device when their config entry and identifier match uniquely.
+- Label this inferred relationship in the preview and keep ambiguous matches separate.
+
 ## 3.0.12
 
 Clarify historical device names in deleted registry preview
