@@ -137,3 +137,19 @@ with consistent appearance and accessibility across light and shadow roots.
 
 Historical process-trial results remain in `docs/native-mvp-progress.md`.
 The adopted defaults now live in the global rules; no local trial is active.
+
+## GitHub Release completion
+
+A release request includes the GitHub Release record, not only the Git tag.
+After both exact-tag CI workflows pass, `Publish GitHub Release` publishes the
+matching section from `ha-ops/CHANGELOG.md` at that tag. It verifies the remote
+annotated tag, commit and App version before writing and never creates or moves
+a tag. Existing published notes are checked, not silently overwritten.
+
+`./publish-release tag` and `resume` wait for that published record before
+reporting success. On failure, inspect the workflow and the exact Release before
+retrying; never blindly repeat a publication with an unknown outcome. Verify the
+Release URL, body, non-draft status and Latest designation at delivery. Tooling-only
+changes require no new App version. Historical backfill uses existing remote
+tags only, oldest first; publication dates cannot be backdated. Preserve the
+original tag/commit dates explicitly and keep existing history intact.

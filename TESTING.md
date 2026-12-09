@@ -464,7 +464,7 @@ overlap development with separate owned roots.
 | Native workflow | `test_native_only.py`, `test_native_transition.py`, `test_native_history.py`, `test_native_apply.py`, `test_native_save.py`, `test_native_auth.py`, `test_native_git.py`, `test_native_scope.py`, `test_native_metadata.py`, `test_native_preview.py`, `test_native_workflow.py` | `native-files` | Select affected real-Git/filesystem/recovery guarantees |
 | Native sizes and large files | `test_native_sizes.py`, `test_native_large_files.py` | `native-files` | File boundaries, two 6 MiB Save/Apply/restart/rollback, review limits, growth and cleanup |
 | Native UI logic | `test_native_ui.py` | `node` | Production UI methods; rendered evidence remains separate |
-| Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py` | `native-files` and `node` | Metadata, local proof reuse and publication guards |
+| Release safeguards | `test_release_readiness.py`, `test_pre_push_hook.py`, `test_release_script.py`, `test_github_release.py` | `native-files` and `node` | Metadata, local proof reuse and publication guards |
 | Development prerequisites | `test_preflight.py` | `python` | Inert preflight and protected-runner contracts |
 
 Select exact files/nodeids or a behavior expression through the existing runner:
@@ -803,3 +803,19 @@ Local developer checks passed the two reproductions and nearest guards/positive
 controls (logs retained outside release inputs). Final independent delta reviews
 remain pending. Collection is 1,368 items, including 127 transition items; these
 are inventory figures, not a quality claim or an executed full run.
+
+## GitHub Release completion
+
+A release request includes the GitHub Release record, not only the Git tag.
+After both exact-tag CI workflows pass, `Publish GitHub Release` publishes the
+matching section from `ha-ops/CHANGELOG.md` at that tag. It verifies the remote
+annotated tag, commit and App version before writing and never creates or moves
+a tag. Existing published notes are checked, not silently overwritten.
+
+`./publish-release tag` and `resume` wait for that published record before
+reporting success. On failure, inspect the workflow and the exact Release before
+retrying; never blindly repeat a publication with an unknown outcome. Verify the
+Release URL, body, non-draft status and Latest designation at delivery. Tooling-only
+changes require no new App version. Historical backfill uses existing remote
+tags only, oldest first; publication dates cannot be backdated. Preserve the
+original tag/commit dates explicitly and keep existing history intact.

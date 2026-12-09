@@ -25,7 +25,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py"):
+        for name in ("release", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py"):
             shutil.copy2(ROOT / name, self.repo / name)
         hooks = self.repo / ".githooks"
         hooks.mkdir()
@@ -55,6 +55,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.bin / "git").write_text("#!/Library/Developer/CommandLineTools/usr/bin/python3\nimport json,os,subprocess,sys\nfrom pathlib import Path\nargs=sys.argv[1:]; state=Path(os.environ['REMOTE_STATE'])\nif args[0]=='ls-remote':\n refs=json.loads(state.read_text())\n requested=[arg for arg in args if arg.startswith('refs/')]\n if not requested: requested=['refs/heads/main'] if '--heads' in args else []\n for ref in requested:\n  if ref in refs: print(refs[ref]+'\\t'+ref)\n sys.exit(0)\nif args[0]=='push':\n with open(os.environ['PUSH_LOG'],'a') as log:log.write(' '.join(args)+'\\n')\n local,remote=args[-1].split(':'); refs=json.loads(state.read_text())\n refs[remote]=subprocess.check_output(['/usr/bin/git','rev-parse',local],text=True).strip()\n if remote.startswith('refs/tags/'):\n  refs[remote+'^{}']=subprocess.check_output(['/usr/bin/git','rev-parse',local+'^{}'],text=True).strip()\n state.write_text(json.dumps(refs));sys.exit(0)\nos.execv('/usr/bin/git',['/usr/bin/git',*args])\n".replace("/Library/Developer/CommandLineTools/usr/bin/python3", sys.executable).replace("'/usr/bin/git'", repr(shutil.which("git"))))
         (self.bin / "python3").write_text(
             '#!/bin/sh\n'
+            'if [ "$1" = release-github.py ]; then exit "${RELEASE_EXIT:-0}"; fi\n'
             'if [ "$1" = release-ci.py ]; then\n'
             '  [ "$CI_GREEN" = yes ] || { echo "CI not verified" >&2; exit 1; }\n'
             '  while [ $# -gt 0 ]; do if [ "$1" = --status-file ]; then shift; printf \'%s\\n\' \'{"status":"green","runs":[]}\' > "$1"; fi; shift; done\n'
@@ -281,6 +282,7 @@ class PublisherProofTests(unittest.TestCase):
         )
         (self.bin / 'python3').write_text(
             '#!/bin/sh\n'
+            'if [ "$1" = release-github.py ]; then exit "${RELEASE_EXIT:-0}"; fi\n'
             'case "$1" in *release-ci.py) state=green; [ "$CI_GREEN" = yes ] || state=failed; [ "$CI_GREEN" != pending ] || state=pending; while [ $# -gt 0 ]; do if [ "$1" = --status-file ]; then shift; printf \'{"status":"%s","runs":[]}\\n\' "$state" > "$1"; fi; shift; done; [ "$state" = green ]; exit $?;; esac\n'
             'if [ "$1" = -m ]; then\n'
             '  printf "%s\\n" "$*" >> "$SUITE_LOG"\n'

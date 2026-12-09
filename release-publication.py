@@ -178,6 +178,12 @@ class Publication:
             raise Blocked('CI is not verified; inspect linked runs and resume')
         if not self.reconcile():
             raise Blocked('remote target disappeared while waiting')
+        if self.state['phase'] == 'tag':
+            verified = self.command(['python3', 'release-github.py', 'verify', self.state['ref'][10:],
+                                     self.state['sha'], '--timeout', str(min(1800, self.remaining()))],
+                                    transport=True, stream=True)
+            if verified:
+                raise Blocked('GitHub Release is not verified; inspect the publication workflow and resume')
         self.save('green', ci=ci)
 
     def execute(self, phase, retry):
