@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.16
+
+- Allow a fresh deleted-registry Check after a prewrite backup refusal even when Home Assistant registry files changed.
+- Discard the historical preview and acknowledgement state, then rebuild the preview from current registry contents.
+- Preserve registry freshness checks before deletion and cover recovery with real file changes and the actual browser harness path.
+
 ## 3.0.15
 
 - Release the interface after completed preparation failures while keeping unsafe continuations gated.
