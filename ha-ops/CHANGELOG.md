@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.15
+
+- Release the interface after completed preparation failures while keeping unsafe continuations gated.
+- Settle interrupted read-only commands without retaining a false running state or recovery block.
+- Recover the known legacy deleted-registry backup refusal only after verifying unchanged registries and absent competing recovery evidence; require a fresh Check.
+
 ## 3.0.14
 
 - Show a warning with Retry after backup and Acknowledge & Proceed actions when the backup freshness gate refuses deleted registry cleanup.
