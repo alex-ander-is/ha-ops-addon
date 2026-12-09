@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -179,20 +180,82 @@ class AppContext:
         )
 
     def repair_startup_state(self):
-        self.operation_store.begin_repair()
         try:
+            legacy_released = self._reconcile_legacy_prewrite_failure()
+            self.operation_store.begin_repair()
             fence = self.operation_store.reconcile_startup_fence()
             if fence and fence.get("command") == "native_save":
                 self.native_workflow.save.clear_review()
             if fence and fence.get("command") == "native_apply":
                 self.native_workflow.apply.clear_review()
-            result = self.read_state() if fence else self._repair_startup_state_locked()
+            result = self.read_state() if fence or legacy_released else self._repair_startup_state_locked()
             self.operation_store.mark_repaired()
             return result
         except Exception as exc:
             self.operation_store.mark_blocked(exc)
             raise
 
+
+    def _reconcile_legacy_prewrite_failure(self):
+        """Qualify the old pre-Core refusal without replaying any user intention."""
+        current = self.operation_store.read_state(hydrate_diffs=False)
+        operation = current.get("active_operation")
+        records = current.get("command_records")
+        if not isinstance(operation, dict) or not isinstance(records, dict):
+            return False
+        record = records.get(operation.get("command_id"))
+        if (not state_store.owns_command(operation, record, operation.get("command_id"))
+                or operation.get("command") != "deleted_devices_delete"
+                or operation.get("phase") != "recovery_required"
+                or record.get("status") != "terminal"):
+            return False
+        result = record.get("result")
+        message = current.get("last_message")
+        if (not isinstance(result, dict) or result.get("ok") is not False
+                or result.get("status") != "error" or result.get("message") != message
+                or current.get("last_status") != "error" or current.get("last_action") != "deleted_devices_delete"
+                or not isinstance(message, str)
+                or not re.fullmatch(r"No fresh system backup found within [1-9][0-9]* hour\(s\): [^\n]+", message)
+                or current.get("last_details") != ["Deleting deleted devices and entities.", message]):
+            return False
+        absent_fields = {
+            "deleted_devices_pending_confirmation", "deleted_devices_rollback_path", "deleted_devices_rollback_format",
+            "deleted_devices_rollback_fingerprint", "deleted_devices_applied_fingerprint",
+            "deleted_devices_pending_device_count", "deleted_devices_pending_entity_count", "deleted_devices_recovery_phase"}
+        if not absent_fields <= current.keys():
+            return False
+        fingerprint = current.get("last_deleted_devices_fingerprint")
+        counts = [current.get(key) for key in ("last_deleted_devices_count", "last_deleted_devices_device_count", "last_deleted_devices_entity_count")]
+        if (not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                or any(type(value) is not int or value < 0 for value in counts)
+                or counts[0] <= 0 or counts[0] != counts[1] + counts[2]
+                or any(current.get(key) for key in (
+                    "deleted_devices_pending_confirmation", "deleted_devices_rollback_path", "deleted_devices_rollback_format",
+                    "deleted_devices_rollback_fingerprint", "deleted_devices_applied_fingerprint",
+                    "deleted_devices_pending_device_count", "deleted_devices_pending_entity_count", "deleted_devices_pending_tree",
+                    "deleted_devices_pending_tree_error", "deleted_devices_backup_refusal", "save_push_retry_pending"))
+                or current.get(state_store.DOCKER_PRUNE_FENCE_KEY) is not None
+                or current.get("deleted_devices_recovery_phase") != state_store.DELETED_DEVICES_RECOVERY_NONE
+                or any(not isinstance(value, dict) or value.get("status") in {"accepted", "running", "failed_unknown"}
+                       for value in records.values())):
+            return False
+        try:
+            options = self.load_options()
+            if (not self.option_bool(options, "require_fresh_backup", True)
+                    or self.option_bool(options, "create_ha_backup", True)):
+                return False
+            rollback = registry_cleanup.rollback_dir(self.work_dir)
+            def artifacts_absent():
+                # Rechecked under the store lock after all external observations.
+                return not rollback.is_symlink() and (not rollback.exists()
+                    or rollback.is_dir() and not any(rollback.iterdir()))
+            if not artifacts_absent():
+                return False
+            if self.device_registry_fingerprint() != fingerprint or self.core_disposition() != "running":
+                return False
+            return self.operation_store.settle_legacy_prewrite(current, artifacts_absent)
+        except Exception:
+            return False
 
     def _repair_startup_state_locked(self):
         state = self.read_state()

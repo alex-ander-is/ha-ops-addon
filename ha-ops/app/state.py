@@ -49,6 +49,19 @@ EFFECTFUL_COMMANDS = frozenset({
 EFFECTFUL_COMMANDS = EFFECTFUL_COMMANDS - RETIRED_GIT_COMMANDS
 
 
+def owns_command(operation, record, command_id):
+    """Only exact durable identity may settle a reservation."""
+    return (isinstance(operation, dict) and isinstance(record, dict)
+            and isinstance(command_id, str) and operation.get("command_id") == command_id
+            and record.get("command_id") == command_id
+            and operation.get("command") == record.get("command")
+            and type(record.get("generation")) is int
+            and record["generation"] >= 0
+            and type(operation.get("accepted_generation")) is int
+            and operation["accepted_generation"] == record["generation"]
+            and operation.get("phase") in {"accepted", "dispatching", "recovery_required"})
+
+
 def active_operation_blocks(state, action=None):
     operation = state.get(ACTIVE_OPERATION_KEY)
     if not operation:
@@ -853,6 +866,24 @@ class OperationStore:
             self._condition.notify_all()
             return self.readiness_snapshot()
 
+    def settle_legacy_prewrite(self, expected, validate_artifacts):
+        with self._condition:
+            current = read_state(self.path, hydrate_diffs=False)
+            if current != expected or not validate_artifacts():
+                return False
+            operation = current[ACTIVE_OPERATION_KEY]
+            records = dict(current["command_records"])
+            record = records[operation["command_id"]]
+            records[operation["command_id"]] = {**record, "result": {
+                **record["result"], "safe_terminal": True, "recovered_prewrite": True}}
+            current.update(DELETED_DEVICES_PREVIEW_CLEAR_UPDATES)
+            current.update(command_records=records, active_operation=None,
+                           state_revision=int(current.get("state_revision") or 0) + 1)
+            _replace_state(self.path, current)
+            self._change_sequence += 1
+            self._condition.notify_all()
+            return True
+
     def reconcile_startup_fence(self):
         """Preserve uncertainty before any generic startup repair can clear it."""
         with self._condition:
@@ -866,6 +897,18 @@ class OperationStore:
                     "command": "unknown", "command_id": None, "phase": "recovery_required",
                     "message": "Operation evidence is invalid; review state manually before another mutation.",
                 }
+            elif (operation.get("command") in STATE_ONLY_COMMANDS
+                  and owns_command(operation, records.get(operation.get("command_id")), operation.get("command_id"))
+                  and records[operation["command_id"]].get("status") in {"accepted", "running", "failed_unknown", "terminal"}):
+                command_id = operation["command_id"]
+                record = records[command_id]
+                if record["status"] != "terminal":
+                    records[command_id] = {**record, "status": "terminal", "result": {
+                        "ok": False, "message": "Interrupted state-only command; refresh and retry."}}
+                    if current.get("last_status") == "running" and current.get("last_action") == operation["command"]:
+                        current.update(last_status="interrupted", last_message=records[command_id]["result"]["message"])
+                current["command_records"] = records
+                current[ACTIVE_OPERATION_KEY] = None
             elif (
                 operation.get("command") in {"preview", "save_preview"}
                 and operation.get("phase") == "recovery_required"
@@ -878,6 +921,8 @@ class OperationStore:
             ):
                 current[ACTIVE_OPERATION_KEY] = None
                 current.update(ALL_PREVIEW_CLEAR_UPDATES)
+            elif operation.get("command") in STATE_ONLY_COMMANDS:
+                current[ACTIVE_OPERATION_KEY] = {**operation, "phase": "recovery_required"}
             elif operation.get("command") in {"native_save", "native_apply"}:
                 current[ACTIVE_OPERATION_KEY] = {**operation, "phase": "recovery_required",
                     "message": ("Native Apply interrupted; explicitly Inspect Apply. No automatic live writes or rollback."
@@ -1103,8 +1148,9 @@ class OperationStore:
             current = read_state(self.path, hydrate_diffs=False)
             records = dict(current.get("command_records") or {})
             record = records.get(str(command_id))
-            if record is None:
+            if not isinstance(record, dict):
                 return None
+            previous_status = record.get("status")
             if status == "terminal" and record.get("command") == "preview" and isinstance(result, dict):
                 result = dict(result)
                 binding = result.pop("preview_terminal_binding", None)
@@ -1159,6 +1205,12 @@ class OperationStore:
                           and (current.get("preview_backup_check") or {}).get("generation") == current.get("operation_generation")):
                         current["preview_backup_refusal"] = result["preview_backup_refusal"]
                         current[ACTIVE_OPERATION_KEY] = None
+                    elif record.get("command") in STATE_ONLY_COMMANDS:
+                        if (owns_command(operation, record, str(command_id))
+                                and current.get("operation_generation") == record.get("generation")):
+                            current[ACTIVE_OPERATION_KEY] = None
+                        else:
+                            current[ACTIVE_OPERATION_KEY] = {**operation, "phase": "recovery_required"}
                     elif operation.get("phase") == "accepted" or isinstance(result, dict) and (
                         result.get("ok") is True or result.get("safe_terminal") is True
                     ):
@@ -1168,6 +1220,17 @@ class OperationStore:
                             **operation, "phase": "recovery_required",
                             "message": "Operation outcome is uncertain; inspect affected state before acknowledgement.",
                         }
+            if (status == "terminal" and record.get("command") in STATE_ONLY_COMMANDS
+                    and record.get("command_id") == str(command_id)
+                    and previous_status == "running"
+                    and not any(key != str(command_id) and isinstance(other, dict)
+                                and other.get("status") in {"accepted", "running", "failed_unknown"}
+                                for key, other in records.items())
+                    and current.get("last_status") == "running"
+                    and current.get("last_action") == record.get("command")
+                    and (not operation or owns_command(operation, record, str(command_id)))):
+                current.update(last_status="success" if isinstance(result, dict) and result.get("ok") is True else "error",
+                               last_message=str((result or {}).get("message", "Preparation interrupted; refresh and retry.")))
             current["state_revision"] = int(current.get("state_revision") or 0) + 1
             _replace_state(self.path, current)
             self._change_sequence += 1

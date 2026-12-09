@@ -4875,6 +4875,171 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(record["result"]["ok"])
             self.assertEqual(record["result"]["message"], result["message"])
 
+    def test_prewrite_background_errors_release_and_preserve_diagnostics(self):
+        server = load_server()
+        for action in ("disk_usage", "deleted_devices_preview", "retained_devices_preview"):
+            for raises in (False, True):
+                with self.subTest(action=action, raises=raises), tempfile.TemporaryDirectory() as tmp:
+                    self.configure_paths(server, Path(tmp))
+                    ctx=server.context(); command_id=str(uuid.uuid4())
+                    generation=ctx.read_state()["operation_generation"]
+                    ctx.operation_store.claim_command(command_id, action, generation, {})
+                    def target(lock_acquired=False, **kwargs):
+                        try:
+                            ctx.write_state(dict(last_action=action, last_status="running", last_message="working"))
+                            if raises:
+                                raise RuntimeError("fixture exception")
+                            ctx.write_state(dict(last_action=action, last_status="error", last_message="fixture refusal"))
+                            return False
+                        finally:
+                            if lock_acquired: ctx.run_lock.release()
+                    target.__name__="run_" + action + "_job"
+                    def run(worker, *args, **kwargs):
+                        try: worker(*args, **kwargs)
+                        except RuntimeError: pass
+                    with mock.patch.object(server.web, "start_background", run):
+                        self.assertTrue(server.web.start_reserved_background(ctx, target, command_id=command_id))
+                    current=ctx.read_state()
+                    self.assertIsNone(current["active_operation"])
+                    self.assertEqual(current["last_status"], "error")
+                    self.assertEqual(current["last_message"], "fixture exception" if raises else "fixture refusal")
+                    self.assertEqual(current["command_records"][command_id]["status"], "terminal")
+                    self.assertTrue(ctx.operation_store.claim_command(str(uuid.uuid4()), action, current["operation_generation"], {})[0])
+
+    def test_prewrite_real_worker_exit_settles_after_preview_generation_advance(self):
+        server=load_server()
+        for action in ("deleted_devices_preview", "retained_devices_preview"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                self.configure_paths(server, Path(tmp)); ctx=server.context()
+                command_id=str(uuid.uuid4()); generation=ctx.read_state()["operation_generation"]
+                ctx.operation_store.claim_command(command_id, action, generation, {})
+                def fail(): raise SystemExit("injected read-thread exit")
+                setattr(ctx, "build_" + action, fail)
+                def run(worker, *args, **kwargs):
+                    with self.assertRaises(SystemExit): worker(*args, **kwargs)
+                with mock.patch.object(server.web, "start_background", run):
+                    server.web.start_reserved_background(ctx, getattr(ctx, "run_" + action + "_job"), command_id=command_id)
+                current=ctx.read_state()
+                self.assertGreater(current["operation_generation"], generation)
+                self.assertEqual(current["last_status"], "error")
+                self.assertEqual(current["last_message"], "injected read-thread exit")
+                self.assertEqual(current["command_records"][command_id]["status"], "terminal")
+                # A duplicate late completion cannot replace newer same-action diagnostics.
+                ctx.write_state(dict(last_action=action, last_status="running", last_message="newer preparation"))
+                ctx.operation_store.update_command(command_id, "terminal", dict(ok=False, message="late stale result"))
+                self.assertEqual(ctx.read_state()["last_message"], "newer preparation")
+
+    def test_prewrite_terminal_settlement_exact_ownership(self):
+        server = load_server()
+        for command in sorted(server.app_context.state_store.STATE_ONLY_COMMANDS | {"native_save", "deleted_devices_delete"}):
+            for mismatch in (None, "command", "accepted_generation", "command_id"):
+                with self.subTest(command=command, mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                    self.configure_paths(server, Path(tmp))
+                    ctx = server.context()
+                    store = ctx.operation_store
+                    command_id = str(uuid.uuid4())
+                    generation = ctx.read_state()["operation_generation"]
+                    record = dict(command_id=command_id, command=command, generation=generation, status="running")
+                    operation = dict(command_id=command_id, command=command, accepted_generation=generation, phase="dispatching")
+                    if mismatch:
+                        operation[mismatch] = generation + 1 if mismatch == "accepted_generation" else "other"
+                    ctx.write_state(dict(command_records={command_id:record}, active_operation=operation,
+                                         last_action=command, last_status="running"))
+                    error = dict(ok=False, status="error", message="fixture preparation failure")
+                    store.update_command(command_id, "terminal", error)
+                    current = ctx.read_state()
+                    released = command in server.app_context.state_store.STATE_ONLY_COMMANDS and mismatch is None
+                    self.assertEqual(current["active_operation"] is None, released)
+                    self.assertEqual(current["command_records"][command_id]["result"], error)
+                    if released:
+                        self.assertEqual(current["last_status"], "error")
+
+    def test_prewrite_startup_settles_only_exact_interrupted_owner(self):
+        server = load_server()
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                self.configure_paths(server, Path(tmp))
+                ctx = server.context()
+                command_id = str(uuid.uuid4())
+                generation = ctx.read_state()["operation_generation"]
+                ctx.write_state(dict(last_action="disk_usage", last_status="running", command_records={command_id:dict(
+                    command_id=command_id, command="disk_usage", generation=generation, status="running")},
+                    active_operation=dict(command_id=command_id, command="disk_usage", phase="dispatching",
+                                          accepted_generation=generation + int(mismatch))))
+                ctx.operation_store.begin_repair()
+                fence = ctx.operation_store.reconcile_startup_fence()
+                ctx.operation_store.mark_repaired()
+                self.assertEqual(fence is None, not mismatch)
+                if not mismatch:
+                    self.assertEqual(ctx.read_state()["last_status"], "interrupted")
+                    self.assertEqual(ctx.read_state()["command_records"][command_id]["status"], "terminal")
+
+    def test_legacy_prewrite_refusal_reconciliation_is_read_only_and_fails_closed(self):
+        server = load_server()
+        for defect in (None, "fingerprint", "core", "details", "artifact", "pending", "generation", "raced", "missing", "symlink", "orphan", "invalid_manifest", "raced_artifact", "docker_fence", "docker_empty_object", "docker_empty_list", "docker_false", "docker_zero", "docker_empty_string", "docker_corrupt"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.configure_paths(server, root)
+                ctx = server.context()
+                command_id = str(uuid.uuid4())
+                message = "No fresh system backup found within 24 hour(s): No system Home Assistant backups found."
+                generation = ctx.read_state()["operation_generation"]
+                ctx.write_state(dict(last_status="error", last_action="deleted_devices_delete", last_message=message,
+                    last_details=["Deleting deleted devices and entities.", message],
+                    last_deleted_devices_fingerprint="a"*64, last_deleted_devices_count=2,
+                    last_deleted_devices_device_count=1, last_deleted_devices_entity_count=1,
+                    last_deleted_devices_generated_at="fixture", command_records={command_id:dict(command_id=command_id,
+                    command="deleted_devices_delete", generation=generation, status="terminal",
+                    result=dict(ok=False, status="error", message=message))}, active_operation=dict(command_id=command_id,
+                    command="deleted_devices_delete", accepted_generation=generation, phase="recovery_required")))
+                ctx.load_options = lambda: dict(require_fresh_backup=True, create_ha_backup=False)
+                def observe_core():
+                    if defect == "raced_artifact":
+                        path=ctx.work_dir/"deleted-devices-rollback"; path.mkdir(); (path/"unknown.snapshot").write_text("new evidence")
+                    return "stopped" if defect == "core" else "running"
+                ctx.core_disposition = observe_core
+                corrupt_docker_values = {"docker_empty_object": {}, "docker_empty_list": [], "docker_false": False,
+                    "docker_zero": 0, "docker_empty_string": "", "docker_corrupt": {"unknown": "recovery"}}
+                if defect in corrupt_docker_values:
+                    ctx.write_state({"docker_build_cache_prune_fence": corrupt_docker_values[defect]})
+                if defect == "docker_fence":
+                    ctx.write_state({"docker_build_cache_prune_fence": {"schema":1,"operation_id":str(uuid.uuid4()),"phase":"resolution_required","accepted_at":"2026-12-09T08:00:00+00:00"}})
+                if defect == "symlink":
+                    (ctx.work_dir/"deleted-devices-rollback").symlink_to(root/"missing")
+                if defect in {"orphan", "invalid_manifest"}:
+                    path=ctx.work_dir/"deleted-devices-rollback"; path.mkdir(); (path/("core.device_registry.snapshot" if defect == "orphan" else "rollback-manifest-v1.json")).write_text("invalid")
+                def fingerprint():
+                    if defect == "raced":
+                        ctx.write_state(dict(last_message="concurrent newer observation"))
+                    return "b"*64 if defect == "fingerprint" else "a"*64
+                ctx.device_registry_fingerprint = fingerprint
+                if defect == "details": ctx.write_state(dict(last_details=["Stopping Core", message]))
+                if defect == "pending": ctx.write_state(dict(deleted_devices_pending_confirmation=True))
+                if defect == "generation":
+                    op=ctx.read_state()["active_operation"]; op["accepted_generation"] += 1
+                    ctx.write_state(dict(active_operation=op))
+                if defect == "artifact":
+                    path=ctx.work_dir/"deleted-devices-rollback"; path.mkdir(); (path/"unknown.snapshot").write_text("unknown")
+                if defect == "missing":
+                    raw=json.loads(ctx.state_path.read_text()); raw.pop("deleted_devices_rollback_path"); ctx.state_path.write_text(json.dumps(raw))
+                ctx.core_start = mock.Mock(side_effect=AssertionError("no lifecycle effects"))
+                ctx.restore_deleted_devices_rollback = mock.Mock(side_effect=AssertionError("no registry effects"))
+                ctx._repair_startup_state_locked = mock.Mock(side_effect=AssertionError("no generic repair"))
+                ctx.repair_startup_state()
+                current=ctx.read_state()
+                self.assertEqual(current["active_operation"] is None, defect is None, defect)
+                ctx.core_start.assert_not_called(); ctx.restore_deleted_devices_rollback.assert_not_called()
+                if defect is None:
+                    self.assertEqual(current["last_message"], message)
+                    self.assertFalse(current["command_records"][command_id]["result"]["ok"])
+                    self.assertTrue(current["command_records"][command_id]["result"]["recovered_prewrite"])
+                    self.assertEqual(current["last_deleted_devices_count"], 0)
+                    self.assertIsNone(current["deleted_devices_backup_refusal"])
+                    self.assertFalse(ctx._reconcile_legacy_prewrite_failure())
+                    accepted, _record=ctx.operation_store.claim_command(str(uuid.uuid4()), "deleted_devices_preview",
+                        current["operation_generation"], {})
+                    self.assertTrue(accepted)
+
     def test_restart_marks_unresolved_durable_command_failed_unknown(self):
         server = load_server()
         with tempfile.TemporaryDirectory() as tmp:
