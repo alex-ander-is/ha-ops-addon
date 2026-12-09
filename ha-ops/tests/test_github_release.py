@@ -40,6 +40,19 @@ class GitHubReleaseTests(unittest.TestCase):
             with self.assertRaises(TimeoutError): MODULE.publish('3.0.15', 'a' * 40, 'Notes')
             self.assertEqual(api.call_count, 2)
 
+    def test_delayed_readback_retries_only_get_and_stays_bounded(self):
+        for responses, clock, success in (
+                ([None, self.release(), None, self.release()], [0, 0], True),
+                ([None, self.release(), None, None], [0, 0, 1], False)):
+            with self.subTest(success=success), patch.object(MODULE, 'request', side_effect=responses) as api, patch.object(MODULE.time, 'monotonic', side_effect=clock), patch.object(MODULE.time, 'sleep'):
+                if success:
+                    MODULE.publish('3.0.15', 'a' * 40, 'Notes', readback_timeout=0.5)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        MODULE.publish('3.0.15', 'a' * 40, 'Notes', readback_timeout=0.5)
+                self.assertEqual(api.call_count, 4)
+                self.assertEqual(sum(call.args[0] == '/releases' for call in api.call_args_list), 1)
+
     def test_notes_are_tag_bound_and_relative_links_resolve(self):
         sha='a' * 40
         refs=f"{'b' * 40}\trefs/tags/3.0.15\n{sha}\trefs/tags/3.0.15^{{}}"

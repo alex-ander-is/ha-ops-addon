@@ -75,7 +75,16 @@ def check_release(release, tag, notes):
     return True
 
 
-def publish(tag, sha, notes):
+def wait_for_release(tag, notes, timeout):
+    deadline = time.monotonic() + timeout
+    while not check_release(request('/releases/tags/' + tag), tag, notes):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('GitHub Release missing; inspect the Publish GitHub Release workflow and resume')
+        time.sleep(min(5, remaining))
+
+
+def publish(tag, sha, notes, readback_timeout=120):
     existing = request('/releases/tags/' + tag)
     if check_release(existing, tag, notes):
         print('GitHub Release already verified: ' + tag)
@@ -86,8 +95,7 @@ def publish(tag, sha, notes):
     # Never blindly retry a POST with an uncertain result. A rerun first reads
     # the exact tag Release above and verifies it before considering a write.
     request('/releases', payload)
-    if not check_release(request('/releases/tags/' + tag), tag, notes):
-        raise ValueError('Published Release was not readable; inspect before retrying')
+    wait_for_release(tag, notes, readback_timeout)
     print('GitHub Release published and verified: ' + tag)
 
 
@@ -119,14 +127,9 @@ def main():
             return
         if status['status'] != 'green':
             raise ValueError('Exact-tag CI is not green; no Release published')
-        publish(args.tag, args.sha, notes)
+        publish(args.tag, args.sha, notes, args.timeout)
     else:
-        deadline = time.monotonic() + args.timeout
-        while not check_release(request('/releases/tags/' + args.tag), args.tag, notes):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('GitHub Release missing; inspect the Publish GitHub Release workflow and resume')
-            time.sleep(min(5, remaining))
+        wait_for_release(args.tag, notes, args.timeout)
         print('GitHub Release verified: ' + args.tag)
 
 
