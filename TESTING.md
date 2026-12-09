@@ -819,3 +819,26 @@ Release URL, body, non-draft status and Latest designation at delivery. Tooling-
 changes require no new App version. Historical backfill uses existing remote
 tags only, oldest first; publication dates cannot be backdated. Preserve the
 original tag/commit dates explicitly and keep existing history intact.
+
+
+## Changed registries after a legacy prewrite refusal
+
+The server regression `test_changed_registry_prewrite_recovery_rebuilds_real_current_preview`
+uses actual device/entity JSON files, production startup recovery and production Check.
+It covers active-entry/format changes and replaced deleted membership separately,
+plus discarded historical authority, repeat startup and zero recovery effects.
+Existing stale-preview deletion and one-use backup acknowledgement guards remain
+required affected proofs; availability recovery does not change those boundaries.
+
+For rendered evidence, POST `/__dev_harness__/prewrite-refusal-scenario` with
+`mode=active`, `deleted` or `both` in the disposable local harness. The fixture
+prepares an old real preview, persists the exact historical terminal refusal,
+changes the registry files, then runs actual startup repair. Its response reports
+historical/current counts and fingerprints, expired old preview, preserved error,
+unchanged registry bytes during repair, and Supervisor calls. Only this fixture
+enables the fake read-only Core-running response; lifecycle/backup POST calls
+remain forbidden. `real_registry_preview_fixture` makes the next UI Check use
+the production job. Expect the old count of two to become four for `both` or
+`deleted`; Check is available before it runs, and Delete/Acknowledge has no
+inherited authority. Verify the fresh current-data tree and reload behavior via
+Shared Playwright MCP. No live HA or production endpoint is involved.

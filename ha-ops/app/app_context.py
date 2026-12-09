@@ -251,7 +251,9 @@ class AppContext:
                     or rollback.is_dir() and not any(rollback.iterdir()))
             if not artifacts_absent():
                 return False
-            if self.device_registry_fingerprint() != fingerprint or self.core_disposition() != "running":
+            # Historical preview freshness grants no authority here: it is discarded.
+            # Only a new Check can prepare current registry data for a later delete.
+            if self.core_disposition() != "running":
                 return False
             return self.operation_store.settle_legacy_prewrite(current, artifacts_absent)
         except Exception:

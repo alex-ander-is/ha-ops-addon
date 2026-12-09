@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 import supervisor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -146,12 +147,15 @@ class FakeSupervisor:
         self.calls = []
         self.core_check_failures = 0
         self.allow_native_validation = False
+        self.allow_prewrite_core_observation = False
 
     def call(self, method, path, payload=None, timeout=None):
         method = str(method or "GET").upper()
         path = str(path or "")
         record = {"method": method, "path": path, "payload": payload, "timeout": timeout}
         self.calls.append(record)
+        if self.allow_prewrite_core_observation and (method, path) == ("GET", "/core/api/core/state"):
+            return {"state": "RUNNING"}
         if path == "/core/check" and self.core_check_failures:
             self.core_check_failures -= 1
             return {"result":"error", "message":"Fixture forced validation failure"}
@@ -777,7 +781,65 @@ class DevHarnessContext(app_context.AppContext):
             return payload
         return None
 
+    def seed_changed_registry_prewrite_refusal(self, mode):
+        if mode not in {"active", "deleted", "both"}:
+            raise ValueError("Unknown changed registry fixture mode")
+        self.real_registry_preview_fixture = True
+        self.fake_supervisor.allow_prewrite_core_observation = True
+        options = self.load_options()
+        options.update(require_fresh_backup=True, create_ha_backup=False)
+        self.options_path.write_text(json.dumps(options))
+        storage = self.config_dir / ".storage"
+        storage.mkdir(parents=True, exist_ok=True)
+        device_path = storage / "core.device_registry"
+        entity_path = storage / "core.entity_registry"
+        devices = {"version": 1, "data": {"devices": [{"id": "active-device", "name": "Active before refusal"}],
+            "deleted_devices": [{"id": "old-deleted-device", "name": "Old removed device"}]}}
+        entities = {"version": 1, "data": {"entities": [{"id": "active-entity", "entity_id": "sensor.active", "name": "Before refusal"}],
+            "deleted_entities": [{"id": "old-deleted-entity", "entity_id": "sensor.old_removed"}]}}
+        device_path.write_text(json.dumps(devices))
+        entity_path.write_text(json.dumps(entities))
+        if not super().run_deleted_devices_preview_job():
+            raise RuntimeError("Historical real registry Check failed")
+        historical = self.read_state()
+        command_id = str(uuid.uuid4())
+        generation = historical["operation_generation"]
+        message = "No fresh system backup found within 24 hour(s): No system Home Assistant backups found."
+        self.write_state(dict(last_action="deleted_devices_delete", last_status="error", last_message=message,
+            last_details=["Deleting deleted devices and entities.", message],
+            command_records={command_id:dict(command_id=command_id, command="deleted_devices_delete", generation=generation,
+                status="terminal", result=dict(ok=False, status="error", message=message))},
+            active_operation=dict(command_id=command_id, command="deleted_devices_delete", accepted_generation=generation,
+                phase="recovery_required")))
+        if mode in {"active", "both"}:
+            devices["data"]["devices"][0]["name"] = "Active changed after refusal"
+            entities["data"]["entities"][0]["name"] = "Active entity changed after refusal"
+        if mode in {"deleted", "both"}:
+            devices["data"]["deleted_devices"] = [
+                {"id": "current-deleted-device-a", "name": "Current removed device A"},
+                {"id": "current-deleted-device-b", "name": "Current removed device B"}]
+            entities["data"]["deleted_entities"] = [
+                {"id": "current-deleted-entity-a", "entity_id": "sensor.current_removed_a"},
+                {"id": "current-deleted-entity-b", "entity_id": "sensor.current_removed_b"}]
+        device_path.write_text(json.dumps(devices, indent=2))
+        entity_path.write_text(json.dumps(entities, indent=2))
+        current_preview = self.build_deleted_devices_preview()
+        registry_bytes = [path.read_bytes() for path in (device_path, entity_path)]
+        call_start = len(self.fake_supervisor.calls)
+        self.repair_startup_state()
+        repaired = self.read_state()
+        calls = self.fake_supervisor.calls[call_start:]
+        return dict(ok=True, mode=mode, historical_count=historical["last_deleted_devices_count"],
+            current_count=current_preview["count"], historical_fingerprint=historical["last_deleted_devices_fingerprint"],
+            current_fingerprint=current_preview["fingerprint"], released=repaired.get("active_operation") is None,
+            old_preview_cleared=all(repaired.get(key) == value for key, value in state_store.DELETED_DEVICES_PREVIEW_CLEAR_UPDATES.items()),
+            failure_preserved=repaired.get("last_message") == message,
+            registry_bytes_unchanged=registry_bytes == [path.read_bytes() for path in (device_path, entity_path)],
+            supervisor_calls=calls, forbidden_calls=[call for call in calls if call.get("forbidden") or call["method"] != "GET"])
+
     def dev_harness_handle_post(self, route, body):
+        if route == "/__dev_harness__/prewrite-refusal-scenario":
+            return self.seed_changed_registry_prewrite_refusal(_first(body, "mode") or "both")
         if route == "/__dev_harness__/backup-policy":
             policy = _first(body, "policy")
             if policy not in {"missing", "stale", "fresh", "unavailable"}:

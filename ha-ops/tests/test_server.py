@@ -4976,7 +4976,7 @@ class ServerTests(unittest.TestCase):
 
     def test_legacy_prewrite_refusal_reconciliation_is_read_only_and_fails_closed(self):
         server = load_server()
-        for defect in (None, "fingerprint", "core", "details", "artifact", "pending", "generation", "raced", "missing", "symlink", "orphan", "invalid_manifest", "raced_artifact", "docker_fence", "docker_empty_object", "docker_empty_list", "docker_false", "docker_zero", "docker_empty_string", "docker_corrupt"):
+        for defect in (None, "core", "details", "artifact", "pending", "generation", "raced", "missing", "symlink", "orphan", "invalid_manifest", "raced_artifact", "docker_fence", "docker_empty_object", "docker_empty_list", "docker_false", "docker_zero", "docker_empty_string", "docker_corrupt"):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 self.configure_paths(server, root)
@@ -4993,7 +4993,11 @@ class ServerTests(unittest.TestCase):
                     result=dict(ok=False, status="error", message=message))}, active_operation=dict(command_id=command_id,
                     command="deleted_devices_delete", accepted_generation=generation, phase="recovery_required")))
                 ctx.load_options = lambda: dict(require_fresh_backup=True, create_ha_backup=False)
+                observations = []
                 def observe_core():
+                    observations.append("core")
+                    if defect == "raced":
+                        ctx.write_state(dict(last_message="concurrent newer observation"))
                     if defect == "raced_artifact":
                         path=ctx.work_dir/"deleted-devices-rollback"; path.mkdir(); (path/"unknown.snapshot").write_text("new evidence")
                     return "stopped" if defect == "core" else "running"
@@ -5008,11 +5012,6 @@ class ServerTests(unittest.TestCase):
                     (ctx.work_dir/"deleted-devices-rollback").symlink_to(root/"missing")
                 if defect in {"orphan", "invalid_manifest"}:
                     path=ctx.work_dir/"deleted-devices-rollback"; path.mkdir(); (path/("core.device_registry.snapshot" if defect == "orphan" else "rollback-manifest-v1.json")).write_text("invalid")
-                def fingerprint():
-                    if defect == "raced":
-                        ctx.write_state(dict(last_message="concurrent newer observation"))
-                    return "b"*64 if defect == "fingerprint" else "a"*64
-                ctx.device_registry_fingerprint = fingerprint
                 if defect == "details": ctx.write_state(dict(last_details=["Stopping Core", message]))
                 if defect == "pending": ctx.write_state(dict(deleted_devices_pending_confirmation=True))
                 if defect == "generation":
@@ -5027,6 +5026,9 @@ class ServerTests(unittest.TestCase):
                 ctx._repair_startup_state_locked = mock.Mock(side_effect=AssertionError("no generic repair"))
                 ctx.repair_startup_state()
                 current=ctx.read_state()
+                if defect == "raced":
+                    self.assertEqual(observations, ["core"])
+                    self.assertEqual(current["last_message"], "concurrent newer observation")
                 self.assertEqual(current["active_operation"] is None, defect is None, defect)
                 ctx.core_start.assert_not_called(); ctx.restore_deleted_devices_rollback.assert_not_called()
                 if defect is None:
@@ -5187,6 +5189,86 @@ class ServerTests(unittest.TestCase):
                 [(item["entity_id"], item["association"]["kind"])
                  for item in pending_group["deleted_entities"]],
             )
+
+    def test_changed_registry_prewrite_fixture_is_reachable_through_http_handler(self):
+        server, harness = load_dev_harness()
+        route = "/__dev_harness__/prewrite-refusal-scenario"
+        for prefix in ("", "/api/hassio_ingress/local-ha-ops"):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as tmp:
+                ctx = harness.create_context(Path(tmp) / "fixture")
+                # Invoke the production HTTP parser, route allowlist and harness dispatch.
+                response = self.post_json_context(server.web, ctx, prefix + route, body=b"mode=both")
+                self.assertEqual(response.responses, [200])
+                receipt = json.loads(response.wfile.getvalue())
+                self.assertTrue(receipt["ok"])
+                self.assertTrue(receipt["released"])
+                self.assertTrue(receipt["old_preview_cleared"])
+                self.assertTrue(receipt["failure_preserved"])
+                self.assertTrue(receipt["registry_bytes_unchanged"])
+                self.assertEqual(receipt["historical_count"], 2)
+                self.assertEqual(receipt["current_count"], 4)
+                self.assertEqual(receipt["forbidden_calls"], [])
+                self.assertIsNone(ctx.read_state()["active_operation"])
+                # The same allowlisted URL grants no fixture capability in production.
+                self.configure_paths(server, Path(tmp) / "production")
+                response = self.post_json_context(server.web, server.context(), prefix + route, body=b"mode=both")
+                self.assertEqual(response.responses, [404])
+                self.assertFalse(json.loads(response.wfile.getvalue())["ok"])
+                self.assertFalse((server.context().config_dir/".storage"/"core.device_registry").exists())
+
+    def test_changed_registry_prewrite_recovery_rebuilds_real_current_preview(self):
+        server, harness = load_dev_harness()
+        for mode in ("active", "deleted", "both"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                ctx = harness.create_context(Path(tmp) / "fixture")
+                forbidden = ("core_stop", "core_start", "create_ha_backup", "clear_deleted_devices",
+                    "restore_deleted_devices_rollback", "create_deleted_devices_rollback", "_repair_startup_state_locked")
+                with mock.patch.multiple(ctx, **{name:mock.DEFAULT for name in forbidden}) as effects:
+                    for name, effect in effects.items():
+                        effect.side_effect = AssertionError("Forbidden recovery effect: " + name)
+                    response = ctx.dev_harness_handle_post("/__dev_harness__/prewrite-refusal-scenario", {"mode":[mode]})
+                    for effect in effects.values(): effect.assert_not_called()
+                    self.assertTrue(response["released"])
+                    self.assertTrue(response["old_preview_cleared"])
+                    self.assertTrue(response["failure_preserved"])
+                    self.assertTrue(response["registry_bytes_unchanged"])
+                    self.assertEqual(response["historical_count"], 2)
+                    self.assertEqual(response["current_count"], 2 if mode == "active" else 4)
+                    self.assertNotEqual(response["historical_fingerprint"], response["current_fingerprint"])
+                    self.assertEqual(response["forbidden_calls"], [])
+                    self.assertEqual(response["supervisor_calls"], [{"method":"GET", "path":"/core/api/core/state", "payload":None, "timeout":8}])
+                    self.assertTrue(ctx.real_registry_preview_fixture)
+                    self.assertIsNone(ctx.read_state()["deleted_devices_backup_refusal"])
+                    # No old selection or arbitrary old acknowledgement can resume delete.
+                    self.assertFalse(server.app_context.AppContext.run_deleted_devices_delete_job(ctx,
+                        approval=dict(backup_ack=True, refusal_id="old", fingerprint=response["historical_fingerprint"], generated_at="old")))
+                    self.assertEqual(ctx.read_state()["last_deleted_devices_count"], 0)
+                # Actual repeat startup keeps the old preview expired and admits a new Check.
+                ctx.repair_startup_state()
+                self.assertIsNone(ctx.read_state()["active_operation"])
+                self.assertIsNone(ctx.read_state()["deleted_devices_backup_refusal"])
+                paths = [ctx.config_dir/".storage"/name for name in ("core.device_registry", "core.entity_registry")]
+                registry_bytes = [path.read_bytes() for path in paths]
+                command_id = str(uuid.uuid4())
+                def run(worker, *args, **kwargs): worker(*args, **kwargs)
+                with mock.patch.object(server.web, "start_background", run):
+                    result = server.web.dispatch_command(ctx, "deleted_devices_preview", dict(command_id=command_id,
+                        generation=ctx.read_state()["operation_generation"], payload={}))
+                self.assertTrue(result["ok"])
+                current = ctx.read_state()
+                self.assertEqual(current["command_records"][command_id]["status"], "terminal")
+                self.assertEqual(current["last_status"], "success")
+                self.assertEqual(current["last_deleted_devices_count"], response["current_count"])
+                self.assertEqual(current["last_deleted_devices_fingerprint"], response["current_fingerprint"])
+                self.assertTrue(current["last_deleted_devices_generated_at"])
+                tree_text = json.dumps(current["last_deleted_devices_tree"])
+                self.assertIn("current-deleted-device-a" if mode != "active" else "old-deleted-device", tree_text)
+                self.assertIn("sensor.current_removed_a" if mode != "active" else "sensor.old_removed", tree_text)
+                self.assertEqual(registry_bytes, [path.read_bytes() for path in paths])
+                self.assertFalse(any(call.get("forbidden") or call["method"] != "GET" for call in ctx.fake_supervisor.calls))
+                # Read-only fixture permission never grants lifecycle/backup POST access.
+                for path in ("/core/stop", "/core/start", "/backups/new/full"):
+                    with self.assertRaises(RuntimeError): ctx.fake_supervisor.call("POST", path)
 
     def test_dev_harness_fake_supervisor_records_and_rejects_live_risk_calls(self):
         _server, harness = load_dev_harness()
