@@ -107,6 +107,24 @@ flow, read `ha-ops/docs/service-branch-merge-contract.md`. It documents the
 parts of the branch, preview, conflict, `.storage`, and UI behavior that are
 intentional versus unsafe shortcuts.
 
+## Preparation failures and interface availability
+
+- Block competing actions while a preparation or read-only operation is running.
+- After it completes, release the interface on both success and failure. A
+  completed read failure is not an uncertain write and must not require manual
+  recovery. Keep independent checks and previews available.
+- Gate continuation of the failed workflow on successful fresh preparation.
+  An explicitly supported bypass, such as Acknowledge, may permit that specific
+  continuation with its existing scope and freshness checks. Never infer consent
+  from an error, a retry, a reload, or an upgrade.
+- For commands that combine preparation with effects, explicitly distinguish the
+  pre-effect phase from the first possible external effect, including backup
+  creation, file writes, publication and service stop/start requests. Preserve
+  recovery fencing when an issued effect has an uncertain outcome.
+- Test running, successful, failed and interrupted preparation separately from
+  failures after effects begin. Include upgrade recovery for previously persisted
+  preparation failures; do not unlock unknown operations based only on error text.
+
 ## HA Ops delivery checks
 
 Follow `~/.cli/agents/DELIVERY_CLEANUP_POLICY.md`. The focused project gate is
