@@ -1,6 +1,13 @@
+import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +50,75 @@ def changelog_section(text, version):
     return text[start:next_start]
 
 
+def native_workflow():
+    return yaml.safe_load((REPO_ROOT / '.github/workflows/native-topology.yml').read_text())
+
+
+def run_native_workflow(ref, *, fetch_status=0, metadata_status=1):
+    step = next(step for step in native_workflow()['jobs']['topology']['steps']
+                if step.get('name') == 'Native workflow and release safeguards')
+    with tempfile.TemporaryDirectory(prefix='ha-ops-ci-shell-') as directory:
+        root = Path(directory)
+        events = root / 'events.jsonl'
+        stub = f'#!{sys.executable}\n' + '''import json, os, sys
+from pathlib import Path
+command = [Path(sys.argv[0]).name, *sys.argv[1:]]
+with open(os.environ['HA_OPS_CI_EVENTS'], 'a') as output:
+    output.write(json.dumps(command) + '\\n')
+if command[0] == 'git':
+    sys.exit(int(os.environ['HA_OPS_FETCH_STATUS']))
+if '--without-tag' in command:
+    sys.exit(int(os.environ['HA_OPS_METADATA_STATUS']))
+'''
+        for name in ('git', 'python3'):
+            executable = root / name
+            executable.write_text(stub)
+            executable.chmod(0o755)
+        env = dict(os.environ, GITHUB_REF=ref, HA_OPS_CI_EVENTS=str(events),
+                   HA_OPS_FETCH_STATUS=str(fetch_status), HA_OPS_METADATA_STATUS=str(metadata_status),
+                   PATH=str(root) + os.pathsep + os.environ.get('PATH', os.defpath))
+        # GitHub's default Linux run shell propagates errors with Bash -e.
+        result = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', step['run']],
+                                cwd=root, env=env, capture_output=True, text=True, timeout=5)
+        return result, [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
+
+
 class ReleaseReadinessTests(unittest.TestCase):
+    def test_tag_workflow_restores_exact_ref_before_unchanged_release_policy(self):
+        steps = native_workflow()['jobs']['topology']['steps']
+        checkout, = (step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
+        self.assertEqual(checkout, {'uses': 'actions/checkout@v4', 'with': {'fetch-depth': 0}})
+        for ref in ('refs/tags/1.2.3', "refs/tags/release;$(false)'quoted"):
+            with self.subTest(ref=ref):
+                subprocess.run(['git', 'check-ref-format', ref], check=True, capture_output=True)
+                result, commands = run_native_workflow(ref)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(commands, [
+                    ['git', 'fetch', '--force', '--no-tags', 'origin', ref + ':' + ref],
+                    ['python3', 'release-policy.py', 'check', 'HEAD^', 'HEAD', '--metadata-only'],
+                    ['python3', '-m', 'pytest', '-q', 'ha-ops/tests/test_release_readiness.py'],
+                ])
+
+    def test_tag_workflow_failed_fetch_stops_policy_and_tests(self):
+        ref = 'refs/tags/1.2.3'
+        result, commands = run_native_workflow(ref, fetch_status=17)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(commands, [
+            ['git', 'fetch', '--force', '--no-tags', 'origin', ref + ':' + ref],
+        ])
+
+    def test_branch_and_pull_request_workflows_do_not_fetch_tag_refs(self):
+        for ref in ('refs/heads/main', 'refs/pull/42/merge'):
+            for metadata_status in (0, 1):
+                with self.subTest(ref=ref, metadata_status=metadata_status):
+                    result, commands = run_native_workflow(ref, metadata_status=metadata_status)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(commands, [
+                        ['python3', 'release-policy.py', 'check', 'HEAD^', 'HEAD', '--metadata-only', '--without-tag'],
+                        ['python3', '-m', 'pytest', '-n', 'auto', 'ha-ops/tests'] if metadata_status == 0 else
+                        ['python3', '-m', 'pytest', '-q', 'ha-ops/tests/test_release_readiness.py'],
+                    ])
+
     def test_config_version_has_matching_changelog_entry(self):
         config = CONFIG_PATH.read_text()
         match = re.search(r'^version:\s*"([^"]+)"', config, re.MULTILINE)

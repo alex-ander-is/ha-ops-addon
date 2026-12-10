@@ -34,6 +34,8 @@ jobs:
       - name: Native workflow and release safeguards
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # Restore the annotation that checkout v4 can replace with the event commit.
+            git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
             python3 release-policy.py check HEAD^ HEAD --metadata-only
             python3 -m pytest -q ha-ops/tests/test_release_readiness.py
           elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
