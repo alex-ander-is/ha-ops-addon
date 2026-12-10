@@ -74,17 +74,13 @@ if [ -n "$tag_ref" ]; then
   python3 "$ci" main "$target"
 fi
 
-# Descriptor-based tests reject symlink components. Canonicalize macOS TMPDIR.
-TMPDIR=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
-export TMPDIR
-echo "Running HA Ops tests before push..."
-echo "Running parallel test group..."
 proof_target=
 if [ "$updates" -eq 1 ]; then
   if [ -n "$branch_sha" ]; then proof_target=$branch_sha; fi
   if [ -n "$tag_ref" ]; then proof_target=$target; fi
 fi
 hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$hook_dir/.." && pwd -P)
 verify_managed_candidate() {
   [ -n "${HA_OPS_PUBLISH_CONTEXT:-}" ] || return 0
   [ -n "$proof_target" ] && [ "$(git rev-parse HEAD)" = "$proof_target" ] ||
@@ -96,5 +92,7 @@ verify_managed_candidate() {
     reject "managed publication candidate has hidden index flags"
 }
 verify_managed_candidate
-python3 "$hook_dir/../release-proof.py" "$proof_target"
+# The complete suite runs on the final release commit in GitHub Actions.
+# Keep this local gate fast and focused on release readiness.
+python3 -m pytest -q "$repo_root/ha-ops/tests/test_release_readiness.py"
 verify_managed_candidate

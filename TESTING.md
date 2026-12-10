@@ -9,14 +9,17 @@ Run commands from the repository root with the dependencies pinned in
 python3 -m pytest -n auto ha-ops/tests
 ```
 
-The hook retains this full test selection and adds only
+GitHub Actions runs the complete selection once on the final release metadata
+commit. The pre-push hook, implementation commit CI and tag CI run focused
+release-readiness checks. For an explicitly requested local full run,
+`release-proof.py` adds
 `-o cache_dir=<private-Git-directory>/ha-ops-release-proof/ha-ops-pytest-cache`.
 Generated cache stays outside observed source; existing nested `.pytest_cache`
 and `.git` inputs remain fingerprinted.
 
-`publish-release` may reuse one successful local run for unchanged current-main
-inputs on a retry or the matching annotated release tag. Origin, ref, metadata
-and exact CI guards always run first. Direct pushes execute the suite. Evidence
+`release-proof.py` may reuse one successful local run for unchanged current-main
+inputs when invoked explicitly. Origin, ref, metadata and exact CI guards
+always run first in the publication hook. Evidence
 is local, trusted same-user state under owned mode-0700 per-worktree Git storage.
 A kernel lock serializes lookup, invalidation, execution and atomic publication;
 it is released on process exit. Unsafe/unavailable storage or locking rejects
@@ -32,15 +35,15 @@ witnesses fence concurrent edits and change-and-restore. Only real Git storage,
 root `.git`, generated `__pycache__` and audit outputs are excluded. External or
 unsupported links/files, editable packages, active `.pth` startup paths and
 source/code-loading/selection overrides decline reuse. Inherited `GIT_*`
-controls also decline reuse except the hook's bound `GIT_EXEC_PATH` and
-`GIT_PREFIX`; Git helper bytes are included when `GIT_EXEC_PATH` is present.
+controls decline reuse except `GIT_EXEC_PATH` and `GIT_PREFIX`; Git helper
+bytes are included when `GIT_EXEC_PATH` is present.
 
 Prepare a clean venv outside the repository with
 `python3 -m venv --without-pip <venv>`, install `requirements-dev.txt` using an
 existing installer targeting that interpreter (for example modern pip's
 `--python <venv>/bin/python3`), then activate it before publishing. The hook never
 installs dependencies. Keep tool-injected Git settings intact; unsupported
-contexts execute the legacy full argv without recording reusable success.
+contexts execute the full argv without recording reusable success.
 Inherited `PYTEST_ADDOPTS` can still alter pytest's actual selection: clear test
 selection overrides before publication. A deliberately reduced run never
 creates reusable full-suite evidence.
@@ -184,7 +187,7 @@ in `test_native_ui.py` cover B/KB/MB/GB with divisor 1024, partial zero, malform
 metadata, continuation blanks and size invalidation through refresh/failure and
 obsolete responses. Other affected tree/UI selectors retain inherited selection,
 paging, expansion and focus. No full-suite iteration is required for this slice;
-the publication hook remains the full-suite gate.
+the final release commit CI remains the full-suite gate.
 
 The explicit `tree-scenario` harness fixture adds a complete 23 B directory
 (including ignored and protected synthetic names), an empty directory/zero-byte
@@ -218,7 +221,7 @@ last path, checks native keyboard focus/cancel/escape, public description and
 associated ignore-policy help, then sends one ordinary local confirmation. The
 owner dialog host can be boxless: wait on its visible region or native buttons,
 not owner-host visibility. This display-only slice needs no backend/size or full
-repository test rerun; the publication hook remains the full-suite gate.
+repository test rerun; final release commit CI remains the full-suite gate.
 
 ## Durable Roll Back outcome in Vaadin
 

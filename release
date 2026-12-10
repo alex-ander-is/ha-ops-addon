@@ -112,9 +112,13 @@ done
 
 subject="$(python3 - "$body_file" <<'PY'
 import sys
+import re
 from pathlib import Path
 
-for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+if not any(re.match(r"^[-*] \S", line) for line in lines):
+    raise SystemExit("changelog needs at least one list item starting with '- ' or '* '")
+for line in lines:
     subject = line.strip().lstrip("-* ").strip()
     if subject:
         print(subject[:72])

@@ -106,7 +106,7 @@ class ReleaseScriptTests(unittest.TestCase):
     def test_empty_changelog_restores_release_files_before_confirmation(self):
         result = self.script(["./release", "--kind", "patch"], input="Internal maintenance\n.\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("changelog needs a nonempty line", result.stderr)
+        self.assertIn("changelog needs at least one list item", result.stderr)
         self.assertEqual((self.repo / "ha-ops/config.yaml").read_text(), 'version: "0.11.0"\n')
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
 
@@ -311,7 +311,7 @@ class PublisherProofTests(unittest.TestCase):
     script = ReleaseScriptTests.script
     tearDown = ReleaseScriptTests.tearDown
 
-    def test_publisher_reuses_real_failed_transport_retry_and_matching_tag(self):
+    def test_publisher_runs_focused_hook_on_retry_and_matching_tag(self):
         self.reject.touch()
         rejected = self.script(['./publish-release', 'branch'])
         self.assertNotEqual(rejected.returncode, 0)
@@ -324,29 +324,27 @@ class PublisherProofTests(unittest.TestCase):
         resumed = self.script(['./publish-release', 'resume'])
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertEqual(len(self.hook_log.read_text().splitlines()), 2)
-        self.assertIn('Reusing successful', retry.stdout)
-        self.assertEqual(len(self.counter.read_text().splitlines()), 1)
+        self.assertEqual(len(self.counter.read_text().splitlines()), 2)
         prepared = self.script(['./release', '--kind', 'patch'],
                                input='Release proof fixture\n- Exercise local evidence.\n.\ny\n')
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
         metadata = self.script(['./publish-release', 'branch'])
         self.assertEqual(metadata.returncode, 0, metadata.stderr)
-        self.assertEqual(len(self.counter.read_text().splitlines()), 2)
+        self.assertEqual(len(self.counter.read_text().splitlines()), 3)
         self.env['CI_GREEN'] = 'no'
         red = self.script(['./publish-release', 'tag'])
         self.assertNotEqual(red.returncode, 0)
-        self.assertEqual(len(self.counter.read_text().splitlines()), 2)
+        self.assertEqual(len(self.counter.read_text().splitlines()), 3)
         self.env['CI_GREEN'] = 'yes'
         tag = self.script(['./publish-release', 'tag'])
         self.assertEqual(tag.returncode, 0, tag.stderr)
-        self.assertIn('Reusing successful', tag.stdout)
-        self.assertEqual(len(self.counter.read_text().splitlines()), 2)
+        self.assertEqual(len(self.counter.read_text().splitlines()), 4)
         self.assertEqual(len(self.hook_log.read_text().splitlines()), 4)
         head = run(['git', 'rev-parse', 'HEAD'], self.repo).stdout.strip()
         remote = run(['git', 'rev-parse', 'refs/tags/0.11.1^{}'], self.remote).stdout.strip()
         self.assertEqual(remote, head)
-        expected = '-m pytest -n auto -o cache_dir=' + str(self.repo.resolve() / '.git/ha-ops-release-proof/ha-ops-pytest-cache') + ' ha-ops/tests'
-        self.assertEqual(self.counter.read_text().splitlines(), [expected, expected])
+        expected = '-m pytest -q ' + str(self.repo.resolve() / 'ha-ops/tests/test_release_readiness.py')
+        self.assertEqual(self.counter.read_text().splitlines(), [expected] * 4)
 
 
     def test_failed_ci_allows_deliberate_fix_but_pending_blocks_new_intent(self):

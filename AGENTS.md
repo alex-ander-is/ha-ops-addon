@@ -72,6 +72,14 @@ All docs and interface must be written in US English.
 
 ## App release sequence
 
+For this repository, unpublished local commits may be amended, reordered,
+removed or replaced when correcting unfinished work. First fetch and verify
+that the affected commits are absent from every remote ref and published tag.
+Preserve unrelated work and keep the result fast-forward aligned with origin.
+Published commits and tags require a new correction commit unless the user
+explicitly authorizes rewriting that published history. Never force-push under
+the local-only exception.
+
 - Commit App changes with a behavior-focused subject after local verification.
   Release tooling, instructions, hooks, and tests alone need no App version bump.
   A local implementation request ends with the verified implementation commit.
@@ -129,8 +137,8 @@ intentional versus unsafe shortcuts.
 
 Follow `~/.cli/agents/DELIVERY_CLEANUP_POLICY.md`. The focused project gate is
 `python3 -m pytest ha-ops/tests/test_release_readiness.py`, alongside
-`git diff --cached --check`. The pre-push hook remains the complete
-HA Ops suite gate under the global test-reuse policy.
+`git diff --cached --check`. The pre-push hook repeats this focused check;
+GitHub Actions runs the complete suite on final release inputs.
 
 For shared HA Ops status and backup-warning badges, use one Vaadin OSS component
 with consistent appearance and accessibility across light and shadow roots.

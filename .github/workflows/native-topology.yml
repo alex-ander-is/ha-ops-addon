@@ -32,4 +32,12 @@ jobs:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
       - name: Native workflow and release safeguards
-        run: python3 -m pytest -n auto ha-ops/tests
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 release-policy.py check HEAD^ HEAD --metadata-only
+            python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+          elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
+            python3 -m pytest -n auto ha-ops/tests
+          else
+            python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+          fi

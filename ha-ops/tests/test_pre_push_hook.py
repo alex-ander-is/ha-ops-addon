@@ -114,11 +114,9 @@ class PrePushHookTests(unittest.TestCase):
         result = self.invoke_hook(self.branch_push_stdin(head))
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Running HA Ops tests before push", result.stdout)
-        self.assertIn("Running parallel test group", result.stdout)
         self.assertEqual(
             self.python_command_log.read_text(),
-            f"-m pytest -n auto -o cache_dir={self.repo.resolve()}/.git/ha-ops-release-proof/ha-ops-pytest-cache ha-ops/tests\n",
+            f"-m pytest -q {ROOT / 'ha-ops/tests/test_release_readiness.py'}\n",
         )
 
     def test_rejects_push_when_remote_main_moved(self):
