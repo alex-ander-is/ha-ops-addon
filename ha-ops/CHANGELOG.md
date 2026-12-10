@@ -2,11 +2,6 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
-## 3.0.18
-
-Explain deleted registry records before Check and align its result.
-Align result text with the Check button baseline and wrap it below the button on narrow screens.
-
 ## 3.0.17
 
 - Restore deleted-registry checks through normal 3.x startup.
