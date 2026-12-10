@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.17
+
+- Restore deleted-registry checks through normal 3.x startup.
+- Run guarded prewrite refusal recovery before startup expires its evidence, while preserving uncertain-operation fences and deletion freshness checks.
+- Verify actual server.main, native transition, process restart, and current-data Check in tests and the local browser stand.
+
 ## 3.0.16
 
 - Allow a fresh deleted-registry Check after a prewrite backup refusal even when Home Assistant registry files changed.
