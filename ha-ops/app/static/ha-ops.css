@@ -525,7 +525,7 @@
       width: 1.15rem;
       height: 1.15rem;
       flex: 0 0 1.15rem;
-      fill: currentColor;
+      fill: #c62828;
     }
     .deleted-devices-tree .deleted-device-leaf > .deleted-tree-icon[data-removal-icon="device"],
     .deleted-devices-tree vaadin-details-summary > .deleted-tree-icon[data-removal-icon="device"] {

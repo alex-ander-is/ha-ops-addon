@@ -1219,7 +1219,7 @@ def test_deleted_tree_styles_are_in_linked_light_dom_stylesheet():
     assert '.deleted-devices-tree .deleted-device-group[opened] > vaadin-details-summary::after' in style
     assert '.deleted-devices-tree .deleted-device-group > vaadin-details-summary::after' not in style
     assert 'background: #000;' in rules['.deleted-devices-tree .deleted-tree-root-icon']
-    assert 'fill: currentColor;' in rules['.deleted-devices-tree .deleted-tree-icon']
+    assert 'fill: #c62828;' in rules['.deleted-devices-tree .deleted-tree-icon']
     assert 'min-width: 0;' in rules['.deleted-devices-tree vaadin-details-summary::part(content)']
     assert 'align-items: flex-start;' in rules['.deleted-devices-tree vaadin-details-summary']
     assert 'margin-inline-start:' in rules['.deleted-devices-tree .deleted-entity-list']
