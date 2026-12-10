@@ -2207,7 +2207,9 @@ class HaOpsApp extends LitElement {
                 ${this.actionButton("deleted_devices_preview", t("action.check_deleted_devices"), { disabled: controlsBlocked })}
                 ${this.cleanupOutcome ? html`<span role="status" data-testid="cleanup-check-outcome">${this.cleanupOutcome}</span>` : nothing}
               </div></section>
-              <section class="action-section"><h2>${t("heading.retained_devices")}</h2><div class="action-row">
+              <section class="action-section"><h2>${t("heading.retained_devices")}</h2>
+                <p class="action-hint" data-testid="retained-devices-help">MQTT can retain discovery messages for devices that are no longer present. Check finds these messages for review before cleanup.</p>
+                <div class="action-row">
                 ${this.actionButton("retained_devices_preview", t("action.check_retained_devices"), { disabled: controlsBlocked })}
               </div></section>
             </div>
