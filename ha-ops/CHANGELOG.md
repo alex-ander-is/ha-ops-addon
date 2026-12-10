@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.19
+
+- Show verified changes and restore bulk Change List controls.
+- Omit unchanged text and binary files even when filesystem metadata changes; preserve real content and permission changes.
+- Make Collapse All and Expand All update every folder and file diff while preserving selections.
+- Keep oversized files visibly refused without an unverified Modified label.
+- Color deleted-device tree icons red and explain retained-device discovery before Check.
+
 ## 3.0.18
 
 - Explain deleted registry records before Check and align its result.
