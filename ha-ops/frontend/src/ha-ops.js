@@ -2201,7 +2201,9 @@ class HaOpsApp extends LitElement {
               </div></section>
               ${!this.view.docker_build_cache?.available ? html`<p class="muted" role="status">${this.view.docker_build_cache?.reason || ""} ${this.view.docker_build_cache?.remedy || ""}</p>`
                 : this.state.docker_build_cache_prune_fence ? html`<p class="muted" role="status">${t("docker_prune.disabled.fence")}</p>` : nothing}
-              <section class="action-section"><h2>${t("heading.deleted_devices")}</h2><div class="action-row">
+              <section class="action-section"><h2>${t("heading.deleted_devices")}</h2>
+                <p class="action-hint" data-testid="cleanup-records-help">Home Assistant keeps registry records of removed devices and entities. Check finds these records for review before cleanup.</p>
+                <div class="action-row cleanup-check-row">
                 ${this.actionButton("deleted_devices_preview", t("action.check_deleted_devices"), { disabled: controlsBlocked })}
                 ${this.cleanupOutcome ? html`<span role="status" data-testid="cleanup-check-outcome">${this.cleanupOutcome}</span>` : nothing}
               </div></section>

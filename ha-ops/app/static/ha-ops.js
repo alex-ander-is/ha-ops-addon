@@ -3082,7 +3082,9 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
                 ${this.actionButton("docker_build_cache_prune",g("action.clear_docker_build_cache"),{disabled:t||!this.view.docker_build_cache?.available,confirm:g("confirm.docker_build_cache_prune")})}
               </div></section>
               ${this.view.docker_build_cache?.available?this.state.docker_build_cache_prune_fence?M`<p class="muted" role="status">${g("docker_prune.disabled.fence")}</p>`:l:M`<p class="muted" role="status">${this.view.docker_build_cache?.reason||""} ${this.view.docker_build_cache?.remedy||""}</p>`}
-              <section class="action-section"><h2>${g("heading.deleted_devices")}</h2><div class="action-row">
+              <section class="action-section"><h2>${g("heading.deleted_devices")}</h2>
+                <p class="action-hint" data-testid="cleanup-records-help">Home Assistant keeps registry records of removed devices and entities. Check finds these records for review before cleanup.</p>
+                <div class="action-row cleanup-check-row">
                 ${this.actionButton("deleted_devices_preview",g("action.check_deleted_devices"),{disabled:t})}
                 ${this.cleanupOutcome?M`<span role="status" data-testid="cleanup-check-outcome">${this.cleanupOutcome}</span>`:l}
               </div></section>
