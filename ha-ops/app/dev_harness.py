@@ -1,4 +1,5 @@
 import json
+import hashlib
 import shutil
 import subprocess
 import tempfile
@@ -639,8 +640,9 @@ class HarnessScenarioController:
 
 
 class DevHarnessContext(app_context.AppContext):
-    def __init__(self, root, host="127.0.0.1", port=0):
-        fixture = seed_fixture_root(root)
+    def __init__(self, root, host="127.0.0.1", port=0, seed=True):
+        fixture = seed_fixture_root(root) if seed else dict(root=Path(root), data_dir=Path(root)/"data",
+            config_dir=Path(root)/"homeassistant", addon_configs_dir=Path(root)/"addon_configs")
         self.dev_harness_root = fixture["root"]
         self.dev_harness_enabled = True
         self.fake_supervisor = FakeSupervisor()
@@ -778,10 +780,16 @@ class DevHarnessContext(app_context.AppContext):
                 {"method": call["method"], "path": call["path"], "forbidden": bool(call.get("forbidden"))}
                 for call in self.fake_supervisor.calls
             ]
+            if hasattr(self, "native_entrypoint_fixture"):
+                payload["native_entrypoint"] = dict(self.native_entrypoint_fixture,
+                    readiness=self.operation_store.readiness_snapshot(),
+                    journal_sha256=hashlib.sha256((self.data_dir/"native-transition.json").read_bytes()).hexdigest(),
+                    registry_sha256={path.name:hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in (self.config_dir/".storage").glob("core.*_registry")})
             return payload
         return None
 
-    def seed_changed_registry_prewrite_refusal(self, mode):
+    def seed_changed_registry_prewrite_refusal(self, mode, repair=True):
         if mode not in {"active", "deleted", "both"}:
             raise ValueError("Unknown changed registry fixture mode")
         self.real_registry_preview_fixture = True
@@ -826,7 +834,8 @@ class DevHarnessContext(app_context.AppContext):
         current_preview = self.build_deleted_devices_preview()
         registry_bytes = [path.read_bytes() for path in (device_path, entity_path)]
         call_start = len(self.fake_supervisor.calls)
-        self.repair_startup_state()
+        if repair:
+            self.repair_startup_state()
         repaired = self.read_state()
         calls = self.fake_supervisor.calls[call_start:]
         return dict(ok=True, mode=mode, historical_count=historical["last_deleted_devices_count"],
@@ -1053,7 +1062,7 @@ class NativeHarnessWorkflow(NativeWorkflow):
         return super().preview(options, exact_paths=exact_paths, **display)
 
 
-def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
+def create_context(root=None, host="127.0.0.1", port=0, keep_root=False, seed=True):
     if root is None:
         root = tempfile.mkdtemp(prefix="ha-ops-dev-harness-")
         explicit = False
@@ -1061,9 +1070,47 @@ def create_context(root=None, host="127.0.0.1", port=0, keep_root=False):
         root = safe_root_guard(root, explicit=True)
         explicit = True
         Path(root).mkdir(parents=True, exist_ok=True)
-    ctx = DevHarnessContext(root, host=host, port=port)
+    ctx = DevHarnessContext(root, host=host, port=port, seed=seed)
     ctx.native_workflow = NativeHarnessWorkflow(ctx)
     ctx.dev_harness_keep_root = bool(keep_root or explicit)
+    return ctx
+
+
+def create_native_entrypoint_context(root, host="127.0.0.1", port=8099, scenario="safe", resume=False):
+    """Prepare private files, then leave all post-refusal recovery to server.main."""
+    import native_transition
+    if scenario not in {"safe", "uncertain"} or not 1 <= int(port) <= 65535:
+        raise ValueError("Explicit fixture scenario and nonzero listener port required")
+    ctx = create_context(root, host=host, port=port, keep_root=True, seed=not resume)
+    ctx.native_workflow = NativeWorkflow(ctx.data_dir/"native", ctx.dev_harness_root, ctx.dev_harness_root/"remote.git")
+    home = ctx.dev_harness_root/"fixture-home"
+    home.mkdir(exist_ok=True)
+    ctx.startup_ssh_path = home/".ssh"
+    if not ctx.startup_ssh_path.exists():ctx.startup_ssh_path.mkdir(mode=0o700)
+    ctx.startup_mount_inventory = lambda: []
+    ctx.real_registry_preview_fixture = True
+    ctx.fake_supervisor.allow_prewrite_core_observation = True
+    ctx.fake_supervisor.allow_native_validation = False
+    if not resume:
+        # The real transition writes its own completed journal before test seeding.
+        native_transition.startup(ctx)
+        seeded = ctx.seed_changed_registry_prewrite_refusal("both", repair=False)
+        if seeded["released"] or seeded["historical_fingerprint"] == seeded["current_fingerprint"]:
+            raise RuntimeError("Native entrypoint fixture was not left blocked and stale")
+        if scenario == "uncertain":
+            rollback = ctx.work_dir/"deleted-devices-rollback"
+            rollback.mkdir(parents=True, exist_ok=True)
+            (rollback/"unknown.snapshot").write_text("Unknown recovery evidence; preserve fence")
+    journal=ctx.data_dir/"native-transition.json"
+    if json.loads(journal.read_text()).get("phase") != "complete":
+        raise RuntimeError("Genuine completed transition required")
+    ctx.native_entrypoint_fixture = dict(entrypoint="server.main", scenario=scenario, resume=resume,
+        pre_start_state_sha256=hashlib.sha256(ctx.state_path.read_bytes()).hexdigest(),
+        pre_start_active_operation=ctx.read_state().get("active_operation"),
+        pre_start_journal_sha256=hashlib.sha256(journal.read_bytes()).hexdigest(),
+        pre_start_registry_sha256={path.name:hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (ctx.config_dir/".storage").glob("core.*_registry")})
+    (ctx.dev_harness_root/"native-entrypoint-before.json").write_text(json.dumps(ctx.native_entrypoint_fixture, indent=2))
     return ctx
 
 

@@ -842,3 +842,39 @@ the production job. Expect the old count of two to become four for `both` or
 `deleted`; Check is available before it runs, and Delete/Acknowledge has no
 inherited authority. Verify the fresh current-data tree and reload behavior via
 Shared Playwright MCP. No live HA or production endpoint is involved.
+
+## Genuine native startup prewrite recovery
+
+`test_native_transition.py` covers actual `server.main` →
+`native_transition.startup` → `NativeTransition.run` with a genuinely completed
+transition, then a historical refusal and changed real registries. Only the HTTP
+listener is bounded; reconciliation, readiness, journal validation and fresh
+Check are production paths. Unknown Core and rollback evidence preserve the
+fence; invalid journal/generation refuse before reconciliation or listener.
+Generic repair, lifecycle, backup and registry mutation remain forbidden.
+
+For process/browser proof use a fresh owned temporary root and approved host
+loopback access (workspace-only execution may refuse binding):
+
+```sh
+TMPDIR=/private/tmp PYTHONPYCACHEPREFIX=/private/tmp/haops-stand-pycache \
+  python3 ha-ops/dev_harness.py --root /private/tmp/haops-native-startup-owned \
+  --port 8150 --native-startup-scenario safe --print-json
+```
+
+This explicit mode first obtains a completed journal through actual transition,
+prepares the old refusal and changed registry files **without repair**, prints PID,
+entrypoint and pre-start hashes, then invokes actual `server.main` which creates
+the HTTP server. It uses disposable SSH/mount inputs, real local Git and a fake
+read-only Core observation. It never uses `serve_context`. The first UI Check
+must already be available; no fixture POST is needed. Old Delete/Acknowledge has
+no authority; fresh production Check finds four current entries. Compare initial
+`native-entrypoint-before.json` with `__dev_harness__/diagnostics.native_entrypoint`
+for readiness and unchanged journal/registry hashes, plus zero forbidden calls.
+
+Use a separate fresh root/port with `--native-startup-scenario uncertain` for the
+rollback-artifact negative: Check remains fenced. To verify process restart,
+stop only the owned PID, then repeat its command with `--native-startup-resume`;
+the root, local Git and completed journal are reused, with no fixture reseeding.
+Preserve roots until evidence/restart checks finish, then remove only owned
+fixture roots and stop owned processes. No live HA or `/root/.ssh` is accessed.

@@ -462,6 +462,9 @@ def startup(ctx):
                     ctx.operation_store=state_store.OperationStore(ctx.state_path)
                     generation=_json(ctx.state_path).get('operation_generation')
                     if type(generation) is not int or not 0<=generation<MAX_SAFE-1:raise TransitionFailure('Native operation generation is exhausted or invalid')
+                    # Settle only proven prewrite refusal before expiring its evidence.
+                    # Generic AppContext repair may restore registries/services and is not safe here.
+                    ctx._reconcile_legacy_prewrite_failure()
                     ctx.operation_store.begin_repair();ctx.operation_store.reconcile_startup_fence();ctx.operation_store.mark_repaired()
                     ctx.native_workflow.save.clear_review();ctx.native_workflow.apply.clear_review()
                     return True

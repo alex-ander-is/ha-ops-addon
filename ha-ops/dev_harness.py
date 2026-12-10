@@ -20,8 +20,21 @@ def main():
     parser.add_argument("--port", type=int, default=8099)
     parser.add_argument("--keep-root", action="store_true")
     parser.add_argument("--print-json", action="store_true")
+    parser.add_argument("--native-startup-scenario", choices=("safe", "uncertain"),
+        help="Prepare a genuine completed transition and enter actual server.main with an unrepaired refusal")
+    parser.add_argument("--native-startup-resume", action="store_true", help="Reuse an owned native startup fixture for process restart")
     args = parser.parse_args()
 
+    if args.native_startup_scenario:
+        if not args.root:parser.error("Native startup stand requires an explicit disposable --root")
+        import server
+        ctx = dev_harness.create_native_entrypoint_context(args.root, host=args.host, port=args.port,
+            scenario=args.native_startup_scenario, resume=args.native_startup_resume)
+        print(json.dumps(dict(pid=os.getpid(), baseUrl=dev_harness.ingress_base_url(ctx),
+            root=str(ctx.dev_harness_root), **ctx.native_entrypoint_fixture), sort_keys=True), flush=True)
+        server.main(ctx)
+        return
+    if args.native_startup_resume:parser.error("--native-startup-resume requires --native-startup-scenario")
     ctx = dev_harness.create_context(root=args.root, host=args.host, port=args.port, keep_root=args.keep_root)
     httpd = dev_harness.serve_context(ctx)
     payload = {

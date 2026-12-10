@@ -1048,3 +1048,111 @@ def test_standalone_handoff_refuses_same_or_cross_name_source_file_alias(standal
         with pytest.raises(helper.Refusal, match='overlaps original source'):
             helper.preserve(data, ssh)
     assert originals() == before
+
+
+@pytest.mark.parametrize('uncertain',[False,True])
+def test_actual_main_completed_transition_settles_only_prewrite_refusal(transition_fixture,uncertain):
+    import uuid
+    import state as state_store
+    ctx,w,root,source,remote,version=transition_fixture
+    main_without_listener(ctx)  # Actual NativeTransition.run creates the completed journal.
+    journal=ctx.data_dir/'native-transition.json';journal_bytes=journal.read_bytes()
+    storage=ctx.config_dir/'.storage';storage.mkdir(exist_ok=True)
+    device=storage/'core.device_registry';entity=storage/'core.entity_registry'
+    device.write_text(json.dumps({'data':{'devices':[],'deleted_devices':[{'id':'old','name':'Old'}]}}))
+    entity.write_text(json.dumps({'data':{'entities':[],'deleted_entities':[]}}))
+    assert ctx.run_deleted_devices_preview_job()
+    old=ctx.read_state();cid=str(uuid.uuid4());generation=old['operation_generation']
+    options=ctx.load_options();options.update(require_fresh_backup=True,create_ha_backup=False)
+    ctx.options_path.write_text(json.dumps(options))
+    message='No fresh system backup found within 24 hour(s): No system Home Assistant backups found.'
+    ctx.write_state(dict(last_action='deleted_devices_delete',last_status='error',last_message=message,
+        last_details=['Deleting deleted devices and entities.',message],
+        command_records={cid:dict(command_id=cid,command='deleted_devices_delete',generation=generation,status='terminal',
+            result=dict(ok=False,status='error',message=message))},
+        active_operation=dict(command_id=cid,command='deleted_devices_delete',accepted_generation=generation,phase='recovery_required')))
+    device.write_text(json.dumps({'data':{'devices':[{'id':'active','name':'Changed active'}],
+        'deleted_devices':[{'id':'new-a','name':'Current A'},{'id':'new-b','name':'Current B'}]}},indent=2))
+    entity.write_text(json.dumps({'data':{'entities':[],'deleted_entities':[{'id':'new-entity','entity_id':'sensor.current'}]}},indent=2))
+    registry_bytes=[path.read_bytes() for path in (device,entity)]
+    assert ctx.device_registry_fingerprint()!=old['last_deleted_devices_fingerprint']
+    observed=[]
+    def core():
+        observed.append(ctx.read_state()['active_operation']['accepted_generation'])
+        return 'unknown' if uncertain else 'running'
+    ctx.core_disposition=core
+    effects=('repair_startup_state','_repair_startup_state_locked','core_stop','core_start','create_ha_backup',
+        'clear_deleted_devices','restore_deleted_devices_rollback','create_deleted_devices_rollback')
+    with mock.patch.multiple(ctx,**{name:mock.DEFAULT for name in effects}) as spies:
+        for name,spy in spies.items():spy.side_effect=AssertionError('forbidden '+name)
+        with mock.patch.object(w,'prepare',side_effect=AssertionError('completed restart fetch')):
+            main_without_listener(ctx)
+        for spy in spies.values():spy.assert_not_called()
+    current=ctx.read_state()
+    assert observed==[generation] and journal.read_bytes()==journal_bytes
+    assert [path.read_bytes() for path in (device,entity)]==registry_bytes
+    assert ctx.operation_store.readiness_snapshot()['status']=='repaired'
+    assert (current['active_operation'] is not None)==uncertain
+    if uncertain:
+        with pytest.raises(RuntimeError):ctx.claim_command(str(uuid.uuid4()),'deleted_devices_preview',current['operation_generation'],{})
+        return
+    assert current['last_message']==message and current['last_status']=='error'
+    assert current['command_records'][cid]['result']['recovered_prewrite'] is True
+    assert all(current.get(key)==value for key,value in state_store.DELETED_DEVICES_PREVIEW_CLEAR_UPDATES.items())
+    # Genuine second startup is idempotent and Check reads changed current files.
+    with mock.patch.object(w,'prepare',side_effect=AssertionError('restart fetch')):main_without_listener(ctx)
+    assert ctx.read_state()['active_operation'] is None
+    assert ctx.run_deleted_devices_preview_job()
+    assert ctx.read_state()['last_deleted_devices_count']==3
+    assert ctx.read_state()['last_deleted_devices_fingerprint']==ctx.device_registry_fingerprint()
+    assert 'new-a' in json.dumps(ctx.read_state()['last_deleted_devices_tree'])
+    assert journal.read_bytes()==journal_bytes and [path.read_bytes() for path in (device,entity)]==registry_bytes
+
+
+@pytest.mark.parametrize('scenario',['safe','uncertain'])
+def test_native_entrypoint_stand_prepares_unrepaired_state_then_actual_main(tmp_path,scenario):
+    import dev_harness
+    import hashlib
+    ctx=dev_harness.create_native_entrypoint_context(tmp_path/'stand',port=8150,scenario=scenario)
+    before=ctx.native_entrypoint_fixture
+    assert before['pre_start_active_operation']['phase']=='recovery_required'
+    assert hashlib.sha256(ctx.state_path.read_bytes()).hexdigest()==before['pre_start_state_sha256']
+    assert ctx.read_state()['last_deleted_devices_count']==2
+    journal=ctx.data_dir/'native-transition.json';journal_bytes=journal.read_bytes()
+    assert json.loads(journal_bytes)['phase']=='complete'
+    assert ctx.read_state()['last_deleted_devices_fingerprint']!=ctx.device_registry_fingerprint()
+    effects=('repair_startup_state','_repair_startup_state_locked','core_stop','core_start','create_ha_backup',
+        'clear_deleted_devices','restore_deleted_devices_rollback','create_deleted_devices_rollback')
+    with mock.patch.multiple(ctx,**{name:mock.DEFAULT for name in effects}) as spies:
+        for name,spy in spies.items():spy.side_effect=AssertionError('forbidden '+name)
+        main_without_listener(ctx)
+        for spy in spies.values():spy.assert_not_called()
+    assert (ctx.read_state()['active_operation'] is None)==(scenario=='safe')
+    assert journal.read_bytes()==journal_bytes
+    if scenario=='safe':
+        assert ctx.run_deleted_devices_preview_job()
+        assert ctx.read_state()['last_deleted_devices_count']==4
+    assert not any(call.get('forbidden') or call['method']!='GET' for call in ctx.fake_supervisor.calls)
+    # Resume reuses files and enters startup again without seeding or journal forgery.
+    resumed=dev_harness.create_native_entrypoint_context(tmp_path/'stand',port=8150,scenario=scenario,resume=True)
+    assert journal.read_bytes()==journal_bytes
+    main_without_listener(resumed)
+    assert (resumed.read_state()['active_operation'] is None)==(scenario=='safe')
+
+
+@pytest.mark.parametrize('broken',['generation','journal'])
+def test_completed_transition_qualification_failure_never_reconciles_or_listens(transition_fixture,broken):
+    ctx,w,root,source,remote,version=transition_fixture
+    main_without_listener(ctx)
+    if broken=='generation':
+        current=ctx.read_state();current['operation_generation']=2**53-2
+        ctx.state_path.write_text(json.dumps(current))
+    else:
+        (ctx.data_dir/'native-transition.json').write_text('{}')
+    before=ctx.state_path.read_bytes()
+    with mock.patch.object(ctx,'_reconcile_legacy_prewrite_failure',side_effect=AssertionError('premature helper')) as helper:
+        with mock.patch.object(server,'ThreadingHTTPServer') as listener:
+            with pytest.raises(TransitionFailure):server.main(ctx)
+            listener.assert_not_called()
+        helper.assert_not_called()
+    assert ctx.state_path.read_bytes()==before
