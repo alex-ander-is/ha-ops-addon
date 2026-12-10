@@ -1288,6 +1288,87 @@ def test_change_hierarchy_collapse_preserves_pending_diff_and_fresh_result_fence
  """)
 
 
+def test_change_tree_bulk_disclosure_closes_nested_folders_and_preserves_selection():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const directory={path:'homeassistant/a',entry_kind:'directory',kind:'metadata'};
+ const paths=['homeassistant/a/nested/file.yaml','homeassistant/ab/file.yaml'];
+ n.result={ticket:'one',intent:'save',patches:[directory,...paths.map(path=>({path,kind:'modified'})),{path:'homeassistant/a/meta.yaml',kind:'metadata'},{path:'homeassistant/a/large.yaml',eligible:false}]};
+ n.selectAllFiles(true);const selected=n.selectedFiles,patches=JSON.stringify(n.result.patches);
+ const loaded=[];n.loadFile=path=>loaded.push(path);
+ const disclosure=path=>allTemplates(n.fileRows().find(t=>valueAfter(t,'data-file-path')===path||valueAfter(t,'data-group-path')===path)).find(t=>t.strings.join('').includes('class="file-disclosure"'));
+ for(let cycle=0;cycle<3;cycle++){
+   n.expandAllFiles(true);assert.deepEqual([...n.openFiles],paths);assert.equal(n.collapsedDirectories.size,0);
+   assert(n.changeTreeRows().every(row=>!row.hidden));
+   for(const path of ['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab',...paths])assert.equal(valueAfter(disclosure(path),'aria-expanded'),'true');
+   n.expandAllFiles(false);assert.equal(n.openFiles.size,0);
+   assert.deepEqual([...n.collapsedDirectories].sort(),['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab']);
+   assert(n.changeTreeRows().filter(row=>row.depth>0).every(row=>row.hidden));
+   for(const path of ['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab',...paths])assert.equal(valueAfter(disclosure(path),'aria-expanded'),'false');
+   // Opening one ancestor must not reopen any nested folder or file diff.
+   n.toggleChangeDirectory('homeassistant');
+   assert.equal(n.changeTreeRows().find(row=>row.path==='homeassistant/a').hidden,false);
+   assert.equal(n.changeTreeRows().find(row=>row.path===paths[0]).hidden,true);
+   n.expandAllFiles(false);assert.equal(n.collapsedDirectories.has('homeassistant'),true);
+   assert.equal(n.selectedFiles,selected);assert.equal(JSON.stringify(n.result.patches),patches);
+ }
+ assert.deepEqual(loaded,[...paths,...paths,...paths]);
+ """)
+
+
+def test_change_tree_bulk_buttons_work_without_content_diffs():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';n.saveTemplate=n.applyTemplate=()=>nothing;
+ const button=label=>{
+   const template=allTemplates(n.render()).find(t=>t.strings.some(part=>part.includes('>'+label+'</vaadin-button>')));
+   const index=template.strings.findIndex(part=>part.includes('>'+label+'</vaadin-button>'));
+   return {disabled:template.values[index-2],click:template.values[index-1]};
+ };
+ const cases=[
+   [{path:'homeassistant/a/nested',entry_kind:'directory',kind:'metadata'}],
+   [{path:'homeassistant/a/meta.yaml',kind:'metadata'}],
+   [{path:'homeassistant/a/large.yaml',eligible:false,reason:'File is too large'}],
+ ];
+ for(const patches of cases){
+   n.result={ticket:'one',intent:'save',patches,source:'head',policies:[],blocked:[],issues:[]};
+   n.selectAllFiles(true);const selected=n.selectedFiles;let reads=0;n.loadFile=()=>reads++;
+   assert.equal(button('Expand All').disabled,false);assert.equal(button('Collapse All').disabled,false);
+   button('Collapse All').click();assert(n.changeTreeRows().filter(row=>row.depth>0).every(row=>row.hidden));assert.equal(n.openFiles.size,0);
+   button('Expand All').click();assert(n.changeTreeRows().every(row=>!row.hidden));assert.equal(n.openFiles.size,0);
+   assert.equal(reads,0);assert.equal(n.selectedFiles,selected);
+   const actions=allTemplates(n.render()).find(t=>t.strings.join('').includes('>Expand All</vaadin-button>'));
+   // The next button after Collapse All is the content-only wrapping control.
+   assert.equal(actions.values[actions.strings.findIndex(part=>part.includes('>Collapse All</vaadin-button>'))],true);
+ }
+ for(const patches of [[],[{path:'metadata-only',kind:'metadata'}],[{path:'empty-folder',entry_kind:'directory',kind:'metadata'}]]){
+   n.result={ticket:'one',intent:'save',patches,source:'head',policies:[],blocked:[],issues:[]};
+   assert.equal(button('Expand All').disabled,true);assert.equal(button('Collapse All').disabled,true);
+ }
+ """)
+
+
+def test_change_tree_bulk_collapse_cancels_active_and_queued_diffs_before_reopen():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const paths=['homeassistant/a/first.yaml','homeassistant/a/nested/second.yaml'];
+ n.result={ticket:'one',intent:'save',patches:paths.map(path=>({path,kind:'modified'}))};
+ n.selectAllFiles(true);const selected=n.selectedFiles;const reads=[];let finish;
+ fetch=async(url,{signal})=>{const path=url.searchParams.get('path');reads.push({path,signal});return new Promise(resolve=>finish=resolve);};
+ n.expandAllFiles(true);await Promise.resolve();assert.equal(reads.length,1);
+ const queued=n.fileDetails.get(paths[1]).request;assert.equal(queued.controller,undefined);
+ n.expandAllFiles(false);assert.equal(reads[0].signal.aborted,true);assert.equal(n.fileDetails.size,0);assert.equal(n.openFiles.size,0);
+ // A late successful response must not restore canceled details or start queued work.
+ finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(paths[0])}));
+ await n.detailQueue;assert.equal(reads.length,1);assert.equal(n.fileDetails.size,0);assert.equal(n.selectedFiles,selected);
+ fetch=async(url,{signal})=>{const path=url.searchParams.get('path');reads.push({path,signal});return jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(path)});};
+ n.expandAllFiles(true);await n.detailQueue;
+ assert.deepEqual(reads.map(read=>read.path),[paths[0],...paths]);assert.equal(n.collapsedDirectories.size,0);
+ assert.deepEqual([...n.openFiles],paths);assert.equal(n.selectedFiles,selected);
+ for(const path of paths)assert.equal(n.fileDetails.get(path).file.path,path);
+ n.expandAllFiles(true);await n.detailQueue;assert.equal(reads.length,3);
+ """)
+
+
 def test_full_path_copy_is_exact_async_latest_only_and_has_manual_recovery():
     _diff_row_js("""
  const n=new HaOpsNativePreview();const a='homeassistant/a/žluťoučký & same.yaml',b='homeassistant/ab/same.yaml';

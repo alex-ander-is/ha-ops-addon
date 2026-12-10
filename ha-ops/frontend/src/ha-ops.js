@@ -1150,6 +1150,9 @@ class HaOpsNativePreview extends LitElement {
     else this.cancelFile(path);
   }
   expandAllFiles(open) {
+    this.collapsedDirectories = new Set(open ? [] : this.changeTreeRows()
+      .filter(node => node.children.size > 0 || !node.patch || node.patch.entry_kind === 'directory')
+      .map(node => node.path));
     const paths = this.result.patches.filter(row => this.contentCapable(row)).map(row => row.path);
     this.openFiles = new Set(open ? paths : []);
     if (open) for (const path of paths) this.loadFile(path);
@@ -1897,6 +1900,7 @@ class HaOpsNativePreview extends LitElement {
       ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}`;
     const files = this.result?.patches || [];
     const diffFiles = files.filter(row => this.contentCapable(row));
+    const expandable = diffFiles.length > 0 || this.changeTreeRows().some(node => node.children.size > 0);
     const allUnwrapped = diffFiles.length > 0 && diffFiles.every(row => this.unwrappedFiles.has(row.path));
     return html`<h2>Change List</h2>
       ${this.pending && !this.result ? html`<p role="status">Working…</p>` : nothing}
@@ -1905,8 +1909,8 @@ class HaOpsNativePreview extends LitElement {
         <div class="actions">
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(true)}>Select All</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${blocked || !files.length} @click=${() => this.selectAllFiles(false)}>Select None</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
-          <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!expandable} @click=${() => this.expandAllFiles(true)}>Expand All</vaadin-button>
+          <vaadin-button theme="secondary" ?disabled=${!expandable} @click=${() => this.expandAllFiles(false)}>Collapse All</vaadin-button>
           <vaadin-button theme="secondary" ?disabled=${!diffFiles.length} @click=${() => {this.unwrappedFiles = new Set(allUnwrapped ? [] : diffFiles.map(row => row.path));}}>${allUnwrapped ? 'Wrap All Lines' : 'Unwrap All Lines'}</vaadin-button>
         </div>
         <h3>${this.result.intent === 'apply' ? 'Git to HA' : 'HA to Git'}</h3>
