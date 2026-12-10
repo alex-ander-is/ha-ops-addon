@@ -287,6 +287,8 @@ class NativeWorkflow:
             if not row['changed'] and not (attrs['before'] and attrs['after'] and attrs['before'] != attrs['after']):
                 continue
             kind = evidence['kind'][row['path']]
+            if not row['eligible'] and kind == 'modified':
+                kind = 'unavailable'
             if direction == 'apply':
                 kind = {'added': 'deleted', 'deleted': 'added'}.get(kind, kind)
             shown = dict(attrs, before=attrs['after'], after=attrs['before']) if direction == 'apply' else attrs

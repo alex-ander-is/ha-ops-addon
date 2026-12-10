@@ -86,6 +86,20 @@ def _records(output):
     return output[:-1].split(b'\0') if output else []
 
 
+def _numstat_changed(output, path):
+    records = _records(output)
+    if not records:
+        return False
+    fields = records[0].split(b'\t', 2)
+    if (len(records) != 1 or len(fields) != 3 or fields[2] != path
+            or not (fields[:2] == [b'-', b'-']
+                    or all(re.fullmatch(b'[0-9]+', count) for count in fields[:2]))):
+        raise PreviewFailure('Unexpected Git change statistics or identity')
+    # A 0/0 record still represents a mode change or an empty-file deletion.
+    # Binary statistics can also describe an unchanged stat-only candidate.
+    return None if fields[:2] == [b'-', b'-'] else True
+
+
 WORD_REGEX = '[[:alnum:]_]+|[^[:alnum:]_[:space:]]+|[[:space:]]'
 MAX_PRESENTATION_RUNS = 50000
 MAX_PRESENTATION_RAW = 256 * 1024
@@ -147,6 +161,31 @@ class NativePreview:
             raise PreviewFailure('Selected source must be an exact regular blob')
         return fields[0], fields[2]
 
+    def _binary_changed(self, source, path, source_entry, exists):
+        if not exists:
+            return True
+        # Without -w, Git only computes the normalized blob identity.
+        # -C resolves attributes at the worktree despite the runner's cwd='/'.
+        oid = self.git._raw(('-C', str(self.git.root), 'hash-object', '--path=' + os.fsdecode(path), '--',
+                             str(self.git.root / os.fsdecode(path))))
+        if not re.fullmatch(b'[0-9a-f]{40}\n', oid):
+            raise PreviewFailure('Malformed Git content identity')
+        if oid[:-1] != source_entry[1]:
+            return True
+        # Matching bytes can still have a real Git executable-mode change.
+        records = _records(self.git._raw(('diff', '--raw', '-z', '--no-abbrev',
+            '--no-ext-diff', '--no-textconv', '--no-renames', '--no-relative',
+            source, '--', os.fsdecode(path))))
+        if not records:
+            return False
+        fields = records[0].split(b' ')
+        if (len(records) != 2 or records[1] != path or len(fields) != 5
+                or fields[0] != b':' + source_entry[0] or fields[2] != source_entry[1]
+                or fields[1] not in (b'100644', b'100755')
+                or not re.fullmatch(b'[0-9a-f]{40}', fields[3]) or fields[4] != b'M'):
+            raise PreviewFailure('Unexpected Git mode change identity')
+        return fields[0][1:] != fields[1]
+
     def admission(self, source_entry, observed):
         live_size = observed[0][-1][5] if observed[1] else 0
         source_size = 0
@@ -205,11 +244,20 @@ class NativePreview:
                                 if remaining <= 0:
                                     raise PreviewFailure('Oversized status observation budget reached')
                                 observer = NativeGit(self.git.root, self.git.git_dir, timeout=min(self.git.timeout, remaining), output_limit=self.git.output_limit)
-                            raw = observer._raw(('diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', full_commit, '--', os.fsdecode(path)))
-                            names = _records(raw)
-                            if names not in ([], [path]):
-                                raise PreviewFailure('Unexpected Git change identity')
-                            changed = bool(names)
+                            # Name-only can report stale index stat candidates even
+                            # when Git's normalized contents are identical. Numstat
+                            # verifies eligible content without producing a patch.
+                            status = '--numstat' if eligible[path] else '--name-only'
+                            raw = observer._raw(('diff', status, '-z', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-relative', full_commit, '--', os.fsdecode(path)))
+                            if eligible[path]:
+                                changed = _numstat_changed(raw, path)
+                                if changed is None:
+                                    changed = self._binary_changed(full_commit, path, entries[path], before[path][1])
+                            else:
+                                names = _records(raw)
+                                if names not in ([], [path]):
+                                    raise PreviewFailure('Unexpected Git change identity')
+                                changed = bool(names)
                         except (OSError, GitFailure) as error:
                             if eligible[path] or getattr(error, 'cleanup_unverified', False):
                                 raise

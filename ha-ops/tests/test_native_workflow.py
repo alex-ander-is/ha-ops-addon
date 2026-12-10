@@ -147,6 +147,64 @@ def test_directional_preview_summary_delivers_only_bound_file_detail(workflow):
         adapter.preview_file({}, 1, '3.0.2', apply['ticket'], 'apply', path)
 
 
+def test_summary_filters_stat_only_files_but_keeps_real_and_metadata_changes(workflow):
+    from native_metadata import Manifest, Record
+    from test_native_preview import snapshot
+    adapter, root, source = workflow
+    unchanged = {'homeassistant/configuration.yaml': b'old\n',
+                 'homeassistant/same-binary': b'\0identical binary'}
+    for path, content in unchanged.items():
+        (source / path).write_bytes(content)
+        (root / path).write_bytes(content)
+    for name in ('mode.yaml', 'uid.yaml', 'gid.yaml', 'modified.yaml'):
+        (source / 'homeassistant' / name).write_bytes(b'source\n')
+        (root / 'homeassistant' / name).write_bytes(b'source\n')
+    (root / 'homeassistant/modified.yaml').write_bytes(b'actual content change\n')
+    (root / 'homeassistant/mode.yaml').chmod(0o600)
+    (source / 'homeassistant/deleted-empty.yaml').touch()
+    (root / 'homeassistant/added-empty.yaml').touch()
+    records = []
+    for target in [root / 'homeassistant', root / 'homeassistant/nested', *sorted((source / 'homeassistant').rglob('*'))]:
+        path = target.relative_to(root if target.is_relative_to(root) else source).as_posix()
+        live = root / path
+        info = (live if live.exists() else target).stat()
+        uid = info.st_uid + (path == 'homeassistant/uid.yaml')
+        gid = info.st_gid + (path == 'homeassistant/gid.yaml')
+        mode = 0o644 if path == 'homeassistant/mode.yaml' else info.st_mode & 0o7777
+        records.append(Record(path, 'directory' if target.is_dir() else 'file', uid, gid, mode))
+    # Source traversal also contains nested; keep one canonical metadata record.
+    records = {record.path: record for record in records}
+    (source / '.ha-ops').mkdir()
+    (source / '.ha-ops/permissions.json').write_bytes(Manifest(tuple(records.values())).encode())
+    git(source, 'add', '.')
+    git(source, 'commit', '-m', 'Known metadata and summary cases')
+    adapter.prepare({})
+    adapter.confirm({'include': ['homeassistant'], 'exclude': []})
+    index_time = (adapter.git.git_dir / 'index').stat().st_mtime_ns
+    expected = {'homeassistant/modified.yaml': 'modified',
+                'homeassistant/mode.yaml': 'metadata', 'homeassistant/uid.yaml': 'metadata',
+                'homeassistant/gid.yaml': 'metadata', 'homeassistant/new.yaml': 'added',
+                'homeassistant/added-empty.yaml': 'added', 'homeassistant/nested/keep.tmp': 'added',
+                'homeassistant/nested/deleted.yaml': 'deleted', 'homeassistant/deleted-empty.yaml': 'deleted'}
+    for cycle in range(3):
+        for path, content in unchanged.items():
+            (root / path).write_bytes(content)
+            stamp = index_time - (cycle + 10) * 1_000_000_000
+            os.utime(root / path, ns=(stamp, stamp))
+            assert adapter.git._raw(('diff', '--name-only', '-z', adapter._prepared()['source'], '--', path)) == os.fsencode(path) + b'\0'
+        before = snapshot(root), snapshot(adapter.git.git_dir), fingerprint(adapter.data)
+        for direction in ('save', 'apply'):
+            summary = adapter.preview_summary({}, 1, 'fixture', direction)
+            rows = {row['path']: row for row in summary['patches']}
+            kinds = expected if direction == 'save' else {path: {'added': 'deleted', 'deleted': 'added'}.get(kind, kind) for path, kind in expected.items()}
+            assert {path: row['kind'] for path, row in rows.items()} == kinds
+            assert all(row['eligible'] for row in rows.values())
+            for name in ('mode', 'uid', 'gid'):
+                row = rows['homeassistant/' + name + '.yaml']
+                assert row['metadata']['before'] != row['metadata']['after']
+        assert (snapshot(root), snapshot(adapter.git.git_dir), fingerprint(adapter.data)) == before
+
+
 def test_refresh_refuses_staged_or_unknown_index(workflow):
     adapter, root, _ = workflow
     adapter.prepare({})

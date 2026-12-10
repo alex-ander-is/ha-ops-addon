@@ -340,6 +340,205 @@ def source_bytes(repo, path, content):
     return repo._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-m','Intraline source')).strip().decode()
 
 
+def test_summary_ignores_repeated_stat_only_text_and_binary_rewrites_without_writes(fixture):
+    root, repo, source, reader = fixture
+    paths = ['homeassistant/configuration.yaml', 'homeassistant/tracked-binary']
+    contents = {path: (root / path).read_bytes() for path in paths}
+    index_time = (repo.git_dir / 'index').stat().st_mtime_ns
+    for cycle in range(3):
+        for path in paths:
+            target = root / path
+            target.write_bytes(contents[path])
+            # Keep mtime distinctly older than the index, avoiding Git's racy
+            # timestamp shortcut that can otherwise hide the false candidate.
+            stamp = index_time - (cycle + 10) * 1_000_000_000
+            os.utime(target, ns=(stamp, stamp))
+            assert repo._raw(('diff', '--name-only', '-z', source, '--', path)) == os.fsencode(path) + b'\0'
+        before = snapshot(root), snapshot(repo.git_dir)
+        for reverse in (False, True):
+            rows = reader.read(source, paths, summary=True, reverse=reverse).patches
+            assert all(not row.changed and row.patch == b'' for row in rows)
+        assert all(not row.patch for row in reader.read(source, paths).patches)
+        assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('old,new', [
+    (b'old\n', b'new\n'), (b'\0old', b'\0new'),
+    (b'old\n', None), (b'', None), (None, b'new\n'), (None, b''),
+    (None, b'\0new'), (b'\0old', None),
+])
+def test_summary_keeps_real_content_binary_and_empty_file_changes(fixture, old, new):
+    root, repo, source, reader = fixture
+    path = 'homeassistant/:(glob)* [literal]\tcafé.yaml'
+    if old is not None:
+        source = source_bytes(repo, path, old)
+    if new is None:
+        (root / path).unlink()
+    else:
+        (root / path).write_bytes(new)
+    before = snapshot(root), snapshot(repo.git_dir)
+    original, calls = repo._raw, []
+    def observe(command, **kwargs):
+        calls.append(command)
+        return original(command, **kwargs)
+    with mock.patch.object(repo, '_raw', side_effect=observe):
+        for reverse in (False, True):
+            row, = reader.read(source, [path], summary=True, reverse=reverse).patches
+            assert row.changed and row.eligible and row.patch == b''
+    diffs = [command for command in calls if command[0] == 'diff']
+    assert all('--numstat' in command and '--binary' not in command and '--no-relative' in command for command in diffs)
+    assert bool(diffs) == (old is not None)
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('filemode', ['true', 'false'])
+@pytest.mark.parametrize('path', ['homeassistant/configuration.yaml', 'homeassistant/tracked-binary'])
+def test_summary_respects_git_mode_policy_including_zero_line_statistics(fixture, filemode, path):
+    root, repo, source, reader = fixture
+    repo._raw(('config', '--file', str(repo.git_dir / 'config'), 'core.filemode', filemode), framed=False)
+    (root / path).chmod(0o755)
+    before = snapshot(root), snapshot(repo.git_dir)
+    row, = reader.read(source, [path], summary=True).patches
+    assert row.changed == (filemode == 'true')
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('content', [b'normalized\n', b'\0normalized\n'])
+def test_summary_uses_git_crlf_normalization_without_refreshing_index(fixture, content):
+    root, repo, _, reader = fixture
+    (root / '.gitattributes').write_text('homeassistant/*.yaml -diff text eol=lf\n')
+    repo._raw(('add', '--', '.gitattributes'))
+    path = 'homeassistant/configuration.yaml'
+    source = source_bytes(repo, path, content)
+    live = content.replace(b'\n', b'\r\n')
+    (root / path).write_bytes(live)
+    stamp = (repo.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    before = snapshot(root), snapshot(repo.git_dir)
+    row, = reader.read(source, [path], summary=True).patches
+    assert not row.changed
+    assert reader.read(source, [path]).patches[0].patch == b''
+    assert (root / path).read_bytes() == live
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('raw', [
+    b'1\t1\thomeassistant/configuration.yaml',
+    b'1\t1\thomeassistant/other.yaml\0',
+    b'1\t1\thomeassistant/configuration.yaml\0\0',
+    b'1\t1\thomeassistant/configuration.yaml\0' * 2,
+    b'-\t1\thomeassistant/configuration.yaml\0',
+    b'1\t-\thomeassistant/configuration.yaml\0',
+    b'\t1\thomeassistant/configuration.yaml\0',
+    b'+1\t1\thomeassistant/configuration.yaml\0',
+    b'1\t1\t\0old\0homeassistant/configuration.yaml\0',
+    b'homeassistant/configuration.yaml\0',
+])
+def test_summary_refuses_malformed_statistics_or_foreign_identity(fixture, raw):
+    root, repo, source, reader = fixture
+    before = snapshot(root), snapshot(repo.git_dir)
+    original = repo._raw
+    def malformed(command, **kwargs):
+        return raw if command[:2] == ('diff', '--numstat') else original(command, **kwargs)
+    with mock.patch.object(repo, '_raw', side_effect=malformed), pytest.raises(PreviewFailure):
+        reader.read(source, ['homeassistant/configuration.yaml'], summary=True)
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('bad', ['oid', 'oid-newline', 'foreign', 'duplicate', 'mode',
+                                 'source-mode', 'source-oid', 'status', 'truncated'])
+def test_summary_binary_identity_and_mode_framing_fail_closed(fixture, bad):
+    root, repo, source, reader = fixture
+    path = 'homeassistant/tracked-binary'
+    entry = reader._source_entry(source, os.fsencode(path))
+    valid = b':100644 100644 ' + entry[1] + b' ' + b'0' * 40 + b' M\0' + os.fsencode(path) + b'\0'
+    malformed = {
+        'foreign': valid.replace(os.fsencode(path), b'homeassistant/foreign'),
+        'duplicate': valid + valid, 'mode': valid.replace(b' 100644 ', b' 120000 ', 1),
+        'source-mode': valid.replace(b':100644', b':100755'),
+        'source-oid': valid.replace(entry[1], b'f' * 40),
+        'status': valid.replace(b' M\0', b' D\0'), 'truncated': valid[:-1],
+    }
+    original = repo._raw
+    def broken(command, **kwargs):
+        if 'hash-object' in command:
+            assert command == ('-C', str(root), 'hash-object', '--path=' + path, '--', str(root / path))
+            return b'not-an-oid\n' if bad == 'oid' else entry[1] if bad == 'oid-newline' else entry[1] + b'\n'
+        if command[:2] == ('diff', '--raw'):
+            return malformed[bad]
+        return original(command, **kwargs)
+    # Force the non-racy binary stat-only candidate to enter both fallback reads.
+    stamp = (repo.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    before = snapshot(root), snapshot(repo.git_dir)
+    with mock.patch.object(repo, '_raw', side_effect=broken), pytest.raises(PreviewFailure):
+        reader.read(source, [path], summary=True)
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('phase', ['hash-object', 'raw'])
+def test_summary_binary_query_failure_cannot_suppress_changed_status(fixture, phase):
+    root, repo, source, reader = fixture
+    path = 'homeassistant/tracked-binary'
+    stamp = (repo.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    before = snapshot(root), snapshot(repo.git_dir)
+    original = repo._raw
+    def failed(command, **kwargs):
+        if phase == 'hash-object' and 'hash-object' in command or phase == 'raw' and command[:2] == ('diff', '--raw'):
+            raise GitFailure('Synthetic bounded binary observation failure')
+        return original(command, **kwargs)
+    with mock.patch.object(repo, '_raw', side_effect=failed), pytest.raises(GitFailure, match='bounded binary'):
+        reader.read(source, [path], summary=True)
+    assert (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+def test_summary_binary_hashing_keeps_external_filters_disabled(fixture, monkeypatch, tmp_path):
+    root, repo, source, reader = fixture
+    path = 'homeassistant/tracked-binary'
+    marker = tmp_path / 'external-filter-ran'
+    hostile = tmp_path / 'global-config'
+    hostile.write_text('[filter "unsafe"]\n clean = touch ' + str(marker) + '\n[diff]\n external = touch ' + str(marker) + '\n')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(hostile))
+    monkeypatch.setenv('GIT_EXTERNAL_DIFF', 'touch ' + str(marker))
+    (root / '.gitattributes').write_text('homeassistant/tracked-binary filter=unsafe -diff\n')
+    stamp = (repo.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    before = snapshot(root), snapshot(repo.git_dir)
+    assert not reader.read(source, [path], summary=True).patches[0].changed
+    assert not marker.exists() and (snapshot(root), snapshot(repo.git_dir)) == before
+    repo._raw(('config', '--file', str(repo.git_dir / 'config'), 'filter.unsafe.clean',
+               'touch ' + str(marker)), framed=False)
+    before = snapshot(root), snapshot(repo.git_dir)
+    with pytest.raises(GitFailure):
+        reader.read(source, [path], summary=True)
+    assert not marker.exists() and (snapshot(root), snapshot(repo.git_dir)) == before
+
+
+@pytest.mark.parametrize('change', ['live', 'index'])
+@pytest.mark.parametrize('phase', ['numstat', 'hash-object', 'raw'])
+def test_summary_withholds_results_when_eligible_inputs_change_during_statistics(fixture, change, phase):
+    root, repo, source, reader = fixture
+    original = repo._raw
+    path = 'homeassistant/configuration.yaml' if phase == 'numstat' else 'homeassistant/tracked-binary'
+    stamp = (repo.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    mutated = []
+    def racing(command, **kwargs):
+        result = original(command, **kwargs)
+        if (phase == 'hash-object' and 'hash-object' in command
+                or phase != 'hash-object' and command[:2] == ('diff', '--' + phase)):
+            mutated.append(True)
+            if change == 'live':
+                (root / path).write_bytes(b'changed during observation\n')
+            else:
+                original(('update-index', '--skip-worktree', '--', path))
+        return result
+    with mock.patch.object(repo, '_raw', side_effect=racing), pytest.raises(PreviewFailure):
+        reader.read(source, [path], summary=True)
+    assert mutated
+
+
 @pytest.mark.parametrize('old,new', [
     (b'alpha 10 middle omega 30\n',b'beta 20 middle delta 40\n'),
     (b'  indent\ttext\r\n',b'    indent text\r\n'),

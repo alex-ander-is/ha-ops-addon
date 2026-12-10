@@ -97,6 +97,11 @@ def test_both_side_file_boundary_summary_and_forced_admission(workflow,side,extr
             row=next(row for row in summary['patches'] if row['path']==path)
             assert row['eligible'] is (extra==0)
             assert row['reason']==('' if extra==0 else 'File is too large')
+            expected = {'live': 'unavailable' if extra else 'modified',
+                        'source': 'unavailable' if extra else 'modified',
+                        'deleted': 'deleted' if direction == 'save' else 'added',
+                        'added': 'added' if direction == 'save' else 'deleted'}
+            assert row['kind'] == expected[side]
             if extra:
                 with pytest.raises(GitFailure,match='File is too large'):
                     w.preview_file({},1,'fixture',summary['ticket'],direction,path)
@@ -108,6 +113,43 @@ def test_both_side_file_boundary_summary_and_forced_admission(workflow,side,extr
             with pytest.raises(GitFailure,match='File is too large'):
                 w.preview({},exact_paths=[path])
     assert w._index_snapshot()==index
+
+
+def test_identical_oversized_stat_candidate_is_refused_without_claiming_modified(workflow):
+    import os
+    from native_git import NativeGit
+    from test_native_preview import snapshot
+    w, root, source = workflow
+    path = 'homeassistant/identical-oversized.yaml'
+    content = b'x' * (FILE_CONTENT_LIMIT + 1)
+    (source / path).write_bytes(content)
+    (root / path).write_bytes(content)
+    git(source, 'add', '.')
+    git(source, 'commit', '-m', 'Identical refused content')
+    w.prepare({})
+    w.confirm({'include': ['homeassistant'], 'exclude': []})
+    stamp = (w.git.git_dir / 'index').stat().st_mtime_ns - 10_000_000_000
+    os.utime(root / path, ns=(stamp, stamp))
+    before = snapshot(root), snapshot(w.git.git_dir)
+    original, status_calls = NativeGit._raw, []
+    def bounded(git_instance, args, **kwargs):
+        if args[-1:] == (path,):
+            assert '--numstat' not in args and 'hash-object' not in args
+            if args[:2] == ('diff', '--name-only'):
+                status_calls.append(git_instance.timeout)
+        return original(git_instance, args, **kwargs)
+    with mock.patch.object(NativeGit, '_raw', bounded):
+        for direction in ('save', 'apply'):
+            result = w.preview_summary({}, 1, 'fixture', direction)
+            rows = {row['path']: row for row in result['patches']}
+            assert rows[path]['kind'] == 'unavailable'
+            assert rows[path]['eligible'] is False
+            assert rows[path]['reason'] == 'File is too large'
+            assert rows['homeassistant/configuration.yaml']['kind'] == 'modified'
+            with pytest.raises(GitFailure, match='File is too large'):
+                w.preview_file({}, 1, 'fixture', result['ticket'], direction, path)
+    assert len(status_calls) == 2 and all(0 < timeout <= 1 for timeout in status_calls)
+    assert (snapshot(root), snapshot(w.git.git_dir)) == before
 
 
 def test_trusted_patch_stream_only_and_blob_limit_unchanged(workflow):
