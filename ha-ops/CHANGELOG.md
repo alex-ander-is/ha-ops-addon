@@ -2,6 +2,15 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.20
+
+- Deliver accumulated Change List and release workflow repairs.
+- Omit unchanged text and binary files while preserving real content and permission changes.
+- Restore Collapse All and Expand All for every Change List folder and file diff.
+- Keep oversized files visibly refused without an unverified Modified label.
+- Clarify retained-device discovery and color deleted-device icons red.
+- Restore annotated tags in CI and drive releases through mandatory reviewed gates, durable recovery and verified completion.
+
 ## 3.0.19
 
 - Show verified changes and restore bulk Change List controls.
