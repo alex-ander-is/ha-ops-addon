@@ -73,7 +73,7 @@ def release_fixture(tmp_path, monkeypatch):
     root = tmp_path / 'repository'
     root.mkdir()
     for name in ('release', 'release-interactive', 'release-runner', 'publish-release', 'release-orchestrator.py', 'release-metadata.py',
-                 'release-publication.py', 'release-ci.py', 'release-policy.py', 'release-github.py',
+                 'release-publication.py', 'release-ci.py', 'release-policy.py', 'release-github.py', 'release-recovery.py',
                  'requirements-dev.txt', 'AGENTS.md', 'README.md', 'repository.yaml', '.gitignore'):
         shutil.copy2(ROOT / name, root / name)
     for name in ('.githooks', '.github/workflows'):
@@ -180,7 +180,9 @@ def release_fixture(tmp_path, monkeypatch):
             return result
         return original(self, args, **kwargs)
     monkeypatch.setattr(module.publication.Publication, 'command', command)
-    return module, root, remote, intent, intent_path, prior, old_tag, control
+    fixture = module, root, remote, intent, intent_path, prior, old_tag, control
+    hosted_api(fixture, monkeypatch)
+    return fixture
 
 
 def test_real_git_complete_release_and_repeat_no_effect(release_fixture):
@@ -264,7 +266,7 @@ def seed_failed_checkpoint(fixture):
     return p, p.path.read_bytes()
 
 
-@pytest.mark.parametrize('bad', ['pending', 'changed-tag', 'unknown', 'no-auth', 'read-only', 'draft-page-two',
+@pytest.mark.parametrize('bad', ['pending', 'changed-tag', 'unknown', 'read-only', 'draft-page-two',
                                  'pagination-limit', 'api-unavailable', 'rerun-before-activation'])
 def test_failed_predecessor_refuses_unverified_absence_or_attempts(release_fixture, monkeypatch, bad):
     module, root, remote, intent, path, prior, old_tag, control = release_fixture
@@ -276,6 +278,8 @@ def test_failed_predecessor_refuses_unverified_absence_or_attempts(release_fixtu
     original = module.github.request
     def api(api_path, payload=None, **kwargs):
         if bad == 'read-only' and api_path == '': return {'full_name': module.github.REPO, 'permissions': {'push': False}}
+        if bad == 'rerun-before-activation' and api_path.startswith('/actions/runs?'):
+            control['pending_predecessor'] = True
         if api_path.startswith('/releases?'):
             if bad == 'api-unavailable': raise ValueError('API unavailable')
             if bad == 'draft-page-two':
@@ -284,10 +288,14 @@ def test_failed_predecessor_refuses_unverified_absence_or_attempts(release_fixtu
             if bad == 'rerun-before-activation': control['pending_predecessor'] = True
         return original(api_path, payload, **kwargs)
     monkeypatch.setattr(module.github, 'request', api)
-    with pytest.raises((module.Blocked, ValueError)): module.Runner(30, .01).run(path)
+    with pytest.raises((module.Blocked, ValueError)):
+        if bad in ('read-only', 'draft-page-two', 'pagination-limit', 'api-unavailable'):
+            module.github.release_absence('3.0.19', p.remaining)
+        else:
+            module.Runner(30, .01).run(path)
     assert p.path.read_bytes() == before
     assert not list(p.private.glob('predecessor-*.json'))
-    assert control['pushes'] == []
+    assert len(control['pushes']) == (1 if bad == 'rerun-before-activation' else 0)
 
 
 @pytest.mark.parametrize('boundary', ['archive', 'activation', 'metadata-files', 'metadata-commit', 'tag-created',
@@ -595,3 +603,401 @@ def test_real_git_cleanup_only_exact_owned_integrated_refs(release_fixture, monk
         assert git(root, 'for-each-ref', '--format=%(objectname)', ref) == ''
         assert git(remote, 'for-each-ref', '--format=%(objectname)', ref) == ''
         assert len(control['pushes']) == 4
+
+
+def hosted_api(fixture, monkeypatch):
+    """Public runs/jobs API with identities from the actual disposable Git state."""
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    from datetime import datetime, timezone
+    original = module.github.request
+    control.update(hosted_attempt=1, hosted_status='completed', hosted_conclusion='success',
+                   qualifier_time=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'))
+    def api(api_path, payload=None, **kwargs):
+        if api_path.startswith('/actions/runs?'):
+            if control.get('missing_hosted'): return {'total_count': 0, 'workflow_runs': []}
+            row = dict(id=909, run_number=12, run_attempt=control['hosted_attempt'], path=module.recovery.PATH,
+                       repository={'full_name': module.github.REPO}, head_repository={'full_name': module.github.REPO},
+                       event='push', head_sha=intent['implementation_sha'], head_branch='main',
+                       display_title=module.recovery.TITLE, status=control['hosted_status'], conclusion=control['hosted_conclusion'])
+            row.update(control.get('hosted_run_changes', {}))
+            return {'total_count': 1, 'workflow_runs': [row]}
+        if api_path.startswith('/actions/runs/909/attempts/'):
+            previous = dict(ref='refs/tags/3.0.19', sha=prior, tag_object=old_tag)
+            status = module.ci.strict_status(previous['ref'], prior, module.ci.push_runs(prior))
+            fingerprint = module.recovery.fingerprint(intent['implementation_sha'], previous, status, 909, control['hosted_attempt'])
+            common = dict(run_id=909, run_attempt=control['hosted_attempt'], head_sha=intent['implementation_sha'],
+                          head_branch='main', status='completed', conclusion='success', completed_at=control['qualifier_time'])
+            jobs = [dict(common, id=1001, name=module.recovery.QUALIFIER), dict(common, id=1002, name=module.recovery.PROOF + fingerprint)]
+            if control.get('bad_proof'): jobs[1]['name'] = module.recovery.PROOF + '0' * 64
+            if control.get('bad_job'): jobs[0].update(control['bad_job'])
+            if control.get('rerun_during_jobs'):
+                control['hosted_attempt'] += 1
+                control['hosted_status'] = 'queued'
+            return {'total_count': 2, 'jobs': jobs}
+        return original(api_path, payload, **kwargs)
+    monkeypatch.setattr(module.github, 'request', api)
+    return api
+
+
+def reviewed_descendant(fixture):
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    runner = module.Runner(90, .01)
+    old = dict(intent)
+    old['review'] = '.codex-audit/runs/original/state.json'
+    old_review = root / old['review']
+    old_review.parent.mkdir(parents=True)
+    audit = json.loads((root / intent['review']).read_text())
+    audit['run'] = 'original'
+    old_review.write_text(json.dumps(audit))
+    reviewed, tree = runner.review(old)
+    workflow = runner.workflow(old['implementation_sha'])
+    identity = module.digest(dict(intent=old, review_digest=reviewed, origin=str(remote), workflow=workflow))
+    runner.state = dict(schema=1, status='active', phase='admit', root=str(root), gitdir=str(runner.p.gitdir), origin=str(remote),
+                        intent=old, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
+                        created=module.timestamp(), outcome='needs-attention', blockers=['credential-required'], next_action='inspect')
+    runner.save()
+    raw = runner.path.read_bytes()
+    (root / 'repair.txt').write_text('Reviewed hosted recovery descendant\n')
+    git(root, 'add', 'repair.txt'); git(root, 'commit', '-m', 'Qualify hosted recovery')
+    sha, tree = git(root, 'rev-parse', 'HEAD'), git(root, 'rev-parse', 'HEAD^{tree}')
+    audit.update(run='fixture', commit=sha, reviewed_tree=tree, commit_snapshot={'head': sha, 'status': []}, events=[{'type': 'committed', 'commit': sha}])
+    (root / intent['review']).write_text(json.dumps(audit))
+    intent['implementation_sha'] = sha
+    path.write_text(json.dumps(intent))
+    return raw
+
+
+def test_hosted_rebind_bootstrap_lost_response_and_complete_release_without_local_token(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    original_coordinator = reviewed_descendant(release_fixture)
+    import hashlib
+    expected = hashlib.sha256(original_coordinator).hexdigest()
+    runner = module.Runner(90, .01)
+    assert runner.rebind(path, expected)['rebound']
+    assert runner.rebind(path, expected)['rebound']
+    assert p.path.read_bytes() == before and not control['pushes']
+    hosted_api(release_fixture, monkeypatch)
+    monkeypatch.delenv('GITHUB_TOKEN')
+    control.update(missing_hosted=True, lost_push=True)
+    with pytest.raises(module.Pending, match='hosted recovery'):
+        module.Runner(90, .01).run(path)
+    assert p.path.read_bytes() == before
+    assert len(control['pushes']) == 1
+    assert git(remote, 'rev-parse', 'main') == intent['implementation_sha']
+    assert git(root, 'tag', '--list', '3.0.20') == ''
+    control['missing_hosted'] = False
+    receipt = module.Runner(90, .01).run(path)
+    assert receipt['complete'] and receipt['version'] == '3.0.20'
+    assert len(control['pushes']) == 3
+    assert git(remote, 'rev-parse', '3.0.19') == old_tag
+    archive = json.loads((p.private / receipt['predecessor']['file']).read_text())
+    import base64
+    assert base64.b64decode(archive['checkpoint']) == before
+    journal = json.loads((p.private / 'coordinator.json').read_text())
+    lineage = json.loads((p.private / journal['lineage']['file']).read_text())
+    assert base64.b64decode(lineage['original']) == original_coordinator
+    bootstrap = list(p.private.glob('implementation-bootstrap-*.json'))
+    assert len(bootstrap) == 1 and json.loads(bootstrap[0].read_text())['purpose'] == 'implementation-bootstrap'
+    assert all(payload is None for _, payload in control['requests'])
+
+
+@pytest.mark.parametrize('bad', ['missing', 'queued', 'failed', 'forged', 'job-sha', 'fork', 'path', 'expired', 'future', 'rerun'])
+def test_hosted_certificate_refuses_uncertified_successor(release_fixture, monkeypatch, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    hosted_api(release_fixture, monkeypatch)
+    if bad == 'missing': control['missing_hosted'] = True
+    if bad == 'queued': control['hosted_status'] = 'queued'
+    if bad == 'failed': control['hosted_conclusion'] = 'failure'
+    if bad == 'forged': control['bad_proof'] = True
+    if bad == 'job-sha': control['bad_job'] = {'head_sha': '0' * 40}
+    if bad == 'fork': control['hosted_run_changes'] = {'head_repository': {'full_name': 'foreign/fork'}}
+    if bad == 'path': control['hosted_run_changes'] = {'path': 'foreign.yml'}
+    if bad == 'expired': control['qualifier_time'] = '2020-01-01T00:00:00Z'
+    if bad == 'future': control['qualifier_time'] = '2099-01-01T00:00:00Z'
+    if bad == 'rerun': control['rerun_during_jobs'] = True
+    monkeypatch.delenv('GITHUB_TOKEN')
+    with pytest.raises((module.Blocked, ValueError)):
+        module.Runner(60, .01).run(path)
+    assert p.path.read_bytes() == before and not list(p.private.glob('predecessor-*.json'))
+    assert git(root, 'rev-parse', 'HEAD') == intent['implementation_sha']
+    assert git(root, 'tag', '--list', '3.0.20') == ''
+    assert len(control['pushes']) == 1
+
+
+@pytest.mark.parametrize('bad', ['effect', 'metadata', 'unknown', 'notes', 'kind', 'cas'])
+def test_rebind_refuses_effects_business_drift_and_stale_cas(release_fixture, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    raw = reviewed_descendant(release_fixture)
+    import hashlib
+    expected = hashlib.sha256(raw).hexdigest()
+    coordinator = p.private / 'coordinator.json'
+    if bad in ('effect', 'metadata', 'unknown'):
+        state = json.loads(raw)
+        state[{'effect': 'effect', 'metadata': 'metadata_sha', 'unknown': 'unexpected'}[bad]] = {'name': 'push'} if bad == 'effect' else 'residue'
+        module.publication.durable_json(coordinator, state)
+        expected = hashlib.sha256(coordinator.read_bytes()).hexdigest()
+    if bad in ('notes', 'kind'):
+        intent[bad] = '- Different release business behavior.' if bad == 'notes' else 'minor'
+        path.write_text(json.dumps(intent))
+    if bad == 'cas': expected = '0' * 64
+    unchanged = coordinator.read_bytes()
+    with pytest.raises(module.Blocked): module.Runner(30, .01).rebind(path, expected)
+    assert coordinator.read_bytes() == unchanged and p.path.read_bytes() == before
+    assert control['pushes'] == []
+
+
+@pytest.mark.parametrize('bad', [None, 'draft-page-two', 'forbidden', 'pagination', 'context', 'pending'])
+def test_hosted_installation_token_scan_requires_complete_draft_visibility(release_fixture, monkeypatch, tmp_path, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    seed_failed_checkpoint(release_fixture)
+    output = tmp_path / 'hosted-output'
+    output.write_text('')
+    for key, value in dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=module.github.REPO,
+                           GITHUB_REF='refs/heads/main', GITHUB_EVENT_NAME='push',
+                           GITHUB_SHA=intent['implementation_sha'], GITHUB_RUN_ID='909',
+                           GITHUB_RUN_ATTEMPT='1', GITHUB_OUTPUT=str(output)).items():
+        monkeypatch.setenv(key, value)
+    if bad == 'context': monkeypatch.setenv('GITHUB_EVENT_NAME', 'pull_request')
+    if bad == 'pending': control['pending_predecessor'] = True
+    monkeypatch.setattr(module.recovery, 'load', lambda name: module.github if name == 'release-github' else module.ci)
+    requested = []
+    def api(api_path, payload=None, **kwargs):
+        requested.append(api_path)
+        assert payload is None and kwargs['authenticated'] is True
+        # No user identity or repository permissions.push lookup: this models
+        # an installation token whose authority comes from the fixed job.
+        assert api_path.startswith('/releases?')
+        if bad == 'forbidden': raise ValueError('HTTP 403')
+        if bad == 'draft-page-two':
+            return [{'tag_name': 'other'}] * 100 if api_path.endswith('=1') else [{'tag_name': '3.0.19', 'draft': True}]
+        if bad == 'pagination': return [{'tag_name': 'other'}] * 100
+        return []
+    monkeypatch.setattr(module.github, 'request', api)
+    if bad:
+        with pytest.raises(ValueError): module.recovery.qualify()
+        assert output.read_text() == ''
+    else:
+        module.recovery.qualify()
+        assert output.read_text().startswith('fingerprint=')
+        assert len(output.read_text().strip().split('=')[1]) == 64
+    if bad in ('context', 'pending'): assert requested == []
+
+
+@pytest.mark.parametrize('boundary', ['archive', 'activation'])
+def test_rebind_archive_activation_crash_is_exactly_repeatable(release_fixture, monkeypatch, boundary):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    raw = reviewed_descendant(release_fixture)
+    import hashlib
+    expected = hashlib.sha256(raw).hexdigest()
+    durable = module.publication.durable_json
+    crashed = []
+    def write(destination, value):
+        if not crashed and ((boundary == 'archive' and destination.name.startswith('coordinator-lineage-'))
+                            or (boundary == 'activation' and destination.name == 'coordinator.json')):
+            durable(destination, value)
+            crashed.append(True)
+            raise KeyboardInterrupt('fixture after durable write')
+        return durable(destination, value)
+    monkeypatch.setattr(module.publication, 'durable_json', write)
+    with pytest.raises(KeyboardInterrupt): module.Runner(30, .01).rebind(path, expected)
+    assert module.Runner(30, .01).rebind(path, expected)['rebound']
+    assert len(list(p.private.glob('coordinator-lineage-*.json'))) == 1
+    assert p.path.read_bytes() == before and not control['pushes']
+
+
+@pytest.mark.parametrize('bad', ['runs-duplicate', 'runs-truncated', 'jobs-duplicate', 'jobs-truncated', 'pull-request', 'wrong-sha'])
+def test_public_certificate_rejects_malformed_or_foreign_api_identity(release_fixture, monkeypatch, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    original = module.github.request
+    def api(api_path, *args, **kwargs):
+        value = original(api_path, *args, **kwargs)
+        if api_path.startswith('/actions/runs?'):
+            if bad == 'runs-duplicate': value['workflow_runs'] *= 2; value['total_count'] = 2
+            if bad == 'runs-truncated': value['total_count'] = 2
+            if bad == 'pull-request': value['workflow_runs'][0]['event'] = 'pull_request'
+            if bad == 'wrong-sha': value['workflow_runs'][0]['head_sha'] = '0' * 40
+        elif api_path.startswith('/actions/runs/909/'):
+            if bad == 'jobs-duplicate': value['jobs'].append(dict(value['jobs'][0])); value['total_count'] = 3
+            if bad == 'jobs-truncated': value['total_count'] = 3
+        return value
+    monkeypatch.setattr(module.github, 'request', api)
+    with pytest.raises(ValueError):
+        module.recovery.verify(p, p.load(), intent['implementation_sha'], module.ci, module.github)
+    assert p.path.read_bytes() == before and not control['pushes']
+
+
+def test_hosted_observation_cannot_hide_working_metadata_drift_before_commit(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    seed_failed_checkpoint(release_fixture)
+    original = module.Runner.hosted_guard
+    changed = []
+    def observed(self):
+        original(self)
+        if self.state['phase'] == 'metadata-commit' and not changed:
+            changed.append(True)
+            target = root / 'ha-ops/CHANGELOG.md'
+            target.write_text(target.read_text().replace(intent['notes'], '- Unreviewed bytes introduced during hosted observation.'))
+    monkeypatch.setattr(module.Runner, 'hosted_guard', observed)
+    with pytest.raises(module.Blocked, match='working bytes'):
+        module.Runner(90, .01).run(path)
+    assert changed and git(root, 'rev-parse', 'HEAD') == intent['implementation_sha']
+    assert len(control['pushes']) == 1 and not git(root, 'tag', '--list', '3.0.20')
+
+
+def test_new_hosted_proof_after_archive_crash_preserves_history_and_resumes(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    original = module.publication.durable_json
+    stopped = []
+    def write(destination, value):
+        original(destination, value)
+        if destination.name.startswith('predecessor-') and not stopped:
+            stopped.append(True)
+            raise OSError('fixture archive crash')
+    monkeypatch.setattr(module.publication, 'durable_json', write)
+    with pytest.raises(OSError): module.Runner(90, .01).run(path)
+    assert p.path.read_bytes() == before
+    control['hosted_attempt'] = 2
+    assert module.Runner(90, .01).run(path)['complete']
+    assert len(list(p.private.glob('predecessor-*.json'))) == 2
+    assert len(control['pushes']) == 3 and git(remote, 'rev-parse', '3.0.19') == old_tag
+
+
+@pytest.mark.parametrize('boundary', ['final-api', 'final-local-guard'])
+def test_hosted_expiry_after_blocking_observations_refuses_first_metadata_commit(release_fixture, monkeypatch, boundary):
+    from datetime import datetime, timezone, timedelta
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    clock = {'now': datetime.now(timezone.utc), 'reads': 0, 'expired': False}
+    control['qualifier_time'] = (clock['now'] - timedelta(seconds=590)).isoformat().replace('+00:00', 'Z')
+    class Clock:
+        @staticmethod
+        def now(tz): return clock['now']
+        fromisoformat = staticmethod(datetime.fromisoformat)
+    monkeypatch.setattr(module.recovery, 'datetime', Clock)
+    api, context = module.github.request, module.Runner.context
+    def expire():
+        clock['now'] += timedelta(seconds=20)
+        clock['expired'] = True
+    def observed_api(api_path, *args, **kwargs):
+        value = api(api_path, *args, **kwargs)
+        state = json.loads((p.private / 'coordinator.json').read_text())
+        if boundary == 'final-api' and state['phase'] == 'metadata-commit' and api_path.startswith('/actions/runs?'):
+            clock['reads'] += 1
+            if clock['reads'] == 2: expire()
+        return value
+    def observed_context(self):
+        context(self)
+        if boundary == 'final-local-guard' and self.state['phase'] == 'metadata-commit' and not clock['expired']:
+            # This guard is after the last remote observation and before issue.
+            if self.p.git('diff', '--cached', '--name-only'):
+                clock['reads'] += 1
+                if clock['reads'] == 2: expire()
+    monkeypatch.setattr(module.github, 'request', observed_api)
+    monkeypatch.setattr(module.Runner, 'context', observed_context)
+    with pytest.raises(module.Pending, match='expired'):
+        module.Runner(90, .01).run(path)
+    assert clock['expired'] and git(root, 'rev-parse', 'HEAD') == intent['implementation_sha']
+    assert len(control['pushes']) == 1 and not git(root, 'tag', '--list', '3.0.20')
+
+
+@pytest.mark.parametrize('kind', ['lineage', 'predecessor'])
+@pytest.mark.parametrize('unsafe', ['dangling', 'directory'])
+def test_immutable_recovery_archives_refuse_existing_unsafe_objects(release_fixture, monkeypatch, kind, unsafe):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    if kind == 'lineage':
+        raw = reviewed_descendant(release_fixture)
+        expected = hashlib.sha256(raw).hexdigest()
+        runner = module.Runner(30, .01)
+        reviewed, tree = runner.review(intent)
+        identity = module.digest(dict(intent=intent, review_digest=reviewed, origin=str(remote), workflow=runner.workflow(intent['implementation_sha'])))
+        destination = p.private / ('coordinator-lineage-' + expected + '-' + identity + '.json')
+        coordinator = (p.private / 'coordinator.json').read_bytes()
+        operation = lambda: runner.rebind(path, expected)
+    else:
+        original = module.Runner.save
+        created = []
+        def save(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            if kwargs.get('effect', {}).get('name') == 'archive-predecessor':
+                destination = p.private / kwargs['effect']['file']
+                destination.symlink_to(p.private / 'unknown-target') if unsafe == 'dangling' else destination.mkdir()
+                created.append(destination)
+        monkeypatch.setattr(module.Runner, 'save', save)
+        operation = lambda: module.Runner(90, .01).run(path)
+        destination = None
+    if destination:
+        destination.symlink_to(p.private / 'unknown-target') if unsafe == 'dangling' else destination.mkdir()
+    with pytest.raises((module.Blocked, OSError)):
+        operation()
+    if destination is None: destination = created[0]
+    assert destination.is_symlink() if unsafe == 'dangling' else destination.is_dir()
+    if kind == 'lineage': assert (p.private / 'coordinator.json').read_bytes() == coordinator
+    assert p.path.read_bytes() == before and not git(root, 'tag', '--list', '3.0.20')
+
+
+@pytest.mark.parametrize('crash', ['before-commit', 'after-commit', 'after-commit-no-witness'])
+def test_expired_hosted_proof_reconciles_only_a_witnessed_metadata_issue(release_fixture, monkeypatch, crash):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    original = module.publication.Publication.command
+    stopped = []
+    def command(self, args, **kwargs):
+        is_commit = args[:2] == ['git', 'commit']
+        if is_commit and not stopped and crash == 'before-commit':
+            stopped.append(True)
+            raise OSError('fixture before metadata commit')
+        value = original(self, args, **kwargs)
+        if is_commit and not stopped:
+            stopped.append(True)
+            raise OSError('fixture after real metadata commit')
+        return value
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    with pytest.raises(OSError): module.Runner(90, .01).run(path)
+    assert stopped
+    coordinator = p.private / 'coordinator.json'
+    state = json.loads(coordinator.read_text())
+    assert state['metadata_issuance']['parent'] == intent['implementation_sha'] and not state.get('metadata_sha')
+    control['qualifier_time'] = '2020-01-01T00:00:00Z'
+    if crash == 'after-commit-no-witness':
+        state.pop('metadata_issuance')
+        module.publication.durable_json(coordinator, state)
+        with pytest.raises(module.Blocked, match='issuance witness'): module.Runner(90, .01).run(path)
+        assert len(control['pushes']) == 1
+    elif crash == 'before-commit':
+        with pytest.raises(module.Pending, match='expired'): module.Runner(90, .01).run(path)
+        assert git(root, 'rev-parse', 'HEAD') == intent['implementation_sha'] and len(control['pushes']) == 1
+    else:
+        assert module.Runner(90, .01).run(path)['complete']
+        assert len(control['pushes']) == 3 and git(remote, 'rev-parse', '3.0.19') == old_tag
+
+
+def test_hosted_expiry_during_activation_guard_preserves_failed_checkpoint(release_fixture, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    clock = {'now': datetime.now(timezone.utc), 'expired': False}
+    control['qualifier_time'] = (clock['now'] - timedelta(seconds=590)).isoformat().replace('+00:00', 'Z')
+    class Clock:
+        @staticmethod
+        def now(tz): return clock['now']
+        fromisoformat = staticmethod(datetime.fromisoformat)
+    monkeypatch.setattr(module.recovery, 'datetime', Clock)
+    original = module.Runner.guard
+    def guard(self, *args, **kwargs):
+        value = original(self, *args, **kwargs)
+        if self.state.get('effect', {}).get('name') == 'activate-successor' and not clock['expired']:
+            clock['now'] += timedelta(seconds=20)
+            clock['expired'] = True
+        return value
+    monkeypatch.setattr(module.Runner, 'guard', guard)
+    with pytest.raises(module.Pending, match='expired'): module.Runner(90, .01).run(path)
+    assert clock['expired'] and p.path.read_bytes() == before
+    assert len(control['pushes']) == 1 and not git(root, 'tag', '--list', '3.0.20')

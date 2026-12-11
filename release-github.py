@@ -41,10 +41,12 @@ def notes_for(tag, sha, git_read=None):
     return re.sub(r'\]\((\.{1,2}/[^\s)]+)\)', lambda m: '](' + urljoin(base, m[1]) + ')', found[1].strip())
 
 
-def request(path, payload=None, *, authenticated=False, remaining=lambda: 15):
+def request(path, payload=None, *, authenticated=False, public=False, remaining=lambda: 15):
     headers = {'Accept': 'application/vnd.github+json', 'Cache-Control': 'no-cache',
                'Content-Type': 'application/json'}
-    if payload is not None or authenticated or os.environ.get('GITHUB_TOKEN'):
+    if public and (payload is not None or authenticated):
+        raise ValueError('public observations cannot authenticate or mutate')
+    if not public and (payload is not None or authenticated or os.environ.get('GITHUB_TOKEN')):
         token = os.environ.get('GITHUB_TOKEN')
         if not token:
             raise ValueError('Publishing requires GITHUB_TOKEN with Contents write permission')
@@ -69,6 +71,11 @@ def release_absence(tag, remaining=lambda: 15):
     repository = request('', authenticated=True, remaining=remaining)
     if not isinstance(repository, dict) or repository.get('full_name') != REPO or repository.get('permissions', {}).get('push') is not True:
         raise ValueError('draft visibility is unverified: repository push access required')
+    return scan_release_absence(tag, remaining)
+
+
+def scan_release_absence(tag, remaining=lambda: 15):
+    """Authenticated listing; caller must independently establish draft authority."""
     for page in range(1, 11):
         releases = request('/releases?per_page=100&page=' + str(page), authenticated=True, remaining=remaining)
         if not isinstance(releases, list) or len(releases) > 100 or any(not isinstance(item, dict) or not isinstance(item.get('tag_name'), str) for item in releases):

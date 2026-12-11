@@ -110,29 +110,85 @@ ID/URL/status/Latest evidence, cleanup and timestamps. A repeated completed inte
 returns its retained receipt without new publication. A later separate intent
 archives the completed coordinator while preserving its receipt.
 
-## Failed published tag recovery and credentials
+## Failed published tag recovery without a local token
 
-The named predecessor must exactly match the saved published tag checkpoint and
+The default recovery uses the automatic GitHub Actions installation token; no
+local token, credential export, or repository-settings change is needed. The
+named predecessor must exactly match the saved published tag checkpoint and
 fresh remote annotation/peeled target. Every required latest CI attempt must be
-present and terminal, at least one must have definitively failed, and no rerun
-may be pending. The runner also needs authenticated Release listing with verified
-repository push/draft visibility. A public or authenticated tag lookup returning
-404 cannot prove that a private draft is absent. Listings are bounded and paginated;
-existing/draft records, exhausted pagination or inaccessible permissions block.
+present and terminal, with at least one definitive failure. Pending reruns block.
 
-Make an appropriately scoped standard `GITHUB_TOKEN` available through your
-normal secure environment/secret manager before invoking the command. Do not put
-its value in an intent, command argument, repository file, log or chat. Token
-presence alone is insufficient: repository access and draft visibility are
-verified through authenticated API observations. A missing credential reports
-`credential-required` and leaves the existing publication checkpoint untouched.
+For an existing **pre-effect** coordinator admitted to an older reviewed
+implementation, first prepare a newly reviewed strict descendant. Preserve the
+business intent (kind, impact, notes, context and failed predecessor), keep
+existing owned branches, and explicitly add any newly owned branch. Change only
+the machine review/SHA/scope context. Obtain the original raw coordinator digest
+from the offline status command, then perform the supported transition:
 
-Before successor activation, the exact old checkpoint bytes/hash and fresh
-remote, CI and Release-absence proof are archived durably under a deterministic
-identity. Recovery across archival or activation is idempotent. The published
-`3.0.19` tag is never moved, deleted or retried by this transition. The actual
-incident remains blocked when sufficient API authentication is unavailable;
-successful fixture evidence does not claim that a real release was published.
+```sh
+./release-runner status
+./release-runner rebind --intent .git/release-intent-successor.json --from-digest ORIGINAL_COORDINATOR_SHA256
+./release-runner run --intent .git/release-intent-successor.json
+```
 
-No GitHub repository settings are changed. Final hosted exact-ref branch/tag
-checks and matching nondraft Latest Release readback remain rollout requirements.
+Rebind verifies both reviews and descendant ancestry, rejects every unknown or
+effect-bearing coordinator field, archives the original exact bytes and hash,
+and atomically admits the successor under the existing shared lock. The digest
+is a compare-and-swap requirement, not a bypass. Repeating the same transition
+after interruption is safe; another successor conflicts. It never writes the
+original failed-tag checkpoint, metadata or a tag.
+
+The runner performs local qualification, then publishes only the exact reviewed
+implementation main SHA through the existing guarded SSH publisher. Its fixed
+purpose/digest-owned `implementation-bootstrap-<intent-digest>.json` checkpoint
+is separate from the failed tag checkpoint. Uncertain transport is reconciled
+before any retry; an already exact remote main is observed without another push.
+The ordinary hook and both exact-ref branch CI gates remain in force.
+
+The dedicated push-only recovery workflow runs on implementation main pushes,
+excluding the two metadata-only paths. Its exact reviewed bytes pin checkout to
+the event SHA with persisted credentials disabled. Only its GET-only qualifier
+receives contents-write installation-token permission. It completely scans the
+authenticated paginated Release list, including drafts, after checking the
+annotated predecessor and all latest terminal CI attempts. It never uses a tag
+404 as absence proof or publishes a Release. A dependent unprivileged proof job
+publishes a canonical digest in its name, binding repository, workflow, full ref,
+implementation SHA, old tag object/target, predecessor CI attempts and hosted run
+ID/attempt. Missing/nonapplicable output cannot authorize a named predecessor.
+
+The local runner uses public APIs even when an unrelated local token is present.
+It checks the exact latest recovery run and attempt, same-repository push/main
+context, all paginated jobs, successful qualifier and matching dependent proof,
+then rereads latest-attempt identity. The qualifier completion must be no more
+than ten minutes old, with at most thirty seconds future clock skew. Delaying
+the proof job cannot refresh this age. A newer queued/failed rerun invalidates
+the prior proof. API/schema/pagination errors fail closed. When missing or
+expired, explicitly rerun the **complete recovery workflow** in GitHub Actions,
+then repeat the immutable local command; the runner never triggers reruns.
+
+Only fresh certified recovery can archive the original phase checkpoint and
+activate the normal successor. The archive retains exact checkpoint bytes/hash,
+tag/CI observations and public certificate provenance. Freshness is checked
+again before activation and the first metadata commit; after that durable
+commit, normal exact metadata/full-suite/tag/Release/Latest/cleanup gates govern
+the successor. Long metadata CI does not retroactively invalidate completed
+predecessor activation. The `3.0.19` tag is never moved, deleted or retried.
+Before issuing the metadata commit, the runner durably records its exact
+parent, tree, message, intent and freshly checked hosted proof identity. If the
+commit succeeds but its acknowledgement is lost, only that exact witnessed
+child can resume after the certificate expires. A still-unissued commit needs
+fresh proof, and an unwitnessed manually created child grants no authority.
+Certificate age is checked after the final remote observations and again using
+the local clock immediately before archive/activation and commit issuance.
+
+Absence is a bounded cross-API observation, not an atomic or perpetual guarantee.
+An independently created draft after the scan remains a concurrent-owner race;
+release work requires one trusted owner. If hosted token permissions do not
+provide draft visibility, the qualifier fails and the original checkpoint stays
+intact. Final rollout must demonstrate the actual hosted automatic-token job and
+public local verification before any successor metadata/tag effect; disposable
+fixtures alone do not claim a real publication.
+
+The shared direct authenticated-listing utility retains its original repository
+push-access check for other callers. The coordinator has one hosted recovery
+authority; neither ambient token presence nor a resume option can change it.

@@ -92,6 +92,14 @@ class Publication:
         self.path = self.private / 'checkpoint.json'
         self.state = None
 
+    def implementation_bootstrap(self, owner):
+        """Fixed-purpose checkpoint; never aliases the ordinary failed-tag state."""
+        value = Publication(self.remaining(), self.poll)
+        if not re.fullmatch('[0-9a-f]{64}', owner): raise Blocked('invalid bootstrap owner')
+        value.path = value.private / ('implementation-bootstrap-' + owner + '.json')
+        value.bootstrap_owner = owner
+        return value
+
     def remaining(self):
         value = self.deadline - time.monotonic()
         if value <= 0:
@@ -155,6 +163,9 @@ class Publication:
             raise Blocked('checkpoint identity/schema mismatch')
         if state['phase'] == 'branch' and state['ref'] != 'refs/heads/main' or state['phase'] == 'tag' and not state['ref'].startswith('refs/tags/'):
             raise Blocked('checkpoint phase/ref mismatch')
+        if getattr(self, 'bootstrap_owner', None) and (state.get('purpose') != 'implementation-bootstrap'
+                or state.get('owner') != self.bootstrap_owner or state['phase'] != 'branch'):
+            raise Blocked('bootstrap checkpoint ownership/purpose mismatch')
         return state
 
     def guards(self):
@@ -237,6 +248,8 @@ class Publication:
         self.save('green', ci=ci)
 
     def execute(self, phase, retry, *, owner=None):
+        if getattr(self, 'bootstrap_owner', None) and (phase != 'branch' or owner != self.bootstrap_owner):
+            raise Blocked('bootstrap can only publish its owned implementation branch')
         if phase != 'resume':
             coordinator_guard(self.private, owner)
         head = self.guards()
@@ -255,6 +268,11 @@ class Publication:
             return
         ref = 'refs/heads/main' if phase == 'branch' else 'refs/tags/' + self.command(['python3', 'release-policy.py', 'version', head])
         same = previous is not None and (previous['phase'], previous['ref'], previous['sha']) == (phase, ref, head)
+        if same and previous.get('status') == 'green':
+            self.state = previous
+            if not self.reconcile(): raise Blocked('previous green publication changed remotely')
+            self.wait()
+            return
         if previous is not None and previous.get('status') != 'green':
             self.state = previous
             if not same:
@@ -287,7 +305,13 @@ class Publication:
         self.state = {'schema': 1, 'root': self.root, 'gitdir': str(self.gitdir), 'origin': ORIGIN,
                       'phase': phase, 'ref': ref, 'sha': head, 'old': old, 'tag_object': None,
                       'deadline': (datetime.now(timezone.utc) + timedelta(seconds=self.remaining())).isoformat(), 'runs': []}
+        if getattr(self, 'bootstrap_owner', None):
+            self.state.update(purpose='implementation-bootstrap', owner=self.bootstrap_owner)
         self.save('intent')
+        if phase == 'branch' and old == head:
+            if not self.reconcile(): raise Blocked('exact branch changed during observation')
+            self.wait()
+            return
         if phase == 'tag':
             exists = self.command(['git', 'tag', '--list', ref[10:]])
             if not exists:

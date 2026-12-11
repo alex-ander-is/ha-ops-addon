@@ -25,7 +25,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py"):
+        for name in ("release", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py", "release-recovery.py"):
             shutil.copy2(ROOT / name, self.repo / name)
         hooks = self.repo / ".githooks"
         hooks.mkdir()

@@ -32,6 +32,7 @@ ci = load_module('release_ci', 'release-ci.py')
 github = load_module('release_github', 'release-github.py')
 policy = load_module('release_policy', 'release-policy.py')
 metadata = load_module('release_metadata', 'release-metadata.py')
+recovery = load_module('release_recovery', 'release-recovery.py')
 Blocked = publication.Blocked
 PHASES = ('admit', 'qualify', 'implementation', 'metadata', 'metadata-commit',
           'metadata-publication', 'tag', 'release', 'close', 'complete')
@@ -306,40 +307,74 @@ fi'''
         if (not named or previous['ref'] != 'refs/tags/' + named
                 or previous['status'] not in ('published', 'waiting') or not previous.get('tag_object')):
             raise Blocked('name the exact definitively failed published predecessor')
-        if not os.environ.get('GITHUB_TOKEN'):
-            raise Blocked('credential-required: GITHUB_TOKEN with verified repository push/draft visibility')
         raw = publication.read_private(self.p.path, 32768)
         expected = {previous['ref']: previous['tag_object'], previous['ref'] + '^{}': previous['sha']}
+        reviewed_version = self.p.command(['python3', 'release-policy.py', 'version', self.state['intent']['implementation_sha']])
+        if named != reviewed_version: raise Blocked('named predecessor differs from reviewed implementation version')
+        # Bootstrap is an ordinary branch publication with an isolated, owned
+        # checkpoint. The failed tag checkpoint remains immutable until proof.
+        recovery.workflow(self.p.git, self.state['intent']['implementation_sha'])
+        recovery.predecessor_state(self.p, previous, ci)
+        if not self.state.get('qualification'):
+            self.guard(); self.qualify(); self.guard()
+        original = self.p
+        bootstrap = original.implementation_bootstrap(self.state['intent_digest'])
+        self.save(bootstrap={'file': bootstrap.path.name, 'predecessor_sha256': hashlib.sha256(raw).hexdigest()})
+        try:
+            self.p = bootstrap
+            self.publish('implementation', self.state['intent']['implementation_sha'])
+        finally:
+            self.p = original
+        if publication.read_private(self.p.path, 32768) != raw:
+            raise Blocked('predecessor checkpoint changed during bootstrap')
         def verify():
-            if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor remote identity changed')
-            state = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], self.p.remaining))
-            if state['status'] != 'failed' or any(r.get('lifecycle') != 'completed' for r in state['runs']):
-                raise Pending('predecessor latest required attempts are not definitively terminal failed')
-            return state, github.release_absence(named, self.p.remaining)
-        evidence, absence = verify()
-        self.guard()
+            try:
+                absence = recovery.verify(self.p, previous, self.state['intent']['implementation_sha'], ci, github)
+            except recovery.Pending as error:
+                raise Pending(str(error)) from error
+            self.save(hosted_recovery={'predecessor': {key: previous[key] for key in ('ref', 'sha', 'tag_object')}, 'proof': absence})
+            return absence['predecessor_ci'], absence
         fresh, absence = verify()
-        if fresh != evidence: raise Pending('predecessor attempts changed during qualification')
         if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor changed after API observations')
         self.guard()
-        name = 'predecessor-' + hashlib.sha256(raw + self.state['intent_digest'].encode()).hexdigest() + '.json'
+        name = 'predecessor-' + hashlib.sha256(raw + self.state['intent_digest'].encode() + digest(absence).encode()).hexdigest() + '.json'
         archive = {'schema': 1, 'checkpoint': base64.b64encode(raw).decode(), 'checkpoint_sha256': hashlib.sha256(raw).hexdigest(),
                    'remote': expected, 'ci': fresh, 'release': absence, 'successor': self.state['intent_digest']}
         self.save(effect={'name': 'archive-predecessor', 'file': name})
         destination = self.p.private / name
-        if destination.exists():
+        if destination.exists() or destination.is_symlink():
             if read_json(destination, private=True) != archive: raise Blocked('predecessor archive conflicts')
         else:
+            self.hosted_age(absence)
             publication.durable_json(destination, archive)
         self.save(predecessor={'file': name, 'sha256': hashlib.sha256(publication.read_private(destination)).hexdigest()}, effect={'name': 'activate-successor'})
         if publication.read_private(self.p.path, 32768) != raw: raise Blocked('predecessor checkpoint changed')
         old = self.p.remote('refs/heads/main').get('refs/heads/main')
         if not old: raise Blocked('origin main unavailable')
         if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor changed before activation')
+        activation_ci, activation_absence = verify()
+        if activation_ci != fresh or activation_absence != absence:
+            raise Pending('predecessor or hosted proof changed before activation')
         self.guard()
         self.p.state = dict(schema=1, root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
                             phase='branch', ref='refs/heads/main', sha=self.state['intent']['implementation_sha'], old=old, tag_object=None)
+        self.hosted_age(activation_absence)
         self.p.save('intent')
+
+    def hosted_age(self, proof):
+        if proof:
+            try:
+                recovery.check_age(proof['completed_at'])
+            except recovery.Pending as error:
+                raise Pending(str(error)) from error
+
+    def hosted_guard(self):
+        value = self.state.get('hosted_recovery')
+        if value and not self.state.get('metadata_sha'):
+            try:
+                return recovery.verify(self.p, value['predecessor'], self.state['intent']['implementation_sha'], ci, github)
+            except recovery.Pending as error:
+                raise Pending(str(error)) from error
 
     def publish(self, gate, sha, *, complete=False):
         self.guard(sha)
@@ -365,6 +400,7 @@ fi'''
                 observed = self.p.remote('refs/heads/main')
                 if observed not in ({'refs/heads/main': self.p.state['old']}, {'refs/heads/main': sha}):
                     raise Blocked('origin main changed before push')
+            self.hosted_guard()
             # CI and remote reads above may block: local authority must be last.
             self.guard(sha)
         self.p.before_effect = before_effect
@@ -389,10 +425,22 @@ fi'''
         implementation = self.state['intent']['implementation_sha']
         head = self.p.git('rev-parse', 'HEAD')
         if head != implementation:
+            if self.state.get('hosted_recovery') and not self.state.get('metadata_sha'):
+                witness = self.state.get('metadata_issuance')
+                expected = dict(schema=1, parent=implementation, tree=self.state.get('metadata_tree'),
+                                message=metadata.commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes']),
+                                intent_digest=self.state['intent_digest'])
+                if (not isinstance(witness, dict) or any(witness.get(key) != value for key, value in expected.items())
+                        or not isinstance(witness.get('proof'), dict)
+                        or witness.get('proof_digest') != digest(witness['proof'])
+                        or witness['proof'].get('fingerprint') != recovery.fingerprint(implementation, self.state['hosted_recovery']['predecessor'],
+                            witness['proof']['predecessor_ci'], witness['proof']['run_id'], witness['proof']['attempt'])):
+                    raise Blocked('metadata child has no durable hosted issuance witness')
             if (not self.state.get('metadata_tree') or self.p.git('rev-parse', 'HEAD^') != implementation
                     or self.p.git('rev-parse', 'HEAD^{tree}') != self.state['metadata_tree']):
                 raise Blocked('unexpected metadata child; inspect before recovery')
         else:
+            self.hosted_guard()
             self.ci_state('refs/heads/main', implementation)
             if not self.state.get('version'):
                 self.guard(implementation)
@@ -446,6 +494,7 @@ fi'''
             self.ci_state('refs/heads/main', implementation)
             if self.p.remote('refs/heads/main') != {'refs/heads/main': implementation}:
                 raise Blocked('origin main changed before metadata commit')
+            issuance_proof = self.hosted_guard()
             self.context()
             if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed after observation')
             self.p.git('diff', '--cached', '--quiet', self.state['metadata_tree'], '--')
@@ -461,6 +510,13 @@ fi'''
                     raise Blocked('intended metadata index/mode changed after observation')
             self.context()
             if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed before commit')
+            # Persist authorization before issue so a lost commit response can
+            # reconcile this exact child after the observation later expires.
+            self.hosted_age(issuance_proof)
+            self.save(metadata_issuance=dict(schema=1, parent=implementation, tree=self.state['metadata_tree'],
+                      message=metadata.commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes']),
+                      intent_digest=self.state['intent_digest'], proof=issuance_proof, proof_digest=digest(issuance_proof)))
+            self.hosted_age(issuance_proof)
             # Commit the validated index, never implicitly restage worktree paths.
             self.p.git('commit', *metadata.commit_arguments(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes'])[:-3])
             head = self.p.git('rev-parse', 'HEAD')
@@ -562,6 +618,62 @@ fi'''
         self.save('complete', status='complete', outcome='complete', blockers=[], next_action=None, receipt=receipt, effect=None)
         return receipt
 
+    def rebind(self, intent_path, expected):
+        """Archive an exactly named pre-effect coordinator before descendant admission."""
+        if not re.fullmatch('[0-9a-f]{64}', str(expected)):
+            raise Blocked('rebind requires the exact original coordinator SHA256')
+        self.intent_path = Path(intent_path).absolute()
+        intent = validate_intent(read_json(self.intent_path))
+        with publication.publication_lock(self.p.private):
+            old = self.load()
+            if old is None: raise Blocked('no original coordinator to rebind')
+            raw = publication.read_private(self.path)
+            if old['intent'] == intent and old.get('lineage', {}).get('original_sha256') == expected:
+                archive = read_json(self.p.private / old['lineage']['file'], private=True)
+                if archive.get('successor') != old['intent_digest'] or hashlib.sha256(base64.b64decode(archive['original'], validate=True)).hexdigest() != expected:
+                    raise Blocked('lineage archive mismatch')
+                return {'rebound': True, 'intent_digest': old['intent_digest']}
+            if hashlib.sha256(raw).hexdigest() != expected: raise Blocked('stale original coordinator digest')
+            allowed = {'schema', 'status', 'phase', 'root', 'gitdir', 'origin', 'intent', 'intent_digest',
+                       'review_digest', 'implementation_tree', 'workflow', 'created', 'updated',
+                       'outcome', 'blockers', 'next_action', 'effect'}
+            if old['status'] != 'active' or old['phase'] != 'admit' or set(old) - allowed or old.get('effect') is not None:
+                raise Blocked('only an allowlisted pre-effect coordinator may be rebound')
+            prior = old['intent']
+            for key in ('kind', 'impact', 'notes', 'context', 'failed_predecessor'):
+                if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
+            if any(item not in intent['owned_branches'] for item in prior['owned_branches']):
+                raise Blocked('rebind cannot discard original branch ownership')
+            old_review, old_tree = self.review(prior)
+            if old_review != old['review_digest'] or old_tree != old['implementation_tree'] or self.workflow(prior['implementation_sha']) != old['workflow']:
+                raise Blocked('original review changed')
+            if prior['implementation_sha'] == intent['implementation_sha']: raise Blocked('rebind needs a reviewed descendant')
+            self.p.git('merge-base', '--is-ancestor', prior['implementation_sha'], intent['implementation_sha'])
+            for item in intent['owned_branches']:
+                self.p.git('check-ref-format', item['local_ref'])
+                self.p.git('merge-base', '--is-ancestor', item['tip'], intent['implementation_sha'])
+                local = self.p.git('for-each-ref', '--format=%(objectname)', item['local_ref'])
+                if local and local != item['tip']: raise Blocked('owned branch tip differs at rebind')
+            reviewed, tree = self.review(intent)
+            workflow = self.workflow(intent['implementation_sha'])
+            recovery.workflow(self.p.git, intent['implementation_sha'])
+            identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow})
+            name = 'coordinator-lineage-' + expected + '-' + identity + '.json'
+            archive = {'schema': 1, 'original': base64.b64encode(raw).decode(), 'original_sha256': expected, 'successor': identity}
+            self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
+                              intent=intent, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
+                              created=timestamp(), lineage={'file': name, 'original_sha256': expected})
+            self.guard(intent['implementation_sha'])
+            if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before archival')
+            destination = self.p.private / name
+            if destination.exists() or destination.is_symlink():
+                if read_json(destination, private=True) != archive: raise Blocked('lineage archive conflicts')
+            else: publication.durable_json(destination, archive)
+            self.guard(intent['implementation_sha'])
+            if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before activation')
+            self.save()
+            return {'rebound': True, 'intent_digest': identity}
+
     def run(self, intent_path, retry_effect=None):
         self.intent_path = Path(intent_path).absolute()
         intent = validate_intent(read_json(self.intent_path))
@@ -596,7 +708,9 @@ fi'''
                 self.predecessor()
                 self.save('qualify')
             if self.state['phase'] == 'qualify':
-                self.guard(); self.qualify(); self.guard(); self.save('implementation')
+                self.guard()
+                if not self.state.get('qualification'): self.qualify()
+                self.guard(); self.save('implementation')
             if self.state['phase'] == 'implementation':
                 self.publish('implementation', intent['implementation_sha']); self.save('metadata')
             if self.state['phase'] in ('metadata', 'metadata-commit'): self.prepare_metadata()
@@ -622,6 +736,7 @@ def observe():
         if path.exists() or path.is_symlink(): result[name] = read_json(path, private=True)
     if 'coordinator.json' in result:
         state = validate_journal(result['coordinator.json'], str(Path.cwd().resolve()), gitdir)
+        result['coordinator_sha256'] = hashlib.sha256(publication.read_private(private / 'coordinator.json')).hexdigest()
         result.update(status=state.get('outcome', state['status']), phase=state['phase'], complete=state['status'] == 'complete')
     return result
 
@@ -634,8 +749,9 @@ def main(argv=None):
             publication.coordinator_guard(p.private)
             return p.command(['bash', 'release-interactive', '--owned-lock-fd', str(descriptor), *argv[1:]], transport=True, stream=True, pass_fds=(descriptor,))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('run', 'status', 'inspect', 'cleanup-guard', 'legacy-lock-guard'))
+    parser.add_argument('action', choices=('run', 'rebind', 'status', 'inspect', 'cleanup-guard', 'legacy-lock-guard'))
     parser.add_argument('--intent')
+    parser.add_argument('--from-digest')
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--poll', type=float, default=10)
     parser.add_argument('--retry-effect', choices=('implementation', 'metadata-publication', 'tag'))
@@ -666,6 +782,8 @@ def main(argv=None):
             return 0
         if not args.intent: raise Blocked('--intent is required')
         if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.poll)): raise Blocked('positive finite budgets required')
+        if args.action == 'rebind':
+            print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest), sort_keys=True)); return 0
         receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
         print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
     except Pending as error:

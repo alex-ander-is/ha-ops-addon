@@ -1,0 +1,42 @@
+name: Failed release recovery qualification
+run-name: HA Ops release recovery | ${{ github.ref }}
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['ha-ops/config.yaml', 'ha-ops/CHANGELOG.md']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    name: Qualify failed release recovery
+    if: github.repository == 'alex-ander-is/ha-ops-addon' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      fingerprint: ${{ steps.qualify.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: qualify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B release-recovery.py qualify
+  proof:
+    name: HA Ops recovery proof ${{ needs.qualify.outputs.fingerprint }}
+    needs: qualify
+    if: needs.qualify.result == 'success' && needs.qualify.outputs.fingerprint != ''
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          FINGERPRINT: ${{ needs.qualify.outputs.fingerprint }}
+        run: '[[ "$FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]'
