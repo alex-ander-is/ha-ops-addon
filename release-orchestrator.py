@@ -127,6 +127,20 @@ def validate_intent(value):
     return value
 
 
+def completed_scoped_report(report):
+    """Honor explicit audited scope without accepting incomplete reviewer proof."""
+    fields = ('title', 'evidence', 'reproduction', 'expected', 'actual', 'reachability',
+              'external_effect', 'violated_guarantee', 'failure_class', 'scope_reason', 'scope_evidence')
+    if (not isinstance(report, dict) or 'blocked' in report
+            or not isinstance(report.get('checks'), list) or not report['checks']
+            or any(not isinstance(check, str) or not check.strip() for check in report['checks'])
+            or report.get('proposed_tests') != [] or not isinstance(report.get('findings'), list)):
+        return False
+    return all(isinstance(finding, dict) and finding.get('scope') == 'out_of_scope'
+               and all(isinstance(finding.get(field), str) and finding[field].strip() for field in fields)
+               for finding in report['findings'])
+
+
 def validate_journal(state, root, gitdir):
     if (type(state) is not dict or type(state.get('schema')) is not int or state['schema'] != 1
             or state.get('root') != root or state.get('gitdir') != str(gitdir)
@@ -187,7 +201,7 @@ class Runner:
             raise Blocked('review is not committed/clean for this exact SHA/tree/scope')
         reports = review.get('round_reports', {})
         required = ('tester-contract',) if review.get('audit_profile') == 'short' else ('tester-contract', 'tester-failure', 'tester-integration')
-        if any(not isinstance(reports.get(role), dict) or reports[role].get('findings') != [] or not isinstance(reports[role].get('checks'), list) or not reports[role]['checks'] for role in required):
+        if any(not completed_scoped_report(reports.get(role)) for role in required):
             raise Blocked('required completed clean tester reports missing')
         if (type(review.get('round')) is not int or review['round'] < 0
                 or not isinstance(review.get('commit_snapshot'), dict)

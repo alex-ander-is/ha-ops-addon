@@ -106,7 +106,7 @@ def release_fixture(tmp_path, monkeypatch):
         'round': 0, 'commit_snapshot': {'head': sha, 'status': []}, 'events': [{'type': 'committed', 'commit': sha}],
         'status': 'committed', 'phase': 'committed', 'commit': sha,
         'reviewed_tree': tree, 'active_roles': {}, 'open_in_scope': [], 'task_paths': ['implementation.txt'],
-        'round_reports': {role: {'checks': ['independent reviewed proof'], 'findings': []}
+        'round_reports': {role: {'checks': ['independent reviewed proof'], 'findings': [], 'proposed_tests': []}
                           for role in ('tester-contract', 'tester-failure', 'tester-integration')}}
     audit['test_results'] = [{'role': role, 'round': 0, 'report': report} for role, report in audit['round_reports'].items()]
     evidence.write_text(json.dumps(audit))
@@ -1001,3 +1001,69 @@ def test_hosted_expiry_during_activation_guard_preserves_failed_checkpoint(relea
     with pytest.raises(module.Pending, match='expired'): module.Runner(90, .01).run(path)
     assert clock['expired'] and p.path.read_bytes() == before
     assert len(control['pushes']) == 1 and not git(root, 'tag', '--list', '3.0.20')
+
+
+def scoped_review_report():
+    fields = ('title', 'evidence', 'reproduction', 'expected', 'actual', 'reachability',
+              'external_effect', 'violated_guarantee', 'failure_class', 'scope_reason', 'scope_evidence')
+    return {'checks': ['Completed independent exact-scope review.'], 'proposed_tests': [],
+            'findings': [dict({key: 'Documented ' + key for key in fields}, scope='out_of_scope')]}
+
+
+def write_scoped_review(fixture, report, *, ledger=True):
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    target = root / intent['review']
+    audit = json.loads(target.read_text())
+    audit['round_reports']['tester-failure'] = report
+    if ledger:
+        for item in audit['test_results']:
+            if item['role'] == 'tester-failure': item['report'] = report
+    target.write_text(json.dumps(audit))
+    return audit
+
+
+def test_review_accepts_fully_attributed_out_of_scope_findings_without_erasing_evidence(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    write_scoped_review(release_fixture, scoped_review_report())
+    before = (root / intent['review']).read_bytes()
+    reviewed, tree = module.Runner(30, .01).review(intent)
+    assert reviewed == module.digest(json.loads(before)) and tree == git(root, 'rev-parse', 'HEAD^{tree}')
+    assert (root / intent['review']).read_bytes() == before and not control['pushes']
+
+
+@pytest.mark.parametrize('bad', ['in-scope', 'unknown-scope', 'missing-scope', 'mixed', 'not-list', 'not-object',
+                                 'blocked', 'proposed-missing', 'proposed-pending', 'checks-missing', 'checks-blank',
+                                 'checks-nonstring', 'ledger', 'round', 'required-report'])
+def test_review_scope_exception_retains_complete_report_and_current_ledger_guards(release_fixture, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    report = scoped_review_report()
+    finding = report['findings'][0]
+    if bad == 'in-scope': finding['scope'] = 'in_scope'
+    if bad == 'unknown-scope': finding['scope'] = 'unknown'
+    if bad == 'missing-scope': finding.pop('scope')
+    if bad == 'mixed': report['findings'].append(dict(finding, scope='in_scope'))
+    if bad == 'not-list': report['findings'] = {}
+    if bad == 'not-object': report['findings'] = ['out_of_scope']
+    if bad == 'blocked': report['blocked'] = 'Incomplete review'
+    if bad == 'proposed-missing': report.pop('proposed_tests')
+    if bad == 'proposed-pending': report['proposed_tests'] = ['pending proposal']
+    if bad == 'checks-missing': report.pop('checks')
+    if bad == 'checks-blank': report['checks'] = [' ']
+    if bad == 'checks-nonstring': report['checks'] = [True]
+    audit = write_scoped_review(release_fixture, report, ledger=bad != 'ledger')
+    if bad == 'round': audit['round'] += 1
+    if bad == 'required-report': audit['round_reports'].pop('tester-contract')
+    (root / intent['review']).write_text(json.dumps(audit))
+    with pytest.raises(module.Blocked): module.Runner(30, .01).review(intent)
+
+
+@pytest.mark.parametrize('field', ['title', 'evidence', 'reproduction', 'expected', 'actual', 'reachability',
+                                   'external_effect', 'violated_guarantee', 'failure_class', 'scope_reason', 'scope_evidence'])
+@pytest.mark.parametrize('value', [None, ' ', 7])
+def test_review_scope_exception_requires_every_documented_finding_field(release_fixture, field, value):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    report = scoped_review_report()
+    if value is None: report['findings'][0].pop(field)
+    else: report['findings'][0][field] = value
+    write_scoped_review(release_fixture, report)
+    with pytest.raises(module.Blocked): module.Runner(30, .01).review(intent)
