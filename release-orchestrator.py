@@ -414,6 +414,7 @@ fi'''
                 observed = self.p.remote('refs/heads/main')
                 if observed not in ({'refs/heads/main': self.p.state['old']}, {'refs/heads/main': sha}):
                     raise Blocked('origin main changed before push')
+            if gate == 'implementation': self.retired_metadata_guard()
             self.hosted_guard()
             # CI and remote reads above may block: local authority must be last.
             self.guard(sha)
@@ -632,8 +633,42 @@ fi'''
         self.save('complete', status='complete', outcome='complete', blockers=[], next_action=None, receipt=receipt, effect=None)
         return receipt
 
+    def failed_metadata_facts(self, record):
+        """Fresh exact, untagged terminal-test failure; no cached failure authority."""
+        sha, version = record['sha'], record['version']
+        status = ci.strict_status('refs/heads/main', sha, ci.push_runs(sha, self.p.remaining))
+        if (status['status'] != 'failed' or any(row['lifecycle'] != 'completed' or row['conclusion'] not in ('success', 'failure') for row in status['runs'])
+                or not any(row['conclusion'] == 'failure' for row in status['runs'])):
+            raise Pending('failed metadata latest required attempts are not definitively terminal red')
+        ref = 'refs/tags/' + version
+        main = 'refs/heads/main'
+        observed = {}
+        # One final advertisement binds main and both failed-version refs after
+        # CI waits. No subsequent network read may stale this absence barrier.
+        for line in self.p.git('ls-remote', publication.ORIGIN, main, ref, ref + '^{}').splitlines():
+            parts = line.split()
+            if (len(parts) != 2 or not publication.SHA.fullmatch(parts[0])
+                    or parts[1] not in (main, ref, ref + '^{}') or parts[1] in observed):
+                raise Blocked('unexpected failed metadata remote ref response')
+            observed[parts[1]] = parts[0]
+        if ref in observed or ref + '^{}' in observed:
+            raise Blocked('failed metadata version is already tagged')
+        if observed != {main: sha}:
+            raise Blocked('failed metadata origin/main changed')
+        if self.p.git('for-each-ref', '--format=%(objectname)', ref):
+            raise Blocked('failed metadata version is already tagged locally')
+        return status
+
+    def retired_metadata_guard(self):
+        record = self.state.get('retired_metadata')
+        if not record: return
+        implementation = self.state['intent']['implementation_sha']
+        observed = self.p.remote('refs/heads/main')
+        if observed == {'refs/heads/main': implementation}: return
+        self.failed_metadata_facts(record)
+
     def rebind(self, intent_path, expected):
-        """Archive an exactly named pre-effect coordinator before descendant admission."""
+        """Archive an exactly named eligible coordinator before descendant admission."""
         if not re.fullmatch('[0-9a-f]{64}', str(expected)):
             raise Blocked('rebind requires the exact original coordinator SHA256')
         self.intent_path = Path(intent_path).absolute()
@@ -646,13 +681,40 @@ fi'''
                 archive = read_json(self.p.private / old['lineage']['file'], private=True)
                 if archive.get('successor') != old['intent_digest'] or hashlib.sha256(base64.b64decode(archive['original'], validate=True)).hexdigest() != expected:
                     raise Blocked('lineage archive mismatch')
+                if 'checkpoint' in archive and hashlib.sha256(base64.b64decode(archive['checkpoint'], validate=True)).hexdigest() != archive.get('checkpoint_sha256'):
+                    raise Blocked('lineage checkpoint archive mismatch')
                 return {'rebound': True, 'intent_digest': old['intent_digest']}
             if hashlib.sha256(raw).hexdigest() != expected: raise Blocked('stale original coordinator digest')
             allowed = {'schema', 'status', 'phase', 'root', 'gitdir', 'origin', 'intent', 'intent_digest',
                        'review_digest', 'implementation_tree', 'workflow', 'created', 'updated',
                        'outcome', 'blockers', 'next_action', 'effect'}
-            if old['status'] != 'active' or old['phase'] != 'admit' or set(old) - allowed or old.get('effect') is not None:
-                raise Blocked('only an allowlisted pre-effect coordinator may be rebound')
+            retirement = None
+            checkpoint_raw = None
+            if old['phase'] == 'metadata-publication':
+                allowed |= {'bootstrap', 'hosted_recovery', 'implementation_ci', 'lineage', 'metadata_issuance',
+                            'metadata_sha', 'metadata_tree', 'version', 'predecessor', 'qualification', 'scratch', 'metadata-publication_ci', 'retired_metadata'}
+                sha = old.get('metadata_sha')
+                if (old['status'] != 'active' or set(old) - allowed or not publication.SHA.fullmatch(str(sha))
+                        or old.get('effect') != {'name': 'publish-metadata-publication', 'sha': sha}):
+                    raise Blocked('not an allowlisted issued metadata branch attempt')
+                checkpoint = self.p.load()
+                if (not checkpoint or checkpoint['phase'] != 'branch' or checkpoint['ref'] != 'refs/heads/main'
+                        or checkpoint['sha'] != sha or checkpoint['status'] not in ('published', 'waiting')
+                        or checkpoint.get('tag_object') is not None or checkpoint.get('ci', {}).get('status') != 'failed'
+                        or 'purpose' in checkpoint or 'owner' in checkpoint):
+                    raise Blocked('failed metadata checkpoint identity/status mismatch')
+                checkpoint_raw = publication.read_private(self.p.path)
+                implementation = old['intent']['implementation_sha']
+                if (self.p.git('rev-parse', sha + '^') != implementation
+                        or self.p.git('rev-parse', sha + '^{tree}') != old.get('metadata_tree')
+                        or self.p.command(['python3', 'release-policy.py', 'version', sha]) != old.get('version')
+                        or self.p.git('log', '-1', '--format=%B', sha) != metadata.commit_message(old['intent']['kind'], old['intent']['impact'], old['intent']['notes'])):
+                    raise Blocked('failed metadata commit identity changed')
+                self.p.command(['python3', 'release-policy.py', 'check', implementation, sha, '--metadata-only', '--without-tag'])
+                retirement = {'sha': sha, 'version': old['version']}
+                retirement['ci'] = self.failed_metadata_facts(retirement)
+            elif old['status'] != 'active' or old['phase'] != 'admit' or set(old) - allowed or old.get('effect') is not None:
+                raise Blocked('only an allowlisted pre-effect or terminal failed metadata coordinator may be rebound')
             prior = old['intent']
             for key in ('kind', 'impact', 'notes', 'context', 'failed_predecessor'):
                 if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
@@ -662,7 +724,9 @@ fi'''
             if old_review != old['review_digest'] or old_tree != old['implementation_tree'] or self.workflow(prior['implementation_sha']) != old['workflow']:
                 raise Blocked('original review changed')
             if prior['implementation_sha'] == intent['implementation_sha']: raise Blocked('rebind needs a reviewed descendant')
-            self.p.git('merge-base', '--is-ancestor', prior['implementation_sha'], intent['implementation_sha'])
+            ancestor = retirement['sha'] if retirement else prior['implementation_sha']
+            if ancestor == intent['implementation_sha']: raise Blocked('rebind needs a strict descendant')
+            self.p.git('merge-base', '--is-ancestor', ancestor, intent['implementation_sha'])
             for item in intent['owned_branches']:
                 self.p.git('check-ref-format', item['local_ref'])
                 self.p.git('merge-base', '--is-ancestor', item['tip'], intent['implementation_sha'])
@@ -672,18 +736,27 @@ fi'''
             workflow = self.workflow(intent['implementation_sha'])
             recovery.workflow(self.p.git, intent['implementation_sha'])
             identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow})
-            name = 'coordinator-lineage-' + expected + '-' + identity + '.json'
+            name = 'coordinator-lineage-' + expected + '-' + identity + ('-' + digest(retirement) if retirement else '') + '.json'
             archive = {'schema': 1, 'original': base64.b64encode(raw).decode(), 'original_sha256': expected, 'successor': identity}
+            if retirement:
+                archive.update(checkpoint=base64.b64encode(checkpoint_raw).decode(), checkpoint_sha256=hashlib.sha256(checkpoint_raw).hexdigest(),
+                               failed_metadata=retirement, origin_main=retirement['sha'], tag_absent=True)
             self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
                               intent=intent, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
                               created=timestamp(), lineage={'file': name, 'original_sha256': expected})
+            if retirement: self.state['retired_metadata'] = retirement
             self.guard(intent['implementation_sha'])
             if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before archival')
             destination = self.p.private / name
             if destination.exists() or destination.is_symlink():
                 if read_json(destination, private=True) != archive: raise Blocked('lineage archive conflicts')
             else: publication.durable_json(destination, archive)
+            if retirement:
+                fresh = self.failed_metadata_facts(retirement)
+                if fresh != retirement['ci']: raise Pending('failed metadata attempts changed during archival')
             self.guard(intent['implementation_sha'])
+            if retirement and publication.read_private(self.p.path) != checkpoint_raw:
+                raise Blocked('failed metadata checkpoint changed before activation')
             if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before activation')
             self.save()
             return {'rebound': True, 'intent_digest': identity}

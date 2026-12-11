@@ -82,7 +82,7 @@ def release_fixture(tmp_path, monkeypatch):
     (root / 'ha-ops/tests').mkdir(parents=True)
     for name in ('test_release_readiness.py', 'test_release_orchestrator.py'):
         shutil.copy2(ROOT / 'ha-ops/tests' / name, root / 'ha-ops/tests' / name)
-    shutil.copy2(ROOT / 'ha-ops/CHANGELOG.md', root / 'ha-ops/CHANGELOG.md')
+    (root / 'ha-ops/CHANGELOG.md').write_text('# Changelog\n\n## 3.0.19\n\n- Deterministic prior release fixture.\n\n## 0.8.54\n\n- Avoid duplicate running log context lines in the historical readiness fixture.\n\n## 0.8.53\n\n- Prior historical fixture release.\n')
     (root / 'ha-ops/config.yaml').write_text('version: "3.0.19"\n')
     git(root, 'init', '-b', 'main')
     git(root, 'config', 'user.name', 'Fixture')
@@ -1067,3 +1067,165 @@ def test_review_scope_exception_requires_every_documented_finding_field(release_
     else: report['findings'][0][field] = value
     write_scoped_review(release_fixture, report)
     with pytest.raises(module.Blocked): module.Runner(30, .01).review(intent)
+
+
+def failed_metadata_fixture(fixture, monkeypatch):
+    """Reach an accepted native branch push whose exact metadata CI is red."""
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    strict, publish = module.ci.strict_status, module.Runner.publish
+    def status(ref, sha, runs):
+        rows = list(runs)
+        if ref == 'refs/heads/main' and sha == control.get('red_metadata_sha'):
+            bad = control.get('retirement_bad')
+            if bad == 'api': raise ValueError('fixture API unavailable')
+            if bad == 'missing': rows = rows[:1]
+            for i, row in enumerate(rows):
+                row = dict(row); rows[i] = row
+                row.update(status='completed', conclusion='failure' if i == 0 else 'success',
+                           run_attempt=control.get('retirement_attempt', row['run_attempt']))
+                if bad == 'pending' and i == 1: row.update(status='in_progress', conclusion=None, run_attempt=2)
+                if bad == 'cancelled': row['conclusion'] = 'cancelled'
+        return strict(ref, sha, rows)
+    def observed(self, gate, sha, **kwargs):
+        if gate == 'metadata-publication' and not control.get('red_metadata_sha'): control['red_metadata_sha'] = sha
+        return publish(self, gate, sha, **kwargs)
+    monkeypatch.setattr(module.ci, 'strict_status', status)
+    monkeypatch.setattr(module.Runner, 'publish', observed)
+    with pytest.raises(module.Failed): module.Runner(90, .01).run(path)
+    p = module.publication.Publication(90, .01)
+    original = (p.private / 'coordinator.json').read_bytes()
+    checkpoint = p.path.read_bytes()
+    assert git(remote, 'rev-parse', 'main') == control['red_metadata_sha']
+    assert not git(root, 'tag', '--list', '3.0.20')
+    old_audit = json.loads((root / intent['review']).read_text())
+    (root / 'metadata-fix.txt').write_text('Reviewed metadata release fixture repair\n')
+    git(root, 'add', 'metadata-fix.txt'); git(root, 'commit', '-m', 'Repair metadata release fixture')
+    candidate = git(root, 'rev-parse', 'HEAD')
+    intent.update(implementation_sha=candidate, review='.codex-audit/runs/metadata-fix/state.json', scope=['metadata-fix.txt'])
+    old_audit.update(run='metadata-fix', commit=candidate, reviewed_tree=git(root, 'rev-parse', 'HEAD^{tree}'),
+                     commit_snapshot={'head': candidate, 'status': []}, events=[{'type': 'committed', 'commit': candidate}], task_paths=intent['scope'])
+    audit_path = root / intent['review']; audit_path.parent.mkdir(parents=True); audit_path.write_text(json.dumps(old_audit))
+    path.write_text(json.dumps(intent))
+    return p, original, checkpoint
+
+
+def test_failed_untagged_metadata_rebind_completes_next_patch_preserving_both_records(release_fixture, monkeypatch):
+    import base64, hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    expected = hashlib.sha256(original).hexdigest()
+    assert module.Runner(90, .01).rebind(path, expected)['rebound']
+    assert p.path.read_bytes() == checkpoint
+    state = json.loads((p.private / 'coordinator.json').read_text())
+    archive = json.loads((p.private / state['lineage']['file']).read_text())
+    assert base64.b64decode(archive['original']) == original and base64.b64decode(archive['checkpoint']) == checkpoint
+    receipt = module.Runner(90, .01).run(path)
+    assert receipt['complete'] and receipt['version'] == '3.0.21'
+    assert not git(remote, 'tag', '--list', '3.0.20') and git(remote, 'rev-parse', '3.0.19') == old_tag
+    assert '## 3.0.20' in (root / 'ha-ops/CHANGELOG.md').read_text()
+    assert len(control['pushes']) == 5
+
+
+@pytest.mark.parametrize('bad', ['pending', 'missing', 'cancelled', 'api', 'main', 'local-tag', 'remote-tag', 'unknown', 'checkpoint-sha', 'checkpoint-owner', 'checkpoint-ref', 'business', 'unreviewed', 'cas'])
+def test_failed_metadata_rebind_refuses_unknown_pending_tagged_or_changed_attempt(release_fixture, monkeypatch, bad):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    if bad in ('pending', 'missing', 'cancelled', 'api'): control['retirement_bad'] = bad
+    if bad == 'main': git(remote, 'update-ref', 'refs/heads/main', prior)
+    if bad == 'local-tag': git(root, 'tag', '3.0.20', control['red_metadata_sha'])
+    if bad == 'remote-tag': git(remote, 'tag', '3.0.20', control['red_metadata_sha'])
+    if bad in ('unknown', 'checkpoint-sha'):
+        value = p.load(); value['status' if bad == 'unknown' else 'sha'] = 'unknown' if bad == 'unknown' else prior
+        module.publication.durable_json(p.path, value); checkpoint = p.path.read_bytes()
+    if bad == 'checkpoint-owner':
+        value = p.load(); value['owner'] = 'foreign'; module.publication.durable_json(p.path, value); checkpoint = p.path.read_bytes()
+    if bad == 'checkpoint-ref':
+        value = p.load(); value['ref'] = 'refs/heads/foreign'; module.publication.durable_json(p.path, value); checkpoint = p.path.read_bytes()
+    if bad == 'unreviewed':
+        audit = json.loads((root / intent['review']).read_text()); audit['active_roles'] = {'tester-contract': 'running'}
+        (root / intent['review']).write_text(json.dumps(audit))
+    if bad == 'business': intent['notes'] = '- Changed release business notes must refuse.'; path.write_text(json.dumps(intent))
+    expected = '0' * 64 if bad == 'cas' else hashlib.sha256(original).hexdigest()
+    with pytest.raises((module.Blocked, ValueError)):
+        module.Runner(90, .01).rebind(path, expected)
+    assert (p.private / 'coordinator.json').read_bytes() == original and p.path.read_bytes() == checkpoint
+    assert len(control['pushes']) == 2
+
+
+@pytest.mark.parametrize('boundary', ['archive', 'activation', 'archive-new-attempt'])
+def test_failed_metadata_rebind_crash_reconciles_exact_dual_archive(release_fixture, monkeypatch, boundary):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    expected = hashlib.sha256(original).hexdigest(); durable = module.publication.durable_json; stopped = []
+    def write(destination, value):
+        durable(destination, value)
+        if not stopped and ((boundary.startswith('archive') and destination.name.startswith('coordinator-lineage-'))
+                            or (boundary == 'activation' and destination.name == 'coordinator.json')):
+            stopped.append(True); raise OSError('fixture after durable write')
+    monkeypatch.setattr(module.publication, 'durable_json', write)
+    with pytest.raises(OSError): module.Runner(90, .01).rebind(path, expected)
+    if boundary == 'archive-new-attempt': control['retirement_attempt'] = 2
+    assert module.Runner(90, .01).rebind(path, expected)['rebound']
+    if boundary == 'archive-new-attempt': assert len(list(p.private.glob('coordinator-lineage-*.json'))) == 2
+    assert p.path.read_bytes() == checkpoint and len(control['pushes']) == 2
+
+
+def test_failed_metadata_refresh_after_qualification_refuses_new_transport(release_fixture, monkeypatch):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    module.Runner(90, .01).rebind(path, hashlib.sha256(original).hexdigest())
+    qualify = module.Runner.qualify
+    def observed(self):
+        qualify(self)
+        control['retirement_bad'] = 'pending'
+    monkeypatch.setattr(module.Runner, 'qualify', observed)
+    with pytest.raises(module.Pending): module.Runner(90, .01).run(path)
+    assert len(control['pushes']) == 2 and not git(remote, 'tag', '--list', '3.0.20')
+
+
+@pytest.mark.parametrize('where', ['remote', 'local'])
+def test_failed_metadata_final_advertisement_and_local_barrier_refuse_new_tag(release_fixture, monkeypatch, where):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    module.Runner(90, .01).rebind(path, hashlib.sha256(original).hexdigest())
+    facts, read = module.Runner.failed_metadata_facts, module.publication.Publication.git
+    armed, changed = [], []
+    def observing(self, record):
+        if self.state and self.state['phase'] == 'implementation' and callable(self.p.before_effect): armed.append(True)
+        try: return facts(self, record)
+        finally:
+            if armed: armed.pop()
+    def git_read(self, *args):
+        barrier = bool(armed and args[:1] == ('ls-remote',) and 'refs/heads/main' in args and 'refs/tags/3.0.20' in args)
+        if barrier and where == 'remote' and not changed:
+            git(remote, 'tag', '3.0.20', control['red_metadata_sha']); changed.append(True)
+        value = read(self, *args)
+        if barrier and where == 'local' and not changed:
+            git(root, 'tag', '3.0.20', control['red_metadata_sha']); changed.append(True)
+        return value
+    monkeypatch.setattr(module.Runner, 'failed_metadata_facts', observing)
+    monkeypatch.setattr(module.publication.Publication, 'git', git_read)
+    with pytest.raises(module.Blocked, match='already tagged'): module.Runner(90, .01).run(path)
+    assert changed and len(control['pushes']) == 2
+    assert git(remote, 'rev-parse', 'main') == control['red_metadata_sha']
+
+
+@pytest.mark.parametrize('response', ['duplicate', 'foreign', 'bad-sha'])
+def test_failed_metadata_final_advertisement_requires_exact_unique_refs(release_fixture, monkeypatch, response):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    read = module.publication.Publication.git
+    def git_read(self, *args):
+        if args[:1] == ('ls-remote',) and 'refs/heads/main' in args and 'refs/tags/3.0.20' in args:
+            line = control['red_metadata_sha'] + '\trefs/heads/main'
+            return line + '\n' + line if response == 'duplicate' else '0' * 40 + '\trefs/heads/foreign' if response == 'foreign' else 'short\trefs/heads/main'
+        return read(self, *args)
+    monkeypatch.setattr(module.publication.Publication, 'git', git_read)
+    runner = module.Runner(90, .01)
+    with pytest.raises(module.Blocked, match='unexpected failed metadata remote ref response'):
+        runner.failed_metadata_facts({'sha': control['red_metadata_sha'], 'version': '3.0.20'})
+    assert p.path.read_bytes() == checkpoint and len(control['pushes']) == 2

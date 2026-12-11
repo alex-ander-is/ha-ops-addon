@@ -131,12 +131,25 @@ from the offline status command, then perform the supported transition:
 ./release-runner run --intent .git/release-intent-successor.json
 ```
 
-Rebind verifies both reviews and descendant ancestry, rejects every unknown or
-effect-bearing coordinator field, archives the original exact bytes and hash,
-and atomically admits the successor under the existing shared lock. The digest
-is a compare-and-swap requirement, not a bypass. Repeating the same transition
-after interruption is safe; another successor conflicts. It never writes the
-original failed-tag checkpoint, metadata or a tag.
+Rebind verifies both reviews and descendant ancestry, rejects unknown fields,
+archives the original exact bytes and hash, and atomically admits the successor
+under the existing shared lock. The digest is a compare-and-swap requirement,
+not a bypass. Repeating the same transition after interruption is safe; another
+successor conflicts. It never writes the original failed-tag checkpoint,
+metadata or a tag.
+
+One issued-effect exception is supported: an exact untagged metadata-publication
+branch attempt whose latest required CI attempts are all terminal, with an
+actual test failure. Its accepted main checkpoint, metadata parent/tree/version/
+message, unchanged business intent and a newly reviewed strict descendant are
+required. Rebind archives both original coordinator and phase-checkpoint bytes
+and hashes before replacing only the coordinator. Fresh main/tag absence and
+terminal CI are checked again before activation and any advancing transport.
+The existing failed-branch publisher and normal qualification/CI gates then
+publish the reviewed implementation and compute the next ordinary patch from
+the published metadata version, preserving history (for example .20 to .21).
+All other issued, unknown, pending, tagged or effect-bearing states remain
+blocked; no failed metadata tag, force push or policy waiver is implied.
 
 The runner performs local qualification, then publishes only the exact reviewed
 implementation main SHA through the existing guarded SSH publisher. Its fixed
