@@ -1,5 +1,24 @@
 # Testing HA Ops
 
+## Complete release runner
+
+The complete command and structured input are documented in
+[`docs/release-runner.md`](docs/release-runner.md). Its focused production-method
+and disposable real-Git/API proofs are `ha-ops/tests/test_release_orchestrator.py`.
+Use the fresh primary-GID scratch and protected-runner procedure below with
+`native-files` and `node` readiness. The complete/successor/pending controls run
+the actual publisher, local hooks, shared metadata and release policy; only
+GitHub observations and hook CI responses are controlled. Interruption tests
+cover archival/activation, metadata writes/commit, local annotation, each push
+and final receipt. Cleanup tests use actual local/remote refs and expected-old
+leases. No production fixture switch or publication bypass exists.
+
+Changed legacy helpers additionally select `ReleaseScriptTests`, `ReleaseCITests`
+and `PublicationStatusTests` in `test_release_script.py`, `test_github_release.py`,
+`PrePushHookTests` in `test_pre_push_hook.py`, and `test_release_readiness.py`.
+The full suite remains a final metadata CI requirement. Fixture success does not
+authorize skipping hosted exact-ref CI or authenticated predecessor qualification.
+
 Run commands from the repository root with the dependencies pinned in
 `requirements-dev.txt` (pytest 8.4.2 and pytest-xdist 3.8.0).
 

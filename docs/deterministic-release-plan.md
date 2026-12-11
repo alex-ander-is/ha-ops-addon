@@ -1,8 +1,13 @@
 # Deterministic release delivery proposal
 
-Status: proposed, not implemented. Recorded on December 11, 2026 for
+Status: approved design; implementation is in verification. Recorded on December 11, 2026 for
 [Backlog item 13](../Backlog.md). This document does not replace the current
 release rules or authorize repository-setting changes, publication, or installation.
+
+Implementation note: the subsequently user-approved runner and its operational
+contract are documented in [Complete release delivery](release-runner.md).
+The original proposal below is retained as the accepted design record;
+implementation verification and actual release completion are separate gates.
 
 ## Outcome
 

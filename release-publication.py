@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone, timedelta
+from contextlib import contextmanager
 
 ORIGIN = 'git@github.com:alex-ander-is/ha-ops-addon.git'
 SHA = re.compile('[0-9a-f]{40}')
@@ -21,6 +22,60 @@ SHA = re.compile('[0-9a-f]{40}')
 
 class Blocked(ValueError):
     pass
+
+
+def read_private(path, limit=2 * 1024 * 1024):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > limit:
+            raise Blocked('unsafe private release evidence')
+        raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise Blocked('oversized release evidence')
+        return raw
+
+
+def durable_json(path, value):
+    fd, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=path.stem + '-')
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+        try: os.fsync(directory)
+        finally: os.close(directory)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+@contextmanager
+def publication_lock(private):
+    fd = os.open(str(private / 'lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Blocked('unsafe publication lock')
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield lock.fileno()
+
+
+def coordinator_guard(private, owner=None):
+    path = private / 'coordinator.json'
+    if path.exists() or path.is_symlink():
+        state = json.loads(read_private(path))
+        if (type(state) is not dict or type(state.get('schema')) is not int or state['schema'] != 1 or state.get('status') not in ('active', 'complete')
+                or not re.fullmatch('[0-9a-f]{64}', str(state.get('intent_digest')))
+                or state.get('root') != str(Path.cwd().resolve()) or state.get('gitdir') != str(private.parent)
+                or state.get('origin') != ORIGIN):
+            raise Blocked('invalid coordinator state')
+        if state['status'] == 'complete' and (state.get('phase') != 'complete' or not isinstance(state.get('receipt'), dict)
+                or state['receipt'].get('complete') is not True or state['receipt'].get('blockers') != []):
+            raise Blocked('coordinator completion receipt missing')
+        if state['status'] != 'complete' and owner != state.get('intent_digest'):
+            raise Blocked('release-runner owns this publication; continue its immutable intent')
 
 
 class Publication:
@@ -43,9 +98,9 @@ class Publication:
             raise TimeoutError('phase deadline reached; remote outcome may be unknown')
         return value
 
-    def command(self, args, *, transport=False, stream=False):
+    def command(self, args, *, transport=False, stream=False, env=None, pass_fds=(), raw=False):
         remaining = self.remaining()
-        process = subprocess.Popen(args, text=True, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True)
+        process = subprocess.Popen(args, text=not raw, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True, env=env, pass_fds=pass_fds)
         try:
             out, err = process.communicate(timeout=min(remaining, self.timeout if transport else 20))
         except BaseException:
@@ -62,21 +117,16 @@ class Publication:
                 print(out + err, end='', flush=True)
             return process.returncode
         if process.returncode:
-            raise Blocked((err or out or 'command failed').strip())
-        return out.strip()
+            message = err or out or 'command failed'
+            raise Blocked((message.decode('utf-8', 'replace') if isinstance(message, bytes) else message).strip())
+        return out if raw else out.strip()
 
     def git(self, *args):
         return self.command(['git', *args])
 
     def save(self, status, **values):
         self.state.update(status=status, updated=datetime.now(timezone.utc).isoformat(), **values)
-        fd, temporary = tempfile.mkstemp(dir=str(self.private), prefix='checkpoint-')
-        try:
-            with os.fdopen(fd, 'w') as stream:
-                json.dump(self.state, stream)
-            os.replace(temporary, self.path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        durable_json(self.path, self.state)
         print('Publication ' + status + ': ' + self.state['ref'] + ' at ' + self.state['sha'], flush=True)
 
     def load(self):
@@ -186,7 +236,9 @@ class Publication:
                 raise Blocked('GitHub Release is not verified; inspect the publication workflow and resume')
         self.save('green', ci=ci)
 
-    def execute(self, phase, retry):
+    def execute(self, phase, retry, *, owner=None):
+        if phase != 'resume':
+            coordinator_guard(self.private, owner)
         head = self.guards()
         previous = self.load()
         if phase == 'resume':
@@ -239,16 +291,18 @@ class Publication:
         if phase == 'tag':
             exists = self.command(['git', 'tag', '--list', ref[10:]])
             if not exists:
-                self.git('tag', '-a', ref[10:], '-m', 'HA Ops ' + ref[10:])
+                if getattr(self, 'before_effect', None): self.before_effect('annotation')
+                self.git('tag', '-a', ref[10:], head, '-m', 'HA Ops ' + ref[10:])
             self.validate_tag(ref, head)
             self.save('intent', tag_object=self.git('rev-parse', ref))
         if self.reconcile():
             self.wait()
             return
+        if getattr(self, 'before_effect', None): self.before_effect('push')
         self.save('push-started')
         try:
-            self.command(['git', 'push', '--no-follow-tags', 'origin', (self.state['sha'] if phase == 'branch' else self.state['tag_object']) + ':' + ref], transport=True)
-        except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
+            self.command(['git', 'push', '--no-follow-tags', getattr(self, 'transport_destination', 'origin'), (self.state['sha'] if phase == 'branch' else self.state['tag_object']) + ':' + ref], transport=True)
+        except (OSError, subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
             self.save('unknown')
             if self.deadline - time.monotonic() > 0:
                 self.reconcile()
@@ -277,12 +331,7 @@ def main():
     publication = None
     try:
         publication = Publication(args.timeout, args.poll)
-        fd = os.open(str(publication.private / 'lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        with os.fdopen(fd, 'r+') as lock:
-            info = os.fstat(lock.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise Blocked('unsafe publication lock')
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with publication_lock(publication.private):
             publication.execute(args.phase, args.retry)
         return 0
     except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:

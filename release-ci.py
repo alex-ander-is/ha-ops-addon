@@ -93,6 +93,8 @@ def strict_status(ref, sha, runs):
             observed.append({'workflow': path, 'status': 'missing', 'url': ''})
             continue
         current, conclusion = run.get('status'), run.get('conclusion')
+        if current == 'completed' and conclusion not in ('success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure'):
+            raise ValueError('completed workflow has no definitive known conclusion')
         url = run.get('html_url')
         if not isinstance(url, str) or not url.startswith('https://github.com/'):
             raise ValueError('invalid workflow run URL')
@@ -100,7 +102,12 @@ def strict_status(ref, sha, runs):
             status = 'failed'
         elif current != 'completed' and status != 'failed':
             status = 'pending'
-        observed.append({'workflow': path, 'status': str(current) + '/' + str(conclusion), 'url': url})
+        observed.append({'workflow': path, 'status': str(current) + '/' + str(conclusion), 'url': url,
+                         'id': run['id'], 'attempt': run['run_attempt'], 'number': run['run_number'],
+                         'sha': sha, 'ref': ref, 'conclusion': conclusion, 'lifecycle': current})
+    # A failed peer never authorizes recovery while another latest attempt is pending.
+    if any(row.get('lifecycle') != 'completed' for row in observed):
+        status = 'pending'
     return {'status': status, 'runs': observed}
 
 

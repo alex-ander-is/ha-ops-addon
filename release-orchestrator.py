@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""One reviewed intent, eight release gates, and a durable completion receipt."""
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from contextlib import contextmanager
+
+sys.dont_write_bytecode = True
+
+
+def load_module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+publication = load_module('release_publication', 'release-publication.py')
+ci = load_module('release_ci', 'release-ci.py')
+github = load_module('release_github', 'release-github.py')
+policy = load_module('release_policy', 'release-policy.py')
+metadata = load_module('release_metadata', 'release-metadata.py')
+Blocked = publication.Blocked
+PHASES = ('admit', 'qualify', 'implementation', 'metadata', 'metadata-commit',
+          'metadata-publication', 'tag', 'release', 'close', 'complete')
+
+
+class Pending(Blocked):
+    pass
+
+
+class Failed(Blocked):
+    pass
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read_json(path, *, private=False, limit=16 * 1024 * 1024):
+    path = Path(os.path.abspath(path))
+    for parent in [*reversed(path.parents), path]:
+        if parent.is_symlink():
+            raise Blocked('symlink release input/evidence refused')
+    if private:
+        raw = publication.read_private(path, limit)
+    else:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_size > limit:
+                raise Blocked('unsafe or oversized release input')
+            raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise Blocked('oversized release input')
+    return json.loads(raw)
+
+
+def validate_intent(value):
+    errors = []
+    keys = {'schema', 'kind', 'impact', 'notes', 'implementation_sha', 'review', 'scope',
+            'context', 'owned_branches', 'failed_predecessor'}
+    if type(value) is not dict:
+        raise Blocked('intent must be an object')
+    for key in sorted(set(value) - keys): errors.append('unknown field: ' + key)
+    for key in sorted(keys - {'failed_predecessor'} - set(value)): errors.append('missing field: ' + key)
+    if type(value.get('schema')) is not int or value.get('schema') != 1: errors.append('schema must be 1')
+    if value.get('kind') not in policy.KINDS: errors.append('kind must be major, minor or patch')
+    for key in ('impact', 'context'):
+        text = value.get(key)
+        if not isinstance(text, str) or not text.strip() or len(text) > 2048 or any(ord(c) < 32 for c in text):
+            errors.append(key + ' must be a nonempty single line')
+    if isinstance(value.get('impact'), str) and re.match(r'^Release-(?:Type|Impact):', value['impact']):
+        errors.append('impact must not inject a release trailer')
+    if isinstance(value.get('impact'), str) and value['impact'] != value['impact'].strip():
+        errors.append('impact must not contain surrounding whitespace')
+    notes = value.get('notes')
+    if (not isinstance(notes, str) or len(notes) > 32768 or not re.search(r'^[-*] [A-Za-z].{8,}', notes, re.M)
+            or '\x00' in notes or '\r' in notes or '.' in notes.splitlines() or re.search('[\u0400-\u04ff]', notes)):
+        errors.append('notes require substantive English bullet text without protocol delimiters')
+    if isinstance(notes, str):
+        subject = next((line.strip().lstrip('-* ').strip()[:72] for line in notes.splitlines() if line.strip()), '')
+        if re.match(r'^Release-(?:Type|Impact):', subject): errors.append('notes subject must not inject a release trailer')
+    if not isinstance(value.get('implementation_sha'), str) or not publication.SHA.fullmatch(value['implementation_sha']):
+        errors.append('implementation_sha must be a full lowercase SHA')
+    if not isinstance(value.get('review'), str) or not re.fullmatch(r'\.codex-audit/runs/[A-Za-z0-9_-]+/state\.json', value['review']):
+        errors.append('review must name an existing audit-run state.json')
+    scope = value.get('scope')
+    if not isinstance(scope, list) or not scope or any(not isinstance(p, str) or not p or p.startswith('/') or '..' in p.split('/') for p in scope):
+        errors.append('scope must list reviewed repository paths')
+    branches = value.get('owned_branches')
+    if not isinstance(branches, list) or len(branches) > 32:
+        errors.append('owned_branches must be an explicit bounded list')
+    else:
+        seen = set()
+        for item in branches:
+            if type(item) is not dict or set(item) != {'local_ref', 'tip', 'remote_ref', 'remote_tip', 'context'}:
+                errors.append('owned branch needs exact local/remote refs, tips and context'); continue
+            ref = item['local_ref']
+            if not isinstance(ref, str) or not ref.startswith('refs/heads/') or ref == 'refs/heads/main' or ref in seen:
+                errors.append('owned branch local ref must be unique and not main')
+            seen.add(str(ref))
+            if not isinstance(item['tip'], str) or not publication.SHA.fullmatch(item['tip']): errors.append('owned branch tip must be full SHA')
+            if not isinstance(item['context'], str) or not item['context'].strip(): errors.append('owned branch context required')
+            if (item['remote_ref'], item['remote_tip']) != (None, None):
+                if item['remote_ref'] != ref or item['remote_tip'] != item['tip']: errors.append('owned remote ref/tip must exactly match local ownership')
+    if 'failed_predecessor' in value and (not isinstance(value['failed_predecessor'], str) or not policy.VERSION_RE.fullmatch(value['failed_predecessor'])):
+        errors.append('failed_predecessor must be an exact semantic tag')
+    if errors: raise Blocked('; '.join(errors))
+    return value
+
+
+def validate_journal(state, root, gitdir):
+    if (type(state) is not dict or type(state.get('schema')) is not int or state['schema'] != 1
+            or state.get('root') != root or state.get('gitdir') != str(gitdir)
+            or not isinstance(state.get('origin'), str) or state.get('phase') not in PHASES
+            or state.get('status') not in ('active', 'complete')
+            or not re.fullmatch('[0-9a-f]{64}', str(state.get('intent_digest')))):
+        raise Blocked('coordinator identity/schema mismatch')
+    validate_intent(state.get('intent'))
+    if state['intent_digest'] != digest({'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}):
+        raise Blocked('coordinator immutable intent mismatch')
+    if state['status'] == 'complete' and (state['phase'] != 'complete' or not isinstance(state.get('receipt'), dict)
+            or state['receipt'].get('complete') is not True or state['receipt'].get('blockers') != []
+            or any(state['receipt'].get(key) != state.get(key) for key in ('intent_digest', 'review_digest', 'version', 'metadata_sha'))):
+        raise Blocked('complete state has no verified receipt')
+    return state
+
+
+class Runner:
+    def __init__(self, timeout=600, poll=10):
+        self.p = publication.Publication(timeout, poll)
+        self.path = self.p.private / 'coordinator.json'
+        self.state = None
+        self.intent_path = None
+        self.retry_effect = None
+
+    def save(self, phase=None, **values):
+        if phase:
+            self.state.update(phase=phase, outcome='active', blockers=[], next_action=None)
+        self.state.update(values, updated=timestamp())
+        publication.durable_json(self.path, self.state)
+
+    @contextmanager
+    def ownership(self):
+        with publication.publication_lock(self.p.private):
+            try:
+                yield
+            except BaseException as error:
+                if self.state is not None and self.state.get('status') == 'active':
+                    outcome = 'pending' if isinstance(error, Pending) else 'failed' if isinstance(error, Failed) else 'unknown' if isinstance(error, (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt)) else 'needs-attention'
+                    self.save(outcome=outcome, blockers=[str(error)], next_action='Inspect evidence, then repeat the same immutable intent; retry only a confirmed unpublished named effect.')
+                raise
+
+    def load(self):
+        if not self.path.exists() and not self.path.is_symlink(): return None
+        state = validate_journal(read_json(self.path, private=True), self.p.root, self.p.gitdir)
+        if state['origin'] != publication.ORIGIN: raise Blocked('coordinator origin mismatch')
+        return state
+
+    def review(self, intent):
+        review = read_json(Path(self.p.root) / intent['review'])
+        tree = self.p.git('rev-parse', intent['implementation_sha'] + '^{tree}')
+        if (type(review.get('schema')) is not int or review.get('schema') != 3 or review.get('status') != 'committed' or review.get('phase') != 'committed'
+                or review.get('commit') != intent['implementation_sha'] or review.get('reviewed_tree') != tree
+                or review.get('run') != Path(intent['review']).parent.name or review.get('repo') != self.p.root
+                or review.get('report_contract') not in (2, 3) or review.get('audit_profile') not in ('full', 'short')
+                or review.get('active_roles') != {} or review.get('open_in_scope') != []
+                or sorted(review.get('task_paths', [])) != sorted(intent['scope'])):
+            raise Blocked('review is not committed/clean for this exact SHA/tree/scope')
+        reports = review.get('round_reports', {})
+        required = ('tester-contract',) if review.get('audit_profile') == 'short' else ('tester-contract', 'tester-failure', 'tester-integration')
+        if any(not isinstance(reports.get(role), dict) or reports[role].get('findings') != [] or not isinstance(reports[role].get('checks'), list) or not reports[role]['checks'] for role in required):
+            raise Blocked('required completed clean tester reports missing')
+        if (type(review.get('round')) is not int or review['round'] < 0
+                or not isinstance(review.get('commit_snapshot'), dict)
+                or review['commit_snapshot'].get('head') != intent['implementation_sha'] or review['commit_snapshot'].get('status') != []
+                or not isinstance(review.get('events'), list)
+                or not any(isinstance(event, dict) and event.get('type') == 'committed' and event.get('commit') == intent['implementation_sha'] for event in review['events'])
+                or not isinstance(review.get('test_results'), list)
+                or any(not any(isinstance(result, dict) and result.get('role') == role and result.get('round') == review['round']
+                               and result.get('report') == reports[role] for result in review['test_results']) for role in required)):
+            raise Blocked('audit commit/result ledger is incomplete or stale')
+        return digest(review), tree
+
+    def workflow(self, sha):
+        import yaml
+        raw = self.p.git('show', sha + ':.github/workflows/native-topology.yml')
+        value = yaml.safe_load(raw)
+        steps = value['jobs']['topology']['steps']
+        checkout = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
+        step = next(s for s in steps if s.get('name') == 'Native workflow and release safeguards')
+        expected = '''if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+  # Restore the annotation that checkout v4 can replace with the event commit.
+  git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
+  python3 release-policy.py check HEAD^ HEAD --metadata-only
+  python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
+  python3 -m pytest -n auto ha-ops/tests
+else
+  python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+fi'''
+        job = value['jobs']['topology']
+        if (set(value['jobs']) != {'topology'} or set(job) != {'runs-on', 'timeout-minutes', 'steps'}
+                or 'env' in value or 'defaults' in value or job['runs-on'] != 'ubuntu-24.04'
+                or len(steps) != 4 or steps[1] != {'uses': 'actions/setup-python@v5', 'with': {'python-version': '3.12'}}
+                or steps[2] != {'run': 'python3 -m pip install -r requirements-dev.txt'}
+                or set(step) != {'name', 'run'}
+                or checkout != [{'uses': 'actions/checkout@v4', 'with': {'fetch-depth': 0}}] or step['run'].strip() != expected):
+            raise Blocked('unqualified workflow checkout/full-suite contract')
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def context(self):
+        if self.intent_path and validate_intent(read_json(self.intent_path)) != self.state['intent']:
+            raise Blocked('intent changed during release')
+        reviewed, tree = self.review(self.state['intent'])
+        if reviewed != self.state['review_digest'] or tree != self.state['implementation_tree']:
+            raise Blocked('review evidence changed')
+        if (self.p.git('remote', 'get-url', 'origin') != publication.ORIGIN
+                or self.p.git('remote', 'get-url', '--push', 'origin') != publication.ORIGIN
+                or self.p.git('branch', '--show-current') != 'main'):
+            raise Blocked('release origin or branch changed')
+        flags = self.p.git('ls-files', '-v', '-z').split('\0')
+        if any(record and not record.startswith('H ') for record in flags):
+            raise Blocked('hidden index input refused')
+
+    def guard(self, sha=None):
+        self.context()
+        head = self.p.guards()
+        if head != (sha or self.state.get('metadata_sha') or self.state['intent']['implementation_sha']):
+            raise Blocked('candidate HEAD changed')
+        if self.workflow(head) != self.state['workflow']:
+            raise Blocked('workflow identity changed')
+        return head
+
+    def ci_state(self, ref, sha, *, complete=False):
+        state = ci.strict_status(ref, sha, ci.push_runs(sha, self.p.remaining))
+        if state['status'] == 'pending': raise Pending('exact-ref latest CI attempts are pending')
+        if state['status'] != 'green': raise Failed('exact-ref latest CI attempts failed')
+        if complete:
+            self.p.command(['python3', 'release-policy.py', 'check', sha + '^', sha, '--metadata-only', '--without-tag'])
+            if self.workflow(sha) != self.state['workflow']: raise Blocked('full-suite workflow changed')
+        return dict(state, profile='complete' if complete else 'required', workflow_contract=self.state['workflow'])
+
+    def qualify(self):
+        directory = self.p.private / ('qualify-' + self.state['intent_digest'][:16])
+        self.save(effect={'name': 'qualification', 'path': str(directory)})
+        if directory.exists() or directory.is_symlink():
+            recorded = self.state.get('scratch') or {}
+            current = directory.lstat()
+            if (not stat.S_ISDIR(current.st_mode) or recorded.get('path') != str(directory)
+                    or (current.st_dev, current.st_ino, current.st_uid) != (recorded.get('device'), recorded.get('inode'), recorded.get('uid'))):
+                raise Blocked('qualification scratch ownership is unverified')
+            shutil.rmtree(directory)
+        directory.mkdir(mode=0o700)
+        os.chown(directory, -1, os.getgid())
+        info = directory.stat()
+        self.save(scratch={'path': str(directory), 'device': info.st_dev, 'inode': info.st_ino, 'uid': info.st_uid})
+        env = dict(os.environ, TMPDIR=str(directory))
+        self.p.command(['python3', 'dev/check_env.py', '--group', 'node', '--tmp-root', str(directory)])
+        self.p.command(['python3', 'dev/check_env.py', '--group', 'native-files', '--tmp-root', str(directory)])
+        evidence = self.p.private / ('qualification-evidence-' + self.state['intent_digest'][:16])
+        command = ['python3', 'dev/test_runner.py', '--artifacts', str(evidence), '--deadline', str(self.p.remaining()), '--', '--basetemp=' + str(directory / 'pytest'),
+                   'ha-ops/tests/test_release_readiness.py',
+                   'ha-ops/tests/test_release_orchestrator.py::test_input_schema_aggregates_errors',
+                   'ha-ops/tests/test_release_orchestrator.py::test_checkout_restoration']
+        result = self.p.command(command, env=env, transport=True, stream=True)
+        if result: raise Failed('local release qualification failed')
+        current = directory.stat()
+        if (current.st_dev, current.st_ino, current.st_uid) != (info.st_dev, info.st_ino, info.st_uid):
+            raise Blocked('qualification scratch identity changed')
+        shutil.rmtree(directory)
+        self.save(scratch=None, qualification={'status': 'passed', 'checks': command[7:], 'evidence': str(evidence), 'at': timestamp()})
+
+    def predecessor(self):
+        previous = self.p.load()
+        if previous is None or previous['status'] == 'green': return
+        named = self.state['intent'].get('failed_predecessor')
+        archive_record = self.state.get('predecessor')
+        if archive_record and previous['phase'] == 'branch' and previous['sha'] == self.state['intent']['implementation_sha']:
+            archive = read_json(self.p.private / archive_record['file'], private=True)
+            if archive.get('successor') != self.state['intent_digest'] or hashlib.sha256(publication.read_private(self.p.private / archive_record['file'])).hexdigest() != archive_record['sha256']:
+                raise Blocked('conflicting predecessor activation')
+            return
+        if previous['phase'] != 'tag':
+            if previous.get('ci', {}).get('status') == 'failed':
+                fresh = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], self.p.remaining))
+                if fresh['status'] != 'failed': raise Pending('prior branch failure is no longer definitive')
+            return
+        if (not named or previous['ref'] != 'refs/tags/' + named
+                or previous['status'] not in ('published', 'waiting') or not previous.get('tag_object')):
+            raise Blocked('name the exact definitively failed published predecessor')
+        if not os.environ.get('GITHUB_TOKEN'):
+            raise Blocked('credential-required: GITHUB_TOKEN with verified repository push/draft visibility')
+        raw = publication.read_private(self.p.path, 32768)
+        expected = {previous['ref']: previous['tag_object'], previous['ref'] + '^{}': previous['sha']}
+        def verify():
+            if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor remote identity changed')
+            state = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], self.p.remaining))
+            if state['status'] != 'failed' or any(r.get('lifecycle') != 'completed' for r in state['runs']):
+                raise Pending('predecessor latest required attempts are not definitively terminal failed')
+            return state, github.release_absence(named, self.p.remaining)
+        evidence, absence = verify()
+        self.guard()
+        fresh, absence = verify()
+        if fresh != evidence: raise Pending('predecessor attempts changed during qualification')
+        if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor changed after API observations')
+        self.guard()
+        name = 'predecessor-' + hashlib.sha256(raw + self.state['intent_digest'].encode()).hexdigest() + '.json'
+        archive = {'schema': 1, 'checkpoint': base64.b64encode(raw).decode(), 'checkpoint_sha256': hashlib.sha256(raw).hexdigest(),
+                   'remote': expected, 'ci': fresh, 'release': absence, 'successor': self.state['intent_digest']}
+        self.save(effect={'name': 'archive-predecessor', 'file': name})
+        destination = self.p.private / name
+        if destination.exists():
+            if read_json(destination, private=True) != archive: raise Blocked('predecessor archive conflicts')
+        else:
+            publication.durable_json(destination, archive)
+        self.save(predecessor={'file': name, 'sha256': hashlib.sha256(publication.read_private(destination)).hexdigest()}, effect={'name': 'activate-successor'})
+        if publication.read_private(self.p.path, 32768) != raw: raise Blocked('predecessor checkpoint changed')
+        old = self.p.remote('refs/heads/main').get('refs/heads/main')
+        if not old: raise Blocked('origin main unavailable')
+        if self.p.remote(previous['ref']) != expected: raise Blocked('predecessor changed before activation')
+        self.guard()
+        self.p.state = dict(schema=1, root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
+                            phase='branch', ref='refs/heads/main', sha=self.state['intent']['implementation_sha'], old=old, tag_object=None)
+        self.p.save('intent')
+
+    def publish(self, gate, sha, *, complete=False):
+        self.guard(sha)
+        if gate != 'implementation':
+            self.save(implementation_ci=self.ci_state('refs/heads/main', self.state['intent']['implementation_sha']))
+        if gate == 'metadata-publication' and self.p.remote('refs/heads/main') not in (
+                {'refs/heads/main': self.state['intent']['implementation_sha']}, {'refs/heads/main': sha}):
+            raise Blocked('origin main changed before metadata publication')
+        self.save(effect={'name': 'publish-' + gate, 'sha': sha})
+        previous = self.p.load()
+        unissued = previous is not None and previous['status'] == 'intent' and previous['sha'] == sha
+        def before_effect(name):
+            self.guard(sha)
+            if gate != 'implementation':
+                self.ci_state('refs/heads/main', self.state['intent']['implementation_sha'])
+            if gate == 'tag':
+                self.ci_state('refs/heads/main', sha, complete=True)
+                if self.p.remote('refs/heads/main') != {'refs/heads/main': sha}:
+                    raise Blocked('origin main changed before tag effect')
+                observed = self.p.remote(self.p.state['ref'])
+                if name == 'annotation' and observed: raise Blocked('version appeared remotely before local annotation')
+            else:
+                observed = self.p.remote('refs/heads/main')
+                if observed not in ({'refs/heads/main': self.p.state['old']}, {'refs/heads/main': sha}):
+                    raise Blocked('origin main changed before push')
+            # CI and remote reads above may block: local authority must be last.
+            self.guard(sha)
+        self.p.before_effect = before_effect
+        self.p.transport_destination = publication.ORIGIN
+        try:
+            self.p.execute('tag' if gate == 'tag' else 'branch', self.retry_effect == gate or unissued,
+                           owner=self.state['intent_digest'])
+        except Blocked:
+            status = (self.p.state or {}).get('ci', {}).get('status')
+            if status == 'pending': raise Pending('exact-ref CI is pending; repeat the same intent to observe')
+            if status == 'failed': raise Failed('exact-ref CI failed; preserve this attempt')
+            raise
+        finally:
+            self.p.before_effect = None
+            self.p.transport_destination = 'origin'
+        self.guard(sha)
+        state = self.ci_state('refs/tags/' + self.state['version'] if gate == 'tag' else 'refs/heads/main', sha, complete=complete)
+        self.save(**{gate + '_ci': state})
+
+    def prepare_metadata(self):
+        self.context()
+        implementation = self.state['intent']['implementation_sha']
+        head = self.p.git('rev-parse', 'HEAD')
+        if head != implementation:
+            if (not self.state.get('metadata_tree') or self.p.git('rev-parse', 'HEAD^') != implementation
+                    or self.p.git('rev-parse', 'HEAD^{tree}') != self.state['metadata_tree']):
+                raise Blocked('unexpected metadata child; inspect before recovery')
+        else:
+            self.ci_state('refs/heads/main', implementation)
+            if not self.state.get('version'):
+                self.guard(implementation)
+                current_version = self.p.command(['python3', 'release-policy.py', 'version', implementation])
+                for _ in range(100):
+                    version = self.p.command(['python3', 'release-policy.py', 'next', current_version, self.state['intent']['kind'], '--available'])
+                    ref = 'refs/tags/' + version
+                    reserved = self.p.remote(ref)
+                    if not reserved: break
+                    if self.state['intent']['kind'] != 'patch': raise Blocked('computed major/minor version already reserved')
+                    self.save(effect={'name': 'observe-reserved-tag', 'ref': ref, 'remote': reserved})
+                    self.guard(implementation)
+                    self.p.git('fetch', '--no-tags', publication.ORIGIN, ref + ':' + ref)
+                    if self.p.remote(ref) != reserved or self.p.git('rev-parse', ref) != reserved.get(ref):
+                        raise Blocked('reserved tag changed during exact fetch')
+                else: raise Blocked('reserved patch version inventory exceeds bound')
+                self.save(version=version, effect={'name': 'metadata-files', 'parent': implementation})
+            if self.p.remote('refs/heads/main') != {'refs/heads/main': implementation}:
+                raise Blocked('origin main changed before metadata preparation')
+            # Read raw committed bytes to preserve all trailing newlines.
+            original = [self.p.command(['git', 'show', implementation + ':' + p], raw=True).decode('utf-8') for p in ('ha-ops/config.yaml', 'ha-ops/CHANGELOG.md')]
+            rendered = metadata.render(self.state['version'], self.state['intent']['notes'], *original)
+            allowed = {'ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'}
+            changed = set(self.p.git('diff', '--name-only', 'HEAD').splitlines())
+            staged = set(self.p.git('diff', '--cached', '--name-only').splitlines())
+            untracked = self.p.git('ls-files', '--others', '--exclude-standard')
+            if (changed | staged) - allowed or untracked: raise Blocked('unrelated work during metadata preparation')
+            for path, old, new in zip(('ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'), original, rendered):
+                target = Path(path)
+                if target.is_symlink() or target.read_text() not in (old, new): raise Blocked('unexpected release-file bytes')
+                indexed = self.p.command(['git', 'show', ':' + path], raw=True).decode('utf-8')
+                mode = self.p.git('ls-tree', implementation, '--', path).split(' ', 1)[0]
+                index_mode = self.p.git('ls-files', '--stage', '--', path).split(' ', 1)[0]
+                if indexed not in (old, new) or mode != index_mode or mode not in ('100644', '100755') or bool(target.stat().st_mode & stat.S_IXUSR) != (mode == '100755'):
+                    raise Blocked('unexpected staged metadata bytes or file modes')
+            self.context()
+            if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed')
+            for path, old, new in zip(('ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'), original, rendered):
+                target = Path(path)
+                if target.is_symlink() or target.read_bytes() not in (old.encode('utf-8'), new.encode('utf-8')):
+                    raise Blocked('metadata working bytes changed before preparation')
+            metadata.prepare(self.state['version'], self.state['intent']['notes'], original)
+            self.context()
+            if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed before staging')
+            for path, new in zip(('ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'), rendered):
+                if Path(path).is_symlink() or Path(path).read_bytes() != new.encode('utf-8'):
+                    raise Blocked('metadata working bytes changed before staging')
+            self.p.git('add', '--', 'ha-ops/config.yaml', 'ha-ops/CHANGELOG.md')
+            self.save('metadata-commit', metadata_tree=self.p.git('write-tree'), effect={'name': 'metadata-commit', 'parent': implementation})
+            self.context()
+            self.ci_state('refs/heads/main', implementation)
+            if self.p.remote('refs/heads/main') != {'refs/heads/main': implementation}:
+                raise Blocked('origin main changed before metadata commit')
+            self.context()
+            if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed after observation')
+            self.p.git('diff', '--cached', '--quiet', self.state['metadata_tree'], '--')
+            if set(self.p.git('diff', '--cached', '--name-only', implementation).splitlines()) != allowed:
+                raise Blocked('metadata staged scope changed after observation')
+            for path, expected in zip(('ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'), rendered):
+                target = Path(path)
+                if target.is_symlink() or target.read_bytes() != expected.encode('utf-8'):
+                    raise Blocked('intended metadata working bytes changed after observation')
+                indexed = self.p.command(['git', 'show', ':' + path], raw=True)
+                mode = self.p.git('ls-tree', implementation, '--', path).split(' ', 1)[0]
+                if indexed != expected.encode('utf-8') or bool(target.stat().st_mode & stat.S_IXUSR) != (mode == '100755'):
+                    raise Blocked('intended metadata index/mode changed after observation')
+            self.context()
+            if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed before commit')
+            # Commit the validated index, never implicitly restage worktree paths.
+            self.p.git('commit', *metadata.commit_arguments(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes'])[:-3])
+            head = self.p.git('rev-parse', 'HEAD')
+        if self.p.git('rev-parse', head + '^{tree}') != self.state['metadata_tree']:
+            raise Blocked('metadata child tree differs from intended tree')
+        self.p.command(['python3', 'release-policy.py', 'check', implementation, head, '--metadata-only', '--without-tag'])
+        expected_message = metadata.commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes'])
+        if self.p.git('log', '-1', '--format=%B', head) != expected_message:
+            raise Blocked('metadata commit message differs from admitted intent')
+        self.save('metadata-publication', metadata_sha=head)
+        self.guard(head)
+
+    def verify_release(self):
+        sha, tag = self.state['metadata_sha'], self.state['version']
+        self.guard(sha)
+        ref = 'refs/tags/' + tag
+        checkpoint = self.p.load()
+        if (not checkpoint or checkpoint['phase'] != 'tag' or checkpoint['ref'] != ref or checkpoint['sha'] != sha
+                or self.p.remote(ref) != {ref: checkpoint['tag_object'], ref + '^{}': sha}
+                or self.p.git('rev-parse', ref) != checkpoint['tag_object']):
+            raise Blocked('immutable release annotation changed')
+        tag_ci = self.ci_state('refs/tags/' + tag, sha)
+        notes = github.notes_for(tag, sha, self.p.git)
+        release = github.request('/releases/tags/' + tag, remaining=self.p.remaining)
+        if not github.check_release(release, tag, notes): raise Pending('CI-owned GitHub Release is pending')
+        latest = github.request('/releases/latest', remaining=self.p.remaining)
+        if not isinstance(release.get('id'), int) or not isinstance(latest, dict) or (latest.get('id'), latest.get('tag_name')) != (release['id'], tag):
+            raise Pending('matching Release is not verified Latest')
+        self.save(tag_ci=tag_ci, release={'id': release['id'], 'url': release['html_url'], 'tag': tag, 'body': release['body'],
+                                        'published_at': release['published_at'], 'draft': False, 'prerelease': False, 'latest': True})
+
+    def cleanup(self):
+        sha = self.state['metadata_sha']
+        self.guard(sha)
+        if self.p.remote('refs/heads/main') != {'refs/heads/main': sha}: raise Blocked('published main changed before cleanup')
+        self.p.git('merge-base', '--is-ancestor', self.state['intent']['implementation_sha'], sha)
+        results = []
+        for item in self.state['intent']['owned_branches']:
+            ref, tip = item['local_ref'], item['tip']
+            self.p.git('check-ref-format', ref)
+            self.p.git('merge-base', '--is-ancestor', tip, sha)
+            worktrees = self.p.git('worktree', 'list', '--porcelain')
+            if 'branch ' + ref + '\n' in worktrees + '\n': raise Blocked('owned branch is in use by a worktree')
+            local = self.p.git('for-each-ref', '--format=%(objectname)', ref)
+            if local and local != tip: raise Blocked('owned local branch tip changed')
+            self.save(effect={'name': 'cleanup', 'ref': ref, 'tip': tip})
+            if item['remote_ref']:
+                remote = self.p.remote(ref)
+                if remote and remote != {ref: tip}: raise Blocked('owned remote branch tip changed')
+                if remote:
+                    self.guard(sha)
+                    if 'branch ' + ref + '\n' in self.p.git('worktree', 'list', '--porcelain') + '\n':
+                        raise Blocked('owned branch became in use')
+                    self.guard(sha)
+                    self.p.command(['git', 'push', '--force-with-lease=' + ref + ':' + tip, publication.ORIGIN, ':' + ref], transport=True)
+                if self.p.remote(ref): raise Blocked('owned remote branch deletion unverified')
+            self.guard(sha)
+            if 'branch ' + ref + '\n' in self.p.git('worktree', 'list', '--porcelain') + '\n':
+                raise Blocked('owned branch became in use before local deletion')
+            self.guard(sha)
+            if local: self.p.git('update-ref', '-d', ref, tip)
+            if self.p.git('for-each-ref', '--format=%(objectname)', ref): raise Blocked('owned local branch deletion unverified')
+            results.append(dict(item, local_absent=True, remote_absent=bool(item['remote_ref'])))
+        self.save(implementation_ci=self.ci_state('refs/heads/main', self.state['intent']['implementation_sha']),
+                  **{'metadata-publication_ci': self.ci_state('refs/heads/main', sha, complete=True)})
+        # All CI observations precede the final Release/Latest readback.
+        self.verify_release()
+        checkpoint = self.p.load()
+        ref = 'refs/tags/' + self.state['version']
+        expected = {'refs/heads/main': sha, ref: checkpoint['tag_object'], ref + '^{}': sha}
+        observed = {}
+        cleanup_refs = [item['remote_ref'] for item in self.state['intent']['owned_branches'] if item['remote_ref']]
+        for line in self.p.git('ls-remote', publication.ORIGIN, *expected, *cleanup_refs).splitlines():
+            value, actual_ref = line.split()
+            if actual_ref not in expected or actual_ref in observed: raise Blocked('ambiguous final remote closure')
+            observed[actual_ref] = value
+        if observed != expected: raise Blocked('published main/tag changed during final observations')
+        for item in self.state['intent']['owned_branches']:
+            if self.p.git('for-each-ref', '--format=%(objectname)', item['local_ref']):
+                raise Blocked('owned branch reappeared during final observations')
+        self.guard(sha)
+        self.save(cleanup=results)
+        receipt = {key: self.state.get(key) for key in ('intent_digest', 'review_digest', 'implementation_tree', 'metadata_sha', 'metadata_tree', 'version', 'qualification',
+                    'implementation_ci', 'metadata-publication_ci', 'tag_ci', 'release', 'cleanup', 'predecessor', 'workflow')}
+        receipt.update(schema=1, implementation_sha=self.state['intent']['implementation_sha'], scope=self.state['intent']['scope'],
+                       review_reference=self.state['intent']['review'], context=self.state['intent']['context'],
+                       kind=self.state['intent']['kind'], impact=self.state['intent']['impact'], origin=publication.ORIGIN,
+                       branch_ref='refs/heads/main', tag_ref='refs/tags/' + self.state['version'], started=self.state['created'],
+                       tag_object=checkpoint['tag_object'], peeled_target=sha,
+                       complete=True, blockers=[], completed=timestamp())
+        receipt_path = self.p.private / ('receipt-' + self.state['intent_digest'] + '.json')
+        if receipt_path.exists() or receipt_path.is_symlink():
+            retained = read_json(receipt_path, private=True)
+            if {k: v for k, v in retained.items() if k != 'completed'} != {k: v for k, v in receipt.items() if k != 'completed'}:
+                raise Blocked('retained receipt conflicts; preserve it for inspection')
+            receipt = retained
+        else:
+            publication.durable_json(receipt_path, receipt)
+        self.save('complete', status='complete', outcome='complete', blockers=[], next_action=None, receipt=receipt, effect=None)
+        return receipt
+
+    def run(self, intent_path, retry_effect=None):
+        self.intent_path = Path(intent_path).absolute()
+        intent = validate_intent(read_json(self.intent_path))
+        self.retry_effect = retry_effect
+        with self.ownership():
+            self.state = self.load()
+            if self.state is not None:
+                if self.state['intent'] == intent and self.state['status'] == 'complete': return self.state['receipt']
+                if self.state['intent'] != intent:
+                    if self.state['status'] != 'complete': raise Blocked('another immutable release intent owns the journal')
+                    archive = self.p.private / ('completed-' + self.state['intent_digest'] + '.json')
+                    if archive.exists() and read_json(archive, private=True) != self.state:
+                        raise Blocked('completed coordinator archive conflicts')
+                    publication.durable_json(archive, self.state)
+                    self.state = None
+            if self.state is None:
+                if self.p.guards() != intent['implementation_sha']: raise Blocked('HEAD differs from reviewed implementation')
+                for item in intent['owned_branches']:
+                    self.p.git('check-ref-format', item['local_ref'])
+                    self.p.git('merge-base', '--is-ancestor', item['tip'], intent['implementation_sha'])
+                    local = self.p.git('for-each-ref', '--format=%(objectname)', item['local_ref'])
+                    if local and local != item['tip']: raise Blocked('owned branch tip differs at admission')
+                review_digest, tree = self.review(intent)
+                workflow = self.workflow(intent['implementation_sha'])
+                identity = digest({'intent': intent, 'review_digest': review_digest, 'origin': publication.ORIGIN, 'workflow': workflow})
+                self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
+                                  intent=intent, intent_digest=identity, review_digest=review_digest, implementation_tree=tree, workflow=workflow, created=timestamp())
+                self.guard()
+                self.save()
+            if self.state['phase'] == 'admit':
+                self.guard()
+                self.predecessor()
+                self.save('qualify')
+            if self.state['phase'] == 'qualify':
+                self.guard(); self.qualify(); self.guard(); self.save('implementation')
+            if self.state['phase'] == 'implementation':
+                self.publish('implementation', intent['implementation_sha']); self.save('metadata')
+            if self.state['phase'] in ('metadata', 'metadata-commit'): self.prepare_metadata()
+            if self.state['phase'] == 'metadata-publication':
+                self.publish('metadata-publication', self.state['metadata_sha'], complete=True); self.save('tag')
+            if self.state['phase'] == 'tag':
+                self.guard(); self.ci_state('refs/heads/main', self.state['metadata_sha'], complete=True)
+                self.publish('tag', self.state['metadata_sha']); self.save('release')
+            if self.state['phase'] == 'release': self.verify_release(); self.save('close')
+            if self.state['phase'] == 'close': return self.cleanup()
+        raise Blocked('release phase did not complete')
+
+
+def observe():
+    gitdir = Path(subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], text=True, timeout=20).strip())
+    private = gitdir / 'ha-ops-publication'
+    if not private.exists(): return {'status': 'absent', 'complete': False}
+    info = private.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077: raise Blocked('unsafe publication storage')
+    result = {'status': 'absent', 'complete': False}
+    for name in ('coordinator.json', 'checkpoint.json'):
+        path = private / name
+        if path.exists() or path.is_symlink(): result[name] = read_json(path, private=True)
+    if 'coordinator.json' in result:
+        state = validate_journal(result['coordinator.json'], str(Path.cwd().resolve()), gitdir)
+        result.update(status=state.get('outcome', state['status']), phase=state['phase'], complete=state['status'] == 'complete')
+    return result
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == 'legacy-release':
+        p = publication.Publication(600, 10)
+        with publication.publication_lock(p.private) as descriptor:
+            publication.coordinator_guard(p.private)
+            return p.command(['bash', 'release-interactive', '--owned-lock-fd', str(descriptor), *argv[1:]], transport=True, stream=True, pass_fds=(descriptor,))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('run', 'status', 'inspect', 'cleanup-guard', 'legacy-lock-guard'))
+    parser.add_argument('--intent')
+    parser.add_argument('--timeout', type=float, default=600)
+    parser.add_argument('--poll', type=float, default=10)
+    parser.add_argument('--retry-effect', choices=('implementation', 'metadata-publication', 'tag'))
+    parser.add_argument('refs', nargs='*')
+    args = parser.parse_args(argv)
+    try:
+        if args.action == 'legacy-lock-guard':
+            p = publication.Publication(args.timeout, args.poll)
+            if len(args.refs) != 1: raise Blocked('internal release engine needs the owned shared lock')
+            descriptor = int(args.refs[0])
+            owned, expected = os.fstat(descriptor), (p.private / 'lock').lstat()
+            if ((owned.st_dev, owned.st_ino) != (expected.st_dev, expected.st_ino)
+                    or not stat.S_ISREG(owned.st_mode) or owned.st_uid != os.getuid() or owned.st_mode & 0o077):
+                raise Blocked('internal release lock identity mismatch')
+            publication.fcntl.flock(descriptor, publication.fcntl.LOCK_EX | publication.fcntl.LOCK_NB)
+            publication.coordinator_guard(p.private)
+            return 0
+        if args.action in ('status', 'inspect'):
+            print(json.dumps(observe(), sort_keys=True)); return 0
+        if args.action == 'cleanup-guard':
+            value = observe().get('coordinator.json', {})
+            if (len(args.refs) != 2 or value.get('phase') != 'close'
+                    or value.get('effect') != {'name': 'cleanup', 'ref': args.refs[0], 'tip': args.refs[1]}):
+                raise Blocked('unowned cleanup push')
+            for flags in ([], ['--push']):
+                observed = subprocess.check_output(['git', 'remote', 'get-url', *flags, 'origin'], text=True, timeout=20).strip()
+                if observed != value['origin']: raise Blocked('cleanup origin changed before transport')
+            return 0
+        if not args.intent: raise Blocked('--intent is required')
+        if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.poll)): raise Blocked('positive finite budgets required')
+        receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
+        print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
+    except Pending as error:
+        print(json.dumps({'status': 'pending', 'complete': False, 'reason': str(error)})); return 2
+    except Failed as error:
+        print(json.dumps({'status': 'failed', 'complete': False, 'reason': str(error)})); return 4
+    except (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        print(json.dumps({'status': 'unknown', 'complete': False, 'reason': str(error)})); return 5
+    except (ValueError, OSError, KeyError, TypeError, StopIteration) as error:
+        print(json.dumps({'status': 'needs-attention', 'complete': False, 'reason': str(error)})); return 3
+
+
+if __name__ == '__main__':
+    sys.exit(main())

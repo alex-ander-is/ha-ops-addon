@@ -1,0 +1,597 @@
+"""Real Git release orchestration with controlled GitHub observations only."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_runner():
+    spec = importlib.util.spec_from_file_location('release_orchestrator', ROOT / 'release-orchestrator.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def git(root, *args, check=True):
+    result = subprocess.run(['git', '-C', str(root), *args], text=True, capture_output=True, timeout=20)
+    if check and result.returncode:
+        raise AssertionError(result.stderr)
+    return result.stdout.strip()
+
+
+def test_input_schema_aggregates_errors():
+    module = load_runner()
+    with pytest.raises(module.Blocked) as error:
+        module.validate_intent({'tests_passed': True, 'kind': 'invalid'})
+    assert 'unknown field: tests_passed' in str(error.value)
+    assert 'missing field: impact' in str(error.value)
+    assert 'implementation_sha must' in str(error.value)
+
+
+def test_checkout_restoration(tmp_path):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Fixture')
+    git(root, 'config', 'user.email', 'fixture@example.invalid')
+    (root / 'ha-ops').mkdir()
+    (root / 'ha-ops/config.yaml').write_text('version: "0.1.0"\n')
+    (root / 'ha-ops/CHANGELOG.md').write_text('# Changelog\n\n## 0.1.0\n\n- Prior notes.\n')
+    git(root, 'add', '.')
+    git(root, 'commit', '-m', 'Initial')
+    (root / 'ha-ops/config.yaml').write_text('version: "0.1.1"\n')
+    (root / 'ha-ops/CHANGELOG.md').write_text('# Changelog\n\n## 0.1.1\n\n- Correct annotation checkout.\n\n## 0.1.0\n\n- Prior notes.\n')
+    git(root, 'add', '.')
+    git(root, 'commit', '-m', 'Correct annotation checkout', '-m', 'Release-Type: patch\nRelease-Impact: Preserve release annotation')
+    sha = git(root, 'rev-parse', 'HEAD')
+    git(root, 'tag', '-a', '0.1.1', '-m', 'Release')
+    obj = git(root, 'rev-parse', '0.1.1')
+    remote = tmp_path / 'remote.git'
+    git(root, 'clone', '--bare', str(root), str(remote))
+    git(root, 'remote', 'add', 'origin', str(remote))
+    git(root, 'fetch', '--force', 'origin', '+' + sha + ':refs/tags/0.1.1')
+    command = [sys.executable, str(ROOT / 'release-policy.py'), 'check', 'HEAD^', 'HEAD', '--metadata-only']
+    before = subprocess.run(command, cwd=root, text=True, capture_output=True)
+    assert before.returncode and 'must be annotated' in before.stderr
+    git(root, 'fetch', '--force', '--no-tags', 'origin', 'refs/tags/0.1.1:refs/tags/0.1.1')
+    assert subprocess.run(command, cwd=root, capture_output=True).returncode == 0
+    assert git(root, 'rev-parse', 'HEAD') == sha
+    assert git(root, 'rev-parse', '0.1.1') == obj
+    assert git(remote, 'rev-parse', '0.1.1') == obj
+
+
+@pytest.fixture
+def release_fixture(tmp_path, monkeypatch):
+    module = load_runner()
+    root = tmp_path / 'repository'
+    root.mkdir()
+    for name in ('release', 'release-interactive', 'release-runner', 'publish-release', 'release-orchestrator.py', 'release-metadata.py',
+                 'release-publication.py', 'release-ci.py', 'release-policy.py', 'release-github.py',
+                 'requirements-dev.txt', 'AGENTS.md', 'README.md', 'repository.yaml', '.gitignore'):
+        shutil.copy2(ROOT / name, root / name)
+    for name in ('.githooks', '.github/workflows'):
+        shutil.copytree(ROOT / name, root / name)
+    shutil.copytree(ROOT / 'dev', root / 'dev', ignore=shutil.ignore_patterns('.local', '__pycache__'))
+    (root / 'ha-ops/tests').mkdir(parents=True)
+    for name in ('test_release_readiness.py', 'test_release_orchestrator.py'):
+        shutil.copy2(ROOT / 'ha-ops/tests' / name, root / 'ha-ops/tests' / name)
+    shutil.copy2(ROOT / 'ha-ops/CHANGELOG.md', root / 'ha-ops/CHANGELOG.md')
+    (root / 'ha-ops/config.yaml').write_text('version: "3.0.19"\n')
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Fixture')
+    git(root, 'config', 'user.email', 'fixture@example.invalid')
+    git(root, 'add', '.')
+    git(root, 'commit', '-m', 'Previous release')
+    prior = git(root, 'rev-parse', 'HEAD')
+    git(root, 'tag', '-a', '3.0.19', '-m', 'Prior release')
+    old_tag = git(root, 'rev-parse', '3.0.19')
+    remote = tmp_path / 'remote.git'
+    git(root, 'clone', '--bare', str(root), str(remote))
+    git(root, 'remote', 'add', 'origin', str(remote))
+    (root / 'implementation.txt').write_text('Reviewed behavior\n')
+    git(root, 'add', '.')
+    git(root, 'commit', '-m', 'Implement reviewed release behavior')
+    sha = git(root, 'rev-parse', 'HEAD')
+    tree = git(root, 'rev-parse', 'HEAD^{tree}')
+    evidence = root / '.codex-audit/runs/fixture/state.json'
+    evidence.parent.mkdir(parents=True)
+    audit = {'schema': 3, 'run': 'fixture', 'repo': str(root), 'report_contract': 3, 'audit_profile': 'full',
+        'round': 0, 'commit_snapshot': {'head': sha, 'status': []}, 'events': [{'type': 'committed', 'commit': sha}],
+        'status': 'committed', 'phase': 'committed', 'commit': sha,
+        'reviewed_tree': tree, 'active_roles': {}, 'open_in_scope': [], 'task_paths': ['implementation.txt'],
+        'round_reports': {role: {'checks': ['independent reviewed proof'], 'findings': []}
+                          for role in ('tester-contract', 'tester-failure', 'tester-integration')}}
+    audit['test_results'] = [{'role': role, 'round': 0, 'report': report} for role, report in audit['round_reports'].items()]
+    evidence.write_text(json.dumps(audit))
+    intent = {'schema': 1, 'kind': 'patch', 'impact': 'Compatible release workflow repair',
+              'notes': '- Complete reviewed release delivery without duplicate publication.', 'implementation_sha': sha,
+              'review': '.codex-audit/runs/fixture/state.json', 'scope': ['implementation.txt'],
+              'context': 'Disposable real Git release proof', 'owned_branches': []}
+    intent_path = tmp_path / 'intent.json'
+    intent_path.write_text(json.dumps(intent))
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(module.publication, 'ORIGIN', str(remote))
+    monkeypatch.setenv('GITHUB_TOKEN', 'fixture-only-not-a-credential')
+    monkeypatch.setenv('HA_OPS_PUBLISH_CONTEXT', str(root))
+    git(root, 'config', 'core.hooksPath', '.githooks')
+    # Hook helper observation boundary; native Git transport and real policy stay real.
+    binary = tmp_path / 'bin'
+    binary.mkdir()
+    wrapper = binary / 'python3'
+    wrapper.write_text('#!/bin/sh\nif [ "$1" = release-ci.py ] || [ "${1##*/}" = release-ci.py ]; then exit 0; fi\nexec ' + sys.executable + ' "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv('PATH', str(binary) + os.pathsep + os.environ['PATH'])
+    control = {'pending': False, 'failed': False, 'lost_push': False, 'pushes': [], 'requests': []}
+    def runs(candidate, remaining=lambda: 15):
+        refs = ['refs/heads/main']
+        if candidate == prior: refs += ['refs/tags/3.0.19']
+        for line in git(root, 'tag', '--points-at', candidate).splitlines():
+            if line: refs.append('refs/tags/' + line)
+        result = []
+        for ref in sorted(set(refs)):
+            for number, path in enumerate(sorted(module.ci.EXPECTED_WORKFLOWS), 1):
+                pending = control['pending'] and candidate == sha or control.get('pending_predecessor') and ref == 'refs/tags/3.0.19'
+                failed = control['failed'] and ref == 'refs/tags/3.0.19'
+                result.append(dict(event='push', head_branch=ref.split('/', 2)[2], head_sha=candidate,
+                    display_title='HA Ops CI | ' + ref, path=path, id=int(candidate[:6], 16) * 10 + number,
+                    run_number=number, run_attempt=2 if pending else 1, status='in_progress' if pending else 'completed',
+                    conclusion=None if pending else 'failure' if failed else 'success', html_url='https://github.com/example/repo/actions/runs/' + str(number)))
+        return result
+    monkeypatch.setattr(module.ci, 'push_runs', runs)
+    def api(path, payload=None, **kwargs):
+        control['requests'].append((path, payload))
+        assert payload is None, 'Runner must never create a Release'
+        if path == '': return {'full_name': module.github.REPO, 'permissions': {'push': True}}
+        if path.startswith('/releases?'): return []
+        tags = git(remote, 'tag', '--list').splitlines()
+        tag = path.rsplit('/', 1)[-1] if path.startswith('/releases/tags/') else sorted(tags, key=lambda x: tuple(map(int, x.split('.'))))[-1]
+        if tag == '3.0.19': return None
+        target = git(remote, 'rev-parse', tag + '^{}')
+        return dict(id=20, tag_name=tag, target_commitish='main', draft=False, prerelease=False, published_at='2026-01-01T00:00:00Z',
+                    html_url='https://github.com/' + module.github.REPO + '/releases/tag/' + tag,
+                    body=module.github.notes_for(tag, target))
+    monkeypatch.setattr(module.github, 'request', api)
+    original = module.publication.Publication.command
+    def command(self, args, **kwargs):
+        if args[:2] == ['python3', 'release-ci.py']:
+            ref, candidate = args[2:4]
+            ref = ref if ref.startswith('refs/') else 'refs/heads/' + ref
+            state = module.ci.strict_status(ref, candidate, runs(candidate))
+            if '--status-file' in args:
+                Path(args[args.index('--status-file') + 1]).write_text(json.dumps(state))
+                return 0 if state['status'] == 'green' else 1
+            if state['status'] != 'green': raise module.Blocked('unverified fixture CI')
+            return ''
+        if args[:2] == ['python3', 'release-github.py']:
+            return 0
+        if args[:2] == ['git', 'push']:
+            control['pushes'].append(args[:])
+            result = original(self, args, **kwargs)
+            if control['lost_push']:
+                control['lost_push'] = False
+                return 1
+            return result
+        return original(self, args, **kwargs)
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    return module, root, remote, intent, intent_path, prior, old_tag, control
+
+
+def test_real_git_complete_release_and_repeat_no_effect(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    receipt = module.Runner(90, .01).run(path)
+    assert receipt['complete'] and receipt['blockers'] == []
+    assert receipt['version'] == '3.0.20' and receipt['release']['latest']
+    assert receipt['metadata-publication_ci']['profile'] == 'complete'
+    assert git(remote, 'rev-parse', 'refs/heads/main') == receipt['metadata_sha']
+    assert git(remote, 'rev-parse', '3.0.20^{}') == receipt['metadata_sha']
+    assert git(remote, 'rev-parse', '3.0.19') == old_tag
+    assert len(control['pushes']) == 3
+    assert module.Runner(30, .01).run(path) == receipt
+    assert len(control['pushes']) == 3
+    assert all(payload is None for _, payload in control['requests'])
+
+
+def test_real_git_failed_predecessor_successor_and_lost_push(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    control.update(failed=True, lost_push=True)
+    intent['failed_predecessor'] = '3.0.19'
+    path.write_text(json.dumps(intent))
+    p = module.publication.Publication(90, .01)
+    p.state = dict(schema=1, root=p.root, gitdir=str(p.gitdir), origin=str(remote), phase='tag', ref='refs/tags/3.0.19',
+                   sha=prior, old=prior, tag_object=old_tag, ci={'status': 'failed'})
+    p.save('waiting')
+    original = p.path.read_bytes()
+    receipt = module.Runner(90, .01).run(path)
+    assert receipt['complete'] and receipt['version'] == '3.0.20'
+    archive = json.loads((p.private / receipt['predecessor']['file']).read_text())
+    import base64
+    assert base64.b64decode(archive['checkpoint']) == original
+    assert git(remote, 'rev-parse', '3.0.19') == old_tag
+    assert len(control['pushes']) == 3
+
+
+def test_real_git_pending_rerun_cannot_advance_metadata(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    control['pending'] = True
+    with pytest.raises(module.Pending): module.Runner(90, .01).run(path)
+    assert git(root, 'rev-parse', 'HEAD') == intent['implementation_sha']
+    assert git(root, 'tag', '--list', '3.0.20') == ''
+    assert len(control['pushes']) == 1
+    control['pending'] = False
+    assert module.Runner(90, .01).run(path)['complete']
+    assert len(control['pushes']) == 3
+
+
+@pytest.mark.parametrize('bad', ['review-tree', 'review-commit', 'review-open', 'review-active', 'review-report',
+                                 'dirty', 'hidden', 'branch', 'origin', 'push-origin', 'sha'])
+def test_admission_refuses_changed_or_unreviewed_candidate_before_publication(release_fixture, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    evidence = root / intent['review']
+    review = json.loads(evidence.read_text())
+    if bad == 'review-tree': review['reviewed_tree'] = 'a' * 40
+    if bad == 'review-commit': review['commit'] = prior
+    if bad == 'review-open': review['open_in_scope'] = ['unresolved']
+    if bad == 'review-active': review['active_roles'] = {'tester-contract': 'active'}
+    if bad == 'review-report': del review['round_reports']['tester-failure']
+    evidence.write_text(json.dumps(review))
+    if bad == 'dirty': (root / 'implementation.txt').write_text('unreviewed')
+    if bad == 'hidden': git(root, 'update-index', '--assume-unchanged', '--', 'implementation.txt')
+    if bad == 'branch': git(root, 'checkout', '-b', 'unpublished')
+    if bad == 'origin': git(root, 'remote', 'set-url', 'origin', str(root / 'foreign.git'))
+    if bad == 'push-origin': git(root, 'remote', 'set-url', '--push', 'origin', str(root / 'foreign.git'))
+    if bad == 'sha': intent['implementation_sha'] = prior; path.write_text(json.dumps(intent))
+    with pytest.raises(module.Blocked): module.Runner(30, .01).run(path)
+    assert control['pushes'] == []
+    assert git(remote, 'rev-parse', 'main') == prior
+
+
+def seed_failed_checkpoint(fixture):
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    control['failed'] = True
+    intent['failed_predecessor'] = '3.0.19'
+    path.write_text(json.dumps(intent))
+    p = module.publication.Publication(90, .01)
+    p.state = dict(schema=1, root=p.root, gitdir=str(p.gitdir), origin=str(remote), phase='tag', ref='refs/tags/3.0.19',
+                   sha=prior, old=prior, tag_object=old_tag, ci={'status': 'failed'})
+    p.save('waiting')
+    return p, p.path.read_bytes()
+
+
+@pytest.mark.parametrize('bad', ['pending', 'changed-tag', 'unknown', 'no-auth', 'read-only', 'draft-page-two',
+                                 'pagination-limit', 'api-unavailable', 'rerun-before-activation'])
+def test_failed_predecessor_refuses_unverified_absence_or_attempts(release_fixture, monkeypatch, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p, before = seed_failed_checkpoint(release_fixture)
+    if bad == 'pending': control['pending_predecessor'] = True
+    if bad == 'changed-tag': git(remote, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'tag', '-f', '-a', '3.0.19', prior, '-m', 'Moved fixture annotation')
+    if bad == 'unknown': p.save('unknown'); before = p.path.read_bytes()
+    if bad == 'no-auth': monkeypatch.delenv('GITHUB_TOKEN')
+    original = module.github.request
+    def api(api_path, payload=None, **kwargs):
+        if bad == 'read-only' and api_path == '': return {'full_name': module.github.REPO, 'permissions': {'push': False}}
+        if api_path.startswith('/releases?'):
+            if bad == 'api-unavailable': raise ValueError('API unavailable')
+            if bad == 'draft-page-two':
+                return [{'tag_name': 'unrelated'}] * 100 if api_path.endswith('=1') else [{'tag_name': '3.0.19', 'draft': True}]
+            if bad == 'pagination-limit': return [{'tag_name': 'unrelated'}] * 100
+            if bad == 'rerun-before-activation': control['pending_predecessor'] = True
+        return original(api_path, payload, **kwargs)
+    monkeypatch.setattr(module.github, 'request', api)
+    with pytest.raises((module.Blocked, ValueError)): module.Runner(30, .01).run(path)
+    assert p.path.read_bytes() == before
+    assert not list(p.private.glob('predecessor-*.json'))
+    assert control['pushes'] == []
+
+
+@pytest.mark.parametrize('boundary', ['archive', 'activation', 'metadata-files', 'metadata-commit', 'tag-created',
+                                      'implementation-push', 'metadata-push', 'tag-push', 'receipt'])
+def test_real_git_interruption_reconciles_without_duplicate_effects(release_fixture, monkeypatch, boundary):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    if boundary in ('archive', 'activation'): seed_failed_checkpoint(release_fixture)
+    fired = []
+    original_command = module.publication.Publication.command
+    original_write = module.publication.durable_json
+    original_prepare = module.metadata.prepare
+    def stop():
+        fired.append(True)
+        raise OSError('Synthetic interruption after issued effect')
+    def command(self, args, **kwargs):
+        result = original_command(self, args, **kwargs)
+        if fired: return result
+        if boundary == 'metadata-commit' and args[:2] == ['git', 'commit']: stop()
+        if boundary == 'tag-created' and args[:3] == ['git', 'tag', '-a']: stop()
+        if args[:2] == ['git', 'push']:
+            count = len(control['pushes'])
+            if boundary == {1: 'implementation-push', 2: 'metadata-push', 3: 'tag-push'}.get(count): stop()
+        return result
+    def write(destination, value):
+        original_write(destination, value)
+        if fired: return
+        if boundary == 'archive' and destination.name.startswith('predecessor-'): stop()
+        if boundary == 'activation' and destination.name == 'checkpoint.json' and value.get('phase') == 'branch': stop()
+        if boundary == 'receipt' and destination.name.startswith('receipt-'): stop()
+    def prepare(*args, **kwargs):
+        original_prepare(*args, **kwargs)
+        if boundary == 'metadata-files' and not fired: stop()
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    monkeypatch.setattr(module.publication, 'durable_json', write)
+    monkeypatch.setattr(module.metadata, 'prepare', prepare)
+    with pytest.raises(OSError): module.Runner(90, .01).run(path)
+    assert fired
+    assert module.Runner(90, .01).run(path)['complete']
+    assert len(control['pushes']) == 3
+    assert git(remote, 'rev-parse', '3.0.19') == old_tag
+    assert git(root, 'rev-list', '--count', intent['implementation_sha'] + '..HEAD') == '1'
+
+
+def test_status_and_inspect_are_offline_and_do_not_bootstrap_storage(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    private = root / '.git/ha-ops-publication'
+    assert not private.exists()
+    for action in ('status', 'inspect'):
+        result = subprocess.run([str(root / 'release-runner'), action], cwd=root, text=True, capture_output=True, timeout=5)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['status'] == 'absent'
+    assert not private.exists()
+    assert not (root / '__pycache__').exists()
+    assert control['requests'] == [] and control['pushes'] == []
+
+
+def test_shared_lock_and_legacy_entrypoints_cannot_interleave(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    runner = module.Runner(30, .01)
+    (runner.p.private / 'lock').touch(mode=0o600)
+    script = 'import fcntl,sys; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("locked",flush=True); sys.stdin.read()'
+    process = subprocess.Popen([sys.executable, '-c', script, str(runner.p.private / 'lock')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout.readline().strip() == 'locked'
+        with pytest.raises(BlockingIOError): runner.run(path)
+        for command in (['./publish-release', 'branch'], ['./release', '--kind', 'patch']):
+            result = subprocess.run(command, cwd=root, text=True, capture_output=True, timeout=5)
+            assert result.returncode != 0
+        assert control['pushes'] == []
+    finally:
+        process.communicate('', timeout=5)
+
+
+def test_ci_failure_peer_pending_never_qualifies_as_terminal_failure():
+    module = load_runner()
+    runs = [dict(event='push', head_branch='main', head_sha='a'*40, display_title='HA Ops CI | refs/heads/main',
+                 path=path, id=n, run_number=n, run_attempt=2, status='completed' if n == 1 else 'in_progress',
+                 conclusion='failure' if n == 1 else None, html_url='https://github.com/example/repo/actions/runs/' + str(n))
+            for n, path in enumerate(sorted(module.ci.EXPECTED_WORKFLOWS), 1)]
+    state = module.ci.strict_status('refs/heads/main', 'a'*40, runs)
+    assert state['status'] == 'pending'
+    assert all(row['attempt'] == 2 and row['id'] for row in state['runs'])
+    malformed = [dict(row, status='completed', conclusion=None) for row in runs]
+    with pytest.raises(ValueError, match='definitive'):
+        module.ci.strict_status('refs/heads/main', 'a'*40, malformed)
+
+
+@pytest.mark.parametrize('bad', ['symlink', 'permissions', 'schema'])
+def test_unsafe_private_journal_refuses_without_effects(release_fixture, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    runner = module.Runner(30, .01)
+    outside = path.parent / 'untouched.json'
+    outside.write_text('{"preserve": true}')
+    if bad == 'symlink': runner.path.symlink_to(outside)
+    else:
+        runner.path.write_text('[]')
+        runner.path.chmod(0o666 if bad == 'permissions' else 0o600)
+    with pytest.raises(module.Blocked): runner.run(path)
+    assert outside.read_text() == '{"preserve": true}'
+    assert control['pushes'] == []
+    assert git(remote, 'rev-parse', 'main') == prior
+
+
+@pytest.mark.parametrize('change', ['head', 'intent', 'origin', 'rerun', 'remote-main'])
+def test_fresh_guards_after_wait_block_changed_authority(release_fixture, monkeypatch, change):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.publication.Publication.command
+    changed = []
+    def command(self, args, **kwargs):
+        result = original(self, args, **kwargs)
+        if not changed and args[:2] == ['python3', 'release-ci.py'] and '--status-file' in args:
+            changed.append(True)
+            if change == 'head': git(root, 'reset', '--soft', prior)
+            if change == 'intent':
+                value = json.loads(path.read_text()); value['context'] = 'Changed during wait'; path.write_text(json.dumps(value))
+            if change == 'origin': git(root, 'remote', 'set-url', 'origin', str(root / 'foreign.git'))
+            if change == 'rerun': control['pending'] = True
+            if change == 'remote-main': git(remote, 'update-ref', 'refs/heads/main', prior)
+        return result
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert changed and len(control['pushes']) == 1
+    assert git(root, 'tag', '--list', '3.0.20') == ''
+    assert not list((root / '.git/ha-ops-publication').glob('receipt-*.json'))
+
+
+@pytest.mark.parametrize('change', ['notes', 'intent', 'branch'])
+def test_reviewed_late_metadata_changes_refuse_before_commit(release_fixture, monkeypatch, change):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.Runner.ci_state
+    changed = []
+    def observed(self, *args, **kwargs):
+        value = original(self, *args, **kwargs)
+        if self.state['phase'] == 'metadata-commit' and not changed:
+            changed.append(True)
+            if change == 'notes':
+                target = root / 'ha-ops/CHANGELOG.md'
+                target.write_text(target.read_text().replace(intent['notes'], '- Publish unrelated unreviewed content after the CI wait.'))
+            if change == 'intent':
+                value_intent = dict(intent, context='Changed after final observation'); path.write_text(json.dumps(value_intent))
+            if change == 'branch':
+                git(root, 'branch', 'late-authority-change', intent['implementation_sha'])
+                git(root, 'symbolic-ref', 'HEAD', 'refs/heads/late-authority-change')
+        return value
+    monkeypatch.setattr(module.Runner, 'ci_state', observed)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert changed and git(root, 'rev-parse', 'HEAD') == intent['implementation_sha']
+    assert git(root, 'rev-parse', 'main') == intent['implementation_sha']
+    assert len(control['pushes']) == 1
+
+
+def test_reviewed_late_before_effect_intent_refuses_metadata_push(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.Runner.ci_state
+    changed = []
+    def observed(self, *args, **kwargs):
+        value = original(self, *args, **kwargs)
+        if self.state['phase'] == 'metadata-publication' and callable(self.p.before_effect) and not changed:
+            changed.append(True); path.write_text(json.dumps(dict(intent, context='Changed after last pre-push CI')))
+        return value
+    monkeypatch.setattr(module.Runner, 'ci_state', observed)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert changed and git(remote, 'rev-parse', 'main') == intent['implementation_sha']
+    assert len(control['pushes']) == 1
+
+
+def test_reviewed_cleanup_origin_drift_preserves_foreign_branch(release_fixture, monkeypatch, tmp_path):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    ref = 'refs/heads/owned-task'
+    git(root, 'branch', 'owned-task', prior); git(remote, 'update-ref', ref, prior)
+    foreign = tmp_path / 'foreign.git'; git(root, 'clone', '--bare', str(root), str(foreign))
+    intent['owned_branches'] = [dict(local_ref=ref, tip=prior, remote_ref=ref, remote_tip=prior, context='Owned by this fixture')]
+    path.write_text(json.dumps(intent)); original = module.publication.Publication.remote; changed = []
+    def observed(self, current_ref):
+        value = original(self, current_ref)
+        coordinator = self.private / 'coordinator.json'
+        state = json.loads(coordinator.read_text()) if coordinator.exists() else {}
+        if current_ref == ref and state.get('phase') == 'close' and not changed:
+            changed.append(True); git(root, 'remote', 'set-url', 'origin', str(foreign))
+        return value
+    monkeypatch.setattr(module.publication.Publication, 'remote', observed)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert changed and git(foreign, 'rev-parse', ref) == prior and git(remote, 'rev-parse', ref) == prior
+
+
+def test_reviewed_final_remote_main_drift_refuses_receipt(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.Runner.ci_state; changed = []
+    def observed(self, *args, **kwargs):
+        value = original(self, *args, **kwargs)
+        if self.state['phase'] == 'close' and kwargs.get('complete') and not changed:
+            changed.append(True); git(remote, 'update-ref', 'refs/heads/main', prior)
+        return value
+    monkeypatch.setattr(module.Runner, 'ci_state', observed)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert changed and not list((root / '.git/ha-ops-publication').glob('receipt-*.json'))
+
+
+@pytest.mark.parametrize('bad', ['missing', 'draft', 'body', 'latest', 'annotation'])
+def test_real_git_conflicting_release_never_gets_complete_receipt(release_fixture, monkeypatch, bad):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.github.request
+    changed = []
+    def api(api_path, payload=None, **kwargs):
+        value = original(api_path, payload, **kwargs)
+        if api_path.startswith('/releases/tags/'):
+            if bad == 'missing': return None
+            if bad == 'draft': value['draft'] = True
+            if bad == 'body': value['body'] = 'Unreviewed release notes'
+            if bad == 'annotation' and not changed:
+                changed.append(True)
+                git(remote, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'tag', '-f', '-a', value['tag_name'], value['target_commitish'], '-m', 'Different annotation')
+        if bad == 'latest' and api_path == '/releases/latest': value['id'] += 1
+        return value
+    monkeypatch.setattr(module.github, 'request', api)
+    # Annotation is rechecked at CLOSE as well as before Release readback.
+    with pytest.raises((module.Blocked, ValueError)): module.Runner(90, .01).run(path)
+    assert not list((root / '.git/ha-ops-publication').glob('receipt-*.json'))
+    assert all(payload is None for _, payload in control['requests'])
+
+
+def test_real_git_remote_reserved_patch_is_derived_by_shared_policy(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    git(remote, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'tag', '-a', '3.0.20', prior, '-m', 'Reserved')
+    reserved = git(remote, 'rev-parse', '3.0.20')
+    receipt = module.Runner(90, .01).run(path)
+    assert receipt['version'] == '3.0.21'
+    assert git(remote, 'rev-parse', '3.0.20') == reserved
+
+
+@pytest.mark.parametrize('change', ['if', 'environment'])
+def test_even_reviewed_workflow_cannot_skip_complete_profile(release_fixture, change):
+    import yaml
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    target = root / '.github/workflows/native-topology.yml'
+    value = yaml.safe_load(target.read_text())
+    if change == 'if': value['jobs']['topology']['steps'][-1]['if'] = 'false'
+    else: value['env'] = {'PYTEST_ADDOPTS': '-k no_tests'}
+    target.write_text(yaml.safe_dump(value))
+    git(root, 'add', '.')
+    git(root, 'commit', '-m', 'Reviewed but unqualified workflow contract')
+    intent['implementation_sha'] = git(root, 'rev-parse', 'HEAD')
+    evidence = root / intent['review']
+    review = json.loads(evidence.read_text())
+    review.update(commit=intent['implementation_sha'], reviewed_tree=git(root, 'rev-parse', 'HEAD^{tree}'))
+    review['commit_snapshot']['head'] = intent['implementation_sha']
+    review['events'].append({'type': 'committed', 'commit': intent['implementation_sha']})
+    evidence.write_text(json.dumps(review)); path.write_text(json.dumps(intent))
+    with pytest.raises(module.Blocked, match='workflow'): module.Runner(30, .01).run(path)
+    assert control['pushes'] == []
+
+
+def test_confirmed_unpublished_effect_requires_named_explicit_retry(release_fixture, monkeypatch):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    original = module.publication.Publication.command
+    refused = []
+    def command(self, args, **kwargs):
+        if args[:2] == ['git', 'push'] and not refused:
+            refused.append(args); return 1
+        return original(self, args, **kwargs)
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    with pytest.raises(module.Blocked): module.Runner(30, .01).run(path)
+    assert control['pushes'] == [] and len(refused) == 1
+    assert module.Runner(90, .01).run(path, 'implementation')['complete']
+    assert len(control['pushes']) == 3
+
+
+@pytest.mark.parametrize('mode', ['success', 'changed-tip', 'lost-delete', 'in-use'])
+def test_real_git_cleanup_only_exact_owned_integrated_refs(release_fixture, monkeypatch, mode):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    ref = 'refs/heads/codex/owned-fixture'
+    tip = intent['implementation_sha']
+    git(root, 'update-ref', ref, tip)
+    git(root, '-c', 'core.hooksPath=/dev/null', 'push', 'origin', tip + ':' + ref)
+    intent['owned_branches'] = [dict(local_ref=ref, tip=tip, remote_ref=ref, remote_tip=tip, context='Created by this fixture task')]
+    path.write_text(json.dumps(intent))
+    original_command = module.publication.Publication.command
+    original_git = module.publication.Publication.git
+    deleted = []
+    def command(self, args, **kwargs):
+        if args[:2] == ['git', 'push'] and ':' + ref in args:
+            if mode == 'changed-tip': git(remote, 'update-ref', ref, prior)
+            result = original_command(self, args, **kwargs)
+            if mode == 'lost-delete' and not deleted:
+                deleted.append(True); raise OSError('Lost successful branch deletion response')
+            return result
+        return original_command(self, args, **kwargs)
+    def observed(self, *args):
+        if mode == 'in-use' and args == ('worktree', 'list', '--porcelain'):
+            return 'worktree /fixture\nbranch ' + ref + '\n'
+        return original_git(self, *args)
+    monkeypatch.setattr(module.publication.Publication, 'command', command)
+    monkeypatch.setattr(module.publication.Publication, 'git', observed)
+    if mode in ('changed-tip', 'in-use'):
+        with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+        assert git(root, 'rev-parse', ref) == tip
+        assert git(remote, 'rev-parse', ref) == (prior if mode == 'changed-tip' else tip)
+        assert not list((root / '.git/ha-ops-publication').glob('receipt-*.json'))
+    else:
+        if mode == 'lost-delete':
+            with pytest.raises(OSError): module.Runner(90, .01).run(path)
+        receipt = module.Runner(90, .01).run(path)
+        assert receipt['complete'] and receipt['cleanup'][0]['local_absent'] and receipt['cleanup'][0]['remote_absent']
+        assert git(root, 'for-each-ref', '--format=%(objectname)', ref) == ''
+        assert git(remote, 'for-each-ref', '--format=%(objectname)', ref) == ''
+        assert len(control['pushes']) == 4

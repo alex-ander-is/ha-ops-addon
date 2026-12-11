@@ -2,4 +2,4 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 export HA_OPS_PUBLISH_CONTEXT="$PWD"
-exec python3 release-publication.py "$@"
+exec python3 -B release-publication.py "$@"

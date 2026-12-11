@@ -21,17 +21,18 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True, timeout=20).strip()
 
 
-def notes_for(tag, sha):
+def notes_for(tag, sha, git_read=None):
+    read = git_read or git
     if not VERSION.fullmatch(tag) or not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('Expected an existing semantic version tag and full commit SHA')
-    observed = dict(line.split()[::-1] for line in git('ls-remote', 'origin', 'refs/tags/' + tag,
+    observed = dict(line.split()[::-1] for line in read('ls-remote', 'origin', 'refs/tags/' + tag,
                                                      'refs/tags/' + tag + '^{}').splitlines())
-    if observed.get('refs/tags/' + tag + '^{}') != sha or git('rev-parse', tag + '^{}') != sha:
+    if observed.get('refs/tags/' + tag + '^{}') != sha or read('rev-parse', tag + '^{}') != sha:
         raise ValueError('Remote annotated tag does not match the verified commit')
-    config = git('show', sha + ':ha-ops/config.yaml')
+    config = read('show', sha + ':ha-ops/config.yaml')
     if not re.search(r'^version: "' + re.escape(tag) + r'"$', config, re.M):
         raise ValueError('Tagged App version does not match the tag')
-    changelog = git('show', sha + ':ha-ops/CHANGELOG.md')
+    changelog = read('show', sha + ':ha-ops/CHANGELOG.md')
     found = re.search(r'^## ' + re.escape(tag) + r'\s*\n(.*?)(?=^## |\Z)', changelog, re.M | re.S)
     if not found or not found[1].strip():
         raise ValueError('Tagged changelog has no release notes for this version')
@@ -40,25 +41,43 @@ def notes_for(tag, sha):
     return re.sub(r'\]\((\.{1,2}/[^\s)]+)\)', lambda m: '](' + urljoin(base, m[1]) + ')', found[1].strip())
 
 
-def request(path, payload=None):
+def request(path, payload=None, *, authenticated=False, remaining=lambda: 15):
     headers = {'Accept': 'application/vnd.github+json', 'Cache-Control': 'no-cache',
                'Content-Type': 'application/json'}
-    if payload is not None:
+    if payload is not None or authenticated or os.environ.get('GITHUB_TOKEN'):
         token = os.environ.get('GITHUB_TOKEN')
         if not token:
             raise ValueError('Publishing requires GITHUB_TOKEN with Contents write permission')
         headers['Authorization'] = 'Bearer ' + token
     data = None if payload is None else json.dumps(payload).encode()
     try:
-        with urlopen(Request(API + path, data=data, headers=headers), timeout=15) as response:
+        with urlopen(Request(API + path, data=data, headers=headers), timeout=max(.001, min(15, remaining()))) as response:
             raw = response.read(2 * 1024 * 1024 + 1)
             if len(raw) > 2 * 1024 * 1024:
                 raise ValueError('Oversized GitHub Release response')
             return json.loads(raw)
     except HTTPError as exc:
-        if exc.code == 404 and payload is None:
+        if exc.code == 404 and payload is None and not authenticated:
             return None
         raise ValueError(f'GitHub Release request failed: HTTP {exc.code}') from None
+
+
+def release_absence(tag, remaining=lambda: 15):
+    """Prove absence through authenticated draft-visible listing, never tag 404."""
+    if not os.environ.get('GITHUB_TOKEN'):
+        raise ValueError('credential-required: GITHUB_TOKEN with verified repository push access')
+    repository = request('', authenticated=True, remaining=remaining)
+    if not isinstance(repository, dict) or repository.get('full_name') != REPO or repository.get('permissions', {}).get('push') is not True:
+        raise ValueError('draft visibility is unverified: repository push access required')
+    for page in range(1, 11):
+        releases = request('/releases?per_page=100&page=' + str(page), authenticated=True, remaining=remaining)
+        if not isinstance(releases, list) or len(releases) > 100 or any(not isinstance(item, dict) or not isinstance(item.get('tag_name'), str) for item in releases):
+            raise ValueError('invalid authenticated Release listing')
+        if any(item['tag_name'] == tag for item in releases):
+            raise ValueError('predecessor has a Release record, possibly draft; preserve checkpoint')
+        if len(releases) < 100:
+            return {'tag': tag, 'absent': True, 'draft_visibility': 'authenticated repository push access', 'pages': page}
+    raise ValueError('Release listing pagination exhausted; absence unverified')
 
 
 def check_release(release, tag, notes):

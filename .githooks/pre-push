@@ -8,6 +8,8 @@ remote_branch_sha=
 tag_ref=
 tag_sha=
 updates=0
+cleanup_ref=
+cleanup_tip=
 
 reject() {
   printf 'Push rejected: %s\n' "$*" >&2
@@ -36,6 +38,12 @@ do
         reject "publish one new annotated release tag at a time"
       tag_ref=$remote_ref
       tag_sha=$local_sha
+      ;;
+    refs/heads/*)
+      if [ "$local_sha" = "$ZERO_SHA" ] && [ "$remote_sha" != "$ZERO_SHA" ]; then
+        cleanup_ref=$remote_ref
+        cleanup_tip=$remote_sha
+      fi
       ;;
   esac
 done
@@ -83,6 +91,11 @@ hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$hook_dir/.." && pwd -P)
 verify_managed_candidate() {
   [ -n "${HA_OPS_PUBLISH_CONTEXT:-}" ] || return 0
+  if [ -z "$proof_target" ] && [ "$updates" -eq 1 ] && [ -n "$cleanup_ref" ]; then
+    python3 "$repo_root/release-orchestrator.py" cleanup-guard "$cleanup_ref" "$cleanup_tip" ||
+      reject "unowned managed cleanup"
+    proof_target=$(git rev-parse HEAD)
+  fi
   [ -n "$proof_target" ] && [ "$(git rev-parse HEAD)" = "$proof_target" ] ||
     reject "managed publication candidate is no longer HEAD"
   git diff --quiet "$proof_target" -- && git diff --cached --quiet "$proof_target" -- ||
