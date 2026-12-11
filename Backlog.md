@@ -1,3 +1,13 @@
+# 2026-12-11
+
+- 13. [TODO] Make release delivery deterministic, resumable, and omission-resistant
+  - User outcome: the agent supplies required semantic release inputs once; scripts enforce the complete sequence, collect actual evidence, and refuse missing, stale, failed or unknown prerequisites instead of relying on the agent to remember each command.
+  - Proposed contract: [Deterministic release delivery](docs/deterministic-release-plan.md). Extend the existing release, publication, policy, CI and GitHub Release tools through one guarded complete runner; keep a single authority for each check.
+  - Cover mandatory inputs, exact reviewed/remote identities, separate implementation/metadata/tag publication, the final full-suite gate, annotated-tag checkout integration, durable effect/recovery states, verified GitHub Release/Latest, and task-owned cleanup/receipt.
+  - Preserve failed published tags and evidence. Define a supported successor only after definitive fresh failure and identity checks; pending, unknown or conflicting outcomes remain blocked. Record the proposed resolution of the 3.0.19 incident without moving its tag.
+  - Acceptance: prove the full happy path plus missing-input, stale-input, checkout/tag, concurrent/interrupted effect, uncertain response, CI rerun and failed-tag recovery cases. A release must never report complete before all external readbacks and required cleanup pass.
+  - Status: proposal recorded, not implemented. Broader orchestration, publisher recovery, repository protection changes and the next release require separately agreed implementation scope; live HA changes are excluded.
+
 # 2026-12-02
 
 - 12. [TODO] Add friendly storage names and collapsible integration groups in 3.0.10
