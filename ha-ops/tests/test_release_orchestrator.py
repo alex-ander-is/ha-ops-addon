@@ -1189,12 +1189,19 @@ def failed_metadata_fixture(fixture, monkeypatch):
         if ref == 'refs/heads/main' and sha == control.get('red_metadata_sha'):
             bad = control.get('retirement_bad')
             if bad == 'api': raise ValueError('fixture API unavailable')
-            if bad == 'missing': rows = rows[:1]
-            for i, row in enumerate(rows):
-                row = dict(row); rows[i] = row
-                row.update(status='completed', conclusion='failure' if i == 0 else 'success',
+            assert module.ci.source_profile(sha)['workflows'] == [module.ci.NATIVE]
+            required = [i for i, row in enumerate(rows)
+                        if row['event'] == 'push' and row['head_branch'] == 'main'
+                        and row['head_sha'] == sha and row['path'] == module.ci.NATIVE]
+            assert len(required) == 1, 'Expected one required combined workflow for the metadata main SHA'
+            index = required[0]
+            if bad == 'missing':
+                rows.pop(index)
+            else:
+                row = dict(rows[index]); rows[index] = row
+                row.update(status='completed', conclusion='failure',
                            run_attempt=control.get('retirement_attempt', row['run_attempt']))
-                if bad == 'pending' and i == 1: row.update(status='in_progress', conclusion=None, run_attempt=2)
+                if bad == 'pending': row.update(status='in_progress', conclusion=None, run_attempt=2)
                 if bad == 'cancelled': row['conclusion'] = 'cancelled'
         return strict(ref, sha, rows, remaining, observations=observations)
     def observed(self, gate, sha, **kwargs):
