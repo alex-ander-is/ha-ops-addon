@@ -122,6 +122,9 @@ def make_release_fixture(tmp_path, monkeypatch):
         shutil.copy2(ROOT / 'ha-ops/tests' / name, root / 'ha-ops/tests' / name)
     (root / 'ha-ops/CHANGELOG.md').write_text('# Changelog\n\n## 3.0.19\n\n- Deterministic prior release fixture.\n\n## 0.8.54\n\n- Avoid duplicate running log context lines in the historical readiness fixture.\n\n## 0.8.53\n\n- Prior historical fixture release.\n')
     (root / 'ha-ops/config.yaml').write_text('version: "3.0.19"\n')
+    combined_native = (root / module.ci.NATIVE).read_text()
+    (root / module.ci.NATIVE).write_text(module.ci.LEGACY_NATIVE)
+    (root / '.github/workflows/local-virtualization.yml').write_text(module.ci.LEGACY_WRAPPER)
     git(root, 'init', '-b', 'main')
     git(root, 'config', 'user.name', 'Fixture')
     git(root, 'config', 'user.email', 'fixture@example.invalid')
@@ -133,6 +136,8 @@ def make_release_fixture(tmp_path, monkeypatch):
     remote = tmp_path / 'remote.git'
     git(root, 'clone', '--bare', str(root), str(remote))
     git(root, 'remote', 'add', 'origin', str(remote))
+    (root / module.ci.NATIVE).write_text(combined_native)
+    (root / '.github/workflows/local-virtualization.yml').unlink()
     (root / 'implementation.txt').write_text('Reviewed behavior\n')
     git(root, 'add', '.')
     git(root, 'commit', '-m', 'Implement reviewed release behavior')
@@ -184,23 +189,38 @@ os.execv(sys.executable, [sys.executable, *args])
     wrapper.chmod(0o755)
     monkeypatch.setenv('PATH', str(binary) + os.pathsep + os.environ['PATH'])
     control = {'pending': False, 'failed': False, 'lost_push': False, 'pushes': [], 'requests': [],
-               'real_children': False, 'child_results': {}, 'child_commands': [], 'hook_log': str(hook_log)}
+               'real_children': False, 'child_results': {}, 'child_commands': [], 'hook_log': str(hook_log), 'ci_runs': {}}
     def runs(candidate, remaining=lambda: 15):
         refs = ['refs/heads/main']
         if candidate == prior: refs += ['refs/tags/3.0.19']
         for line in git(root, 'tag', '--points-at', candidate).splitlines():
             if line: refs.append('refs/tags/' + line)
         result = []
-        for ref in sorted(set(refs)):
-            for number, path in enumerate(sorted(module.ci.EXPECTED_WORKFLOWS), 1):
+        for ref_number, ref in enumerate(sorted(set(refs))):
+            for number, path in enumerate(module.ci.source_profile(candidate)['workflows'], 1):
                 pending = control['pending'] and candidate == sha or control.get('pending_predecessor') and ref == 'refs/tags/3.0.19'
                 failed = control['failed'] and ref == 'refs/tags/3.0.19'
                 result.append(dict(event='push', head_branch=ref.split('/', 2)[2], head_sha=candidate,
-                    display_title='HA Ops CI | ' + ref, path=path, id=int(candidate[:6], 16) * 10 + number,
+                    display_title='HA Ops CI | ' + ref, path=path, id=int(candidate[:6], 16) * 100 + ref_number * 10 + number,
+                    repository={'full_name': module.github.REPO}, head_repository={'full_name': module.github.REPO},
                     run_number=number, run_attempt=2 if pending else 1, status='in_progress' if pending else 'completed',
                     conclusion=None if pending else 'failure' if failed else 'success', html_url='https://github.com/example/repo/actions/runs/' + str(number)))
         return result
     monkeypatch.setattr(module.ci, 'push_runs', runs)
+    def jobs(run, candidate, ref, remaining=lambda: 15):
+        control['ci_runs'][run['id']] = dict(run)
+        rows = [dict(id=run['id'] * 10 + number, run_id=run['id'], run_attempt=run['run_attempt'],
+                     head_sha=candidate, head_branch=ref.split('/', 2)[2], name=name,
+                     status=run['status'], conclusion=run['conclusion'])
+                for number, name in enumerate(('topology', 'wrapper-contract', 'publish'), 1)]
+        if not ref.startswith('refs/tags/'):
+            rows[-1].update(status='completed', conclusion='skipped')
+        return rows
+    monkeypatch.setattr(module.ci, 'attempt_jobs', jobs)
+    def ci_api(path, remaining=lambda: 15):
+        assert re.fullmatch(r'/actions/runs/[0-9]+', path)
+        return dict(control['ci_runs'][int(path.rsplit('/', 1)[1])])
+    monkeypatch.setattr(module.ci, 'api', ci_api)
     def api(path, payload=None, **kwargs):
         control['requests'].append((path, payload))
         assert payload is None, 'Runner must never create a Release'
@@ -459,8 +479,9 @@ def test_shared_lock_and_legacy_entrypoints_cannot_interleave(release_fixture):
         process.communicate('', timeout=5)
 
 
-def test_ci_failure_peer_pending_never_qualifies_as_terminal_failure():
+def test_ci_failure_peer_pending_never_qualifies_as_terminal_failure(monkeypatch):
     module = load_runner()
+    monkeypatch.setattr(module.ci, 'source_profile', lambda *args: {'name': 'legacy-v1', 'workflows': sorted(module.ci.EXPECTED_WORKFLOWS)})
     runs = [dict(event='push', head_branch='main', head_sha='a'*40, display_title='HA Ops CI | refs/heads/main',
                  path=path, id=n, run_number=n, run_attempt=2, status='completed' if n == 1 else 'in_progress',
                  conclusion='failure' if n == 1 else None, html_url='https://github.com/example/repo/actions/runs/' + str(n))
@@ -1163,7 +1184,7 @@ def failed_metadata_fixture(fixture, monkeypatch):
     """Reach an accepted native branch push whose exact metadata CI is red."""
     module, root, remote, intent, path, prior, old_tag, control = fixture
     strict, publish = module.ci.strict_status, module.Runner.publish
-    def status(ref, sha, runs):
+    def status(ref, sha, runs, remaining=lambda: 15):
         rows = list(runs)
         if ref == 'refs/heads/main' and sha == control.get('red_metadata_sha'):
             bad = control.get('retirement_bad')
@@ -1175,7 +1196,7 @@ def failed_metadata_fixture(fixture, monkeypatch):
                            run_attempt=control.get('retirement_attempt', row['run_attempt']))
                 if bad == 'pending' and i == 1: row.update(status='in_progress', conclusion=None, run_attempt=2)
                 if bad == 'cancelled': row['conclusion'] = 'cancelled'
-        return strict(ref, sha, rows)
+        return strict(ref, sha, rows, remaining)
     def observed(self, gate, sha, **kwargs):
         if gate == 'metadata-publication' and not control.get('red_metadata_sha'): control['red_metadata_sha'] = sha
         return publish(self, gate, sha, **kwargs)

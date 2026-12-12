@@ -149,7 +149,7 @@ The adopted defaults now live in the global rules; no local trial is active.
 ## GitHub Release completion
 
 A release request includes the GitHub Release record, not only the Git tag.
-After both exact-tag CI workflows pass, `Publish GitHub Release` publishes the
+After both exact-tag test jobs pass, the primary workflow publisher creates the
 matching section from `ha-ops/CHANGELOG.md` at that tag. It verifies the remote
 annotated tag, commit and App version before writing and never creates or moves
 a tag. Existing published notes are checked, not silently overwritten.

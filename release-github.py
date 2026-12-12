@@ -101,16 +101,19 @@ def check_release(release, tag, notes):
     return True
 
 
-def wait_for_release(tag, notes, timeout):
+def wait_for_release(tag, notes, timeout, authorize=lambda: None):
     deadline = time.monotonic() + timeout
-    while not check_release(request('/releases/tags/' + tag), tag, notes):
+    while True:
+        authorize()
+        if check_release(request('/releases/tags/' + tag), tag, notes): return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('GitHub Release missing; inspect the Publish GitHub Release workflow and resume')
         time.sleep(min(5, remaining))
 
 
-def publish(tag, sha, notes, readback_timeout=120):
+def publish(tag, sha, notes, readback_timeout=120, authorize=lambda: None):
+    authorize()
     existing = request('/releases/tags/' + tag)
     if check_release(existing, tag, notes):
         print('GitHub Release already verified: ' + tag)
@@ -120,8 +123,9 @@ def publish(tag, sha, notes, readback_timeout=120):
                    body=notes, draft=False, prerelease=False, make_latest='legacy')
     # Never blindly retry a POST with an uncertain result. A rerun first reads
     # the exact tag Release above and verifies it before considering a write.
+    authorize()
     request('/releases', payload)
-    wait_for_release(tag, notes, readback_timeout)
+    wait_for_release(tag, notes, readback_timeout, authorize)
     print('GitHub Release published and verified: ' + tag)
 
 
@@ -147,13 +151,16 @@ def main():
         spec = importlib.util.spec_from_file_location('release_ci', 'release-ci.py')
         ci = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ci)
-        status = ci.strict_status('refs/tags/' + args.tag, args.sha, ci.push_runs(args.sha))
-        if status['status'] == 'pending':
-            print('Waiting for the other exact-tag CI workflow; its completion will trigger publication')
-            return
-        if status['status'] != 'green':
-            raise ValueError('Exact-tag CI is not green; no Release published')
-        publish(args.tag, args.sha, notes, args.timeout)
+        ref = 'refs/tags/' + args.tag
+        def authorize():
+            if (os.environ.get('GITHUB_EVENT_NAME') == 'push' and os.environ.get('GITHUB_JOB') == 'publish'
+                    and os.environ.get('GITHUB_WORKFLOW_REF') == REPO + '/' + ci.NATIVE + '@' + ref):
+                ci.publisher_gate(ref, args.sha)
+            elif ci.strict_status(ref, args.sha, ci.push_runs(args.sha))['status'] != 'green':
+                raise ValueError('Exact-tag complete CI profile is not green; no Release published')
+            if notes_for(args.tag, args.sha) != notes:
+                raise ValueError('tag/notes changed after CI observations')
+        publish(args.tag, args.sha, notes, args.timeout, authorize)
     else:
         wait_for_release(args.tag, notes, args.timeout)
         print('GitHub Release verified: ' + args.tag)

@@ -192,12 +192,18 @@ class ReleaseScriptTests(unittest.TestCase):
 
 
 class ReleaseCITests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        source = patch.object(CI, 'source_profile', return_value={'name': 'legacy-v1', 'workflows': sorted(CI.EXPECTED_WORKFLOWS)})
+        source.start(); self.addCleanup(source.stop)
+
     def test_requires_both_workflows_on_the_exact_pushed_ref(self):
         sha = "a" * 40
         runs = [
             {"event": "push", "head_branch": "main", "head_sha": sha, "path": path,
-             "status": "completed", "conclusion": "success", "html_url": "https://example.invalid"}
-            for path in sorted(CI.EXPECTED_WORKFLOWS)
+             "display_title":"HA Ops CI | refs/heads/main", "id":index+1,"run_number":1,"run_attempt":1,
+             "status": "completed", "conclusion": "success", "html_url": "https://github.com/example/repo/actions/runs/1"}
+            for index,path in enumerate(sorted(CI.EXPECTED_WORKFLOWS))
         ]
         CI.require_green("main", sha, runs)
         for changed in ({"head_branch": "0.11.1"}, {"head_sha": "b" * 40}, {"event": "pull_request"}):
@@ -219,7 +225,7 @@ class ReleaseCITests(unittest.TestCase):
         self.assertEqual(CI.strict_status('refs/heads/main',sha,runs)['status'],'green')
         self.assertEqual(CI.strict_status('refs/tags/main',sha,runs)['status'],'pending')
         historical=[dict(run,display_title='Old title') for run in runs]
-        CI.require_green('main',sha,historical)
+        with self.assertRaises(ValueError): CI.require_green('main',sha,historical)
         self.assertEqual(CI.strict_status('refs/heads/main',sha,historical)['status'],'pending')
         for changed in ({'head_sha':'b'*40},{'event':'pull_request'},{'display_title':'HA Ops CI | refs/tags/main'}, {'path':'unknown.yml'}):
             self.assertEqual(CI.strict_status('refs/heads/main',sha,[runs[0],dict(runs[1],**changed)])['status'],'pending')

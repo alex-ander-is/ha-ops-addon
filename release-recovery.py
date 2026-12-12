@@ -75,9 +75,10 @@ def load(name):
 
 
 def fingerprint(implementation, predecessor, status, run_id, attempt):
-    value = dict(schema=1, policy='hosted-draft-absence-v1', repository=REPO, workflow=PATH,
+    value = dict(schema=1, policy='hosted-draft-absence-v2', repository=REPO, workflow=PATH,
                  implementation=implementation, ref='refs/heads/main', predecessor=predecessor,
-                 ci=sorted([{key: row[key] for key in ('workflow', 'id', 'number', 'attempt', 'conclusion')}
+                 ci_profile=status.get('source_profile', status.get('profile')),
+                 ci=sorted([{key: row[key] for key in ('workflow', 'id', 'number', 'attempt', 'conclusion') + (('jobs',) if 'jobs' in row else ())}
                             for row in status['runs']], key=lambda row: row['workflow']),
                  run_id=run_id, attempt=attempt, release_absent=True)
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
@@ -92,8 +93,8 @@ def predecessor_state(p, previous, ci):
     expected = {previous['ref']: previous['tag_object'], previous['ref'] + '^{}': previous['sha']}
     if p.remote(previous['ref']) != expected:
         raise ValueError('predecessor annotation/target changed')
-    state = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], p.remaining))
-    if state['status'] != 'failed' or any(row['lifecycle'] != 'completed' for row in state['runs']):
+    state = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], p.remaining), p.remaining)
+    if not ci.definitively_failed(state):
         raise Pending('predecessor latest required attempts are not terminal failed')
     return state
 
@@ -214,7 +215,7 @@ def qualify():
     if status['status'] == 'green':
         print('Recovery qualification not applicable: predecessor CI is green')
         return
-    if status['status'] != 'failed' or any(row['lifecycle'] != 'completed' for row in status['runs']):
+    if not ci.definitively_failed(status):
         raise ValueError('predecessor CI is not terminal failed')
     # The exact reviewed job grants contents:write to its installation token.
     # Keep user-token permission qualification in release_absence unchanged.

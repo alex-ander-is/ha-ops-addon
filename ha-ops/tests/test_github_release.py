@@ -78,3 +78,126 @@ class GitHubReleaseTests(unittest.TestCase):
             with patch.object(p,'command',side_effect=command),patch.object(p,'save') as save,patch.object(p,'reconcile',return_value=True):
                 with self.assertRaisesRegex(publication.Blocked,'GitHub Release'):p.wait()
                 self.assertNotIn('green',[c.args[0] for c in save.call_args_list])
+
+
+class CombinedPublisherTests(unittest.TestCase):
+    def test_upstream_only_publisher_does_not_wait_for_itself_but_external_gate_does(self):
+        self.run_combined()
+
+    def run_combined(self, bad=None):
+        import os
+        spec=importlib.util.spec_from_file_location('combined_ci', ROOT/'release-ci.py')
+        ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
+        sha='a'*40; ref='refs/tags/3.0.22'
+        run=dict(id=301,run_number=8,run_attempt=1,path=ci.NATIVE,event='push',head_sha=sha,head_branch='3.0.22',
+                 display_title='HA Ops CI | '+ref,status='in_progress',conclusion=None,html_url='https://github.com/'+ci.REPO+'/actions/runs/301',
+                 repository={'full_name':ci.REPO},head_repository={'full_name':ci.REPO})
+        jobs=[dict(id=i,run_id=301,run_attempt=1,head_sha=sha,head_branch='3.0.22',name=name,status='completed',conclusion='success')
+              for i,name in enumerate(('topology','wrapper-contract','publish'),1)]
+        jobs[-1].update(status='in_progress',conclusion=None)
+        if bad=='missing': jobs.pop(0)
+        if bad=='skipped': jobs[0]['conclusion']='skipped'
+        if bad=='queued': jobs[0].update(status='queued',conclusion=None)
+        if bad=='attempt': run['run_attempt']=2
+        if bad=='foreign': run['head_repository']={'full_name':'foreign/fork'}
+        if bad=='duplicate': jobs.append(dict(jobs[0],id=99))
+        if bad=='job-sha': jobs[0]['head_sha']='b'*40
+        if bad=='job-attempt': jobs[0]['run_attempt']=2
+        def api(path, remaining=lambda:15):
+            if '/jobs?' in path:
+                if bad=='newer-during-jobs': run['run_attempt']=2
+                return {'total_count':len(jobs)+(1 if bad=='truncated' else 0),'jobs':jobs}
+            return dict(run)
+        env=dict(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=ci.REPO,GITHUB_EVENT_NAME='push',GITHUB_REF=ref,GITHUB_SHA=sha,
+                 GITHUB_JOB='publish',GITHUB_WORKFLOW_REF=ci.REPO+'/'+ci.NATIVE+'@'+ref,GITHUB_RUN_ID='301',GITHUB_RUN_ATTEMPT='1')
+        release=dict(tag_name='3.0.22',body='Notes',draft=False,prerelease=False,published_at='2026-01-01T00:00:00Z',html_url='https://github.com/'+ci.REPO+'/releases/tag/3.0.22')
+        with patch.object(ci,'source_profile',return_value={'name':'combined-v1','workflows':[ci.NATIVE]}), patch.object(ci,'push_runs',side_effect=lambda *a:[dict(run)]), patch.object(ci,'api',side_effect=api), patch.dict(os.environ,env):
+            with patch.object(MODULE,'request',side_effect=[None,release,release]) as requests:
+                if bad:
+                    with self.assertRaises((ValueError,TypeError)):MODULE.publish('3.0.22',sha,'Notes',authorize=lambda:ci.publisher_gate(ref,sha))
+                    self.assertFalse(any(call.args[0]=='/releases' for call in requests.call_args_list))
+                else:
+                    self.assertEqual(ci.strict_status(ref,sha,[run])['status'],'pending')
+                    MODULE.publish('3.0.22',sha,'Notes',authorize=lambda:ci.publisher_gate(ref,sha))
+                    self.assertEqual(sum(call.args[0]=='/releases' for call in requests.call_args_list),1)
+                    run.update(status='completed',conclusion='success');jobs[-1].update(status='completed',conclusion='success')
+                    self.assertEqual(ci.strict_status(ref,sha,[run])['status'],'green')
+                    jobs[-1]['conclusion']='skipped'
+                    self.assertEqual(ci.strict_status(ref,sha,[run])['status'],'failed')
+                    run['display_title']='HA Ops CI | refs/heads/3.0.22'
+                    self.assertEqual(ci.strict_status('refs/heads/3.0.22',sha,[dict(run)])['status'],'green')
+
+    def test_unqualified_upstream_or_provenance_never_posts(self):
+        for bad in ('missing','skipped','queued','attempt','foreign','duplicate','job-sha','job-attempt','truncated','newer-during-jobs'):
+            with self.subTest(bad=bad):self.run_combined(bad)
+
+
+class SourceProfileTests(unittest.TestCase):
+    def test_exact_sources_select_legacy_combined_or_refuse_unknown(self):
+        import hashlib
+        spec=importlib.util.spec_from_file_location('profile_ci',ROOT/'release-ci.py')
+        ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
+        def read_for(native, wrapper='', manual=None):
+            def read(*args):
+                if args[0]=='ls-tree': return ci.EXPECTED_WORKFLOWS - {ci.NATIVE} if wrapper else ''
+                path=args[1].split(':',1)[1]
+                return native if path==ci.NATIVE else wrapper if path.endswith('local-virtualization.yml') else manual or ci.MANUAL_RELEASE
+            return read
+        legacy=ci.source_profile('a'*40,read_for(ci.LEGACY_NATIVE,ci.LEGACY_WRAPPER),admission=True)
+        self.assertEqual(legacy['digest'],hashlib.sha256(ci.LEGACY_NATIVE.strip().encode()).hexdigest())
+        self.assertEqual(len(legacy['workflows']),2)
+        combined=ci.source_profile('b'*40,read_for(ci.COMBINED_NATIVE),admission=True)
+        self.assertEqual(combined['workflows'],[ci.NATIVE])
+        for read in (read_for(ci.COMBINED_NATIVE+'\n# changed'),read_for(ci.COMBINED_NATIVE,ci.LEGACY_WRAPPER),
+                     read_for(ci.COMBINED_NATIVE,manual=ci.MANUAL_RELEASE+'\n# changed'),read_for('unknown')):
+            with self.assertRaises(ValueError):ci.source_profile('b'*40,read)
+        historic=ci.LEGACY_NATIVE.replace('            # Restore the annotation that checkout v4 can replace with the event commit.\n            git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"\n','')
+        self.assertEqual(ci.source_profile('a'*40,read_for(historic,ci.LEGACY_WRAPPER))['name'],'legacy-v1')
+        with self.assertRaises(ValueError):ci.source_profile('a'*40,read_for(historic,ci.LEGACY_WRAPPER),admission=True)
+
+    def test_primary_workflow_has_parallel_tests_and_one_needs_gated_tag_publisher(self):
+        import yaml
+        value=yaml.safe_load((ROOT/'.github/workflows/native-topology.yml').read_text())
+        self.assertEqual(set(value['jobs']),{'topology','wrapper-contract','publish'})
+        self.assertEqual(value['permissions'],{'contents':'read'})
+        publish=value['jobs']['publish']
+        self.assertEqual(set(publish['needs']),{'topology','wrapper-contract'})
+        self.assertIn("needs.topology.result == 'success'",publish['if'])
+        self.assertIn("needs.wrapper-contract.result == 'success'",publish['if'])
+        self.assertIn("github.event_name == 'push'",publish['if'])
+        self.assertIn("startsWith(github.ref, 'refs/tags/')",publish['if'])
+        self.assertEqual(publish['permissions'],{'contents':'write','actions':'read'})
+        self.assertFalse(publish['steps'][0]['with']['persist-credentials'])
+        wrapper=value['jobs']['wrapper-contract']['steps'][-1]['run']
+        self.assertIn('test_input_schema_aggregates_errors',wrapper)
+        self.assertNotIn('test_release_readiness.py',wrapper)
+        self.assertFalse((ROOT/'.github/workflows/local-virtualization.yml').exists())
+        manual=yaml.safe_load((ROOT/'.github/workflows/github-release.yml').read_text())
+        self.assertEqual(set(manual[True]),{'workflow_dispatch'})
+
+
+class ExternalAttemptReadbackTests(unittest.TestCase):
+    def test_external_jobs_wait_revalidates_current_attempt_and_context(self):
+        spec=importlib.util.spec_from_file_location('external_ci',ROOT/'release-ci.py')
+        ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
+        sha='a'*40;ref='refs/heads/main'
+        initial=dict(id=12,run_number=4,run_attempt=1,path=ci.NATIVE,event='push',head_sha=sha,head_branch='main',
+                     display_title='HA Ops CI | '+ref,status='completed',conclusion='success',html_url='https://github.com/'+ci.REPO+'/actions/runs/12',
+                     repository={'full_name':ci.REPO},head_repository={'full_name':ci.REPO})
+        mutations=[{},dict(run_attempt=2,status='queued',conclusion=None),dict(run_attempt=2,conclusion='failure'),dict(head_sha='b'*40)]
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                current=dict(initial);calls=[]
+                jobs=[dict(id=i,run_id=12,run_attempt=1,head_sha=sha,head_branch='main',name=name,status='completed',conclusion='success')
+                      for i,name in enumerate(('topology','wrapper-contract'),1)]
+                def api(path,remaining=lambda:15):
+                    calls.append(path)
+                    if '/jobs?' in path:
+                        current.update(mutation)
+                        return {'total_count':2,'jobs':jobs}
+                    return dict(current)
+                with patch.object(ci,'source_profile',return_value={'name':'combined-v1','workflows':[ci.NATIVE]}),patch.object(ci,'api',side_effect=api):
+                    state=ci.strict_status(ref,sha,[initial])
+                self.assertEqual(state['status'],'pending' if mutation else 'green')
+                self.assertEqual(calls[-1],'/actions/runs/12')
+                self.assertEqual(len([path for path in calls if '/jobs?' not in path]),1)

@@ -156,7 +156,7 @@ implementation main SHA through the existing guarded SSH publisher. Its fixed
 purpose/digest-owned `implementation-bootstrap-<intent-digest>.json` checkpoint
 is separate from the failed tag checkpoint. Uncertain transport is reconciled
 before any retry; an already exact remote main is observed without another push.
-The ordinary hook and both exact-ref branch CI gates remain in force.
+The ordinary hook and both exact-ref test-job gates in the primary workflow remain in force.
 
 The dedicated push-only recovery workflow runs on implementation main pushes,
 excluding the two metadata-only paths. Its exact reviewed bytes pin checkout to
@@ -205,3 +205,31 @@ fixtures alone do not claim a real publication.
 The shared direct authenticated-listing utility retains its original repository
 push-access check for other callers. The coordinator has one hosted recovery
 authority; neither ambient token presence nor a resume option can change it.
+
+## Primary CI source profiles
+
+Current branch, pull-request and tag checks use one primary workflow. Its
+`topology` and `wrapper-contract` jobs run in parallel on separate runners;
+each installs its own pinned requirements. Topology keeps the exact annotation
+restoration and metadata policy: a metadata commit runs the complete suite once,
+other commits/tags run focused readiness. Wrapper smoke runs the protected
+runner's small input-schema test and virtualization help; it does not duplicate
+the workflow-level readiness selection. The complete suite retains every test,
+including the deliberately real nested release-subprocess integration control.
+
+The automatic tag publisher needs both successful jobs and alone has write
+permission. Its internal admission verifies the actual current run/attempt and
+upstream jobs while its own workflow is still running. External callers wait
+for the publisher and entire tag run to complete, then separately verify the
+Release/Latest record. A skipped branch publisher is inapplicable. Rerunning
+only failed jobs cannot borrow test successes from a prior attempt: rerun all
+required jobs when the current attempt lacks them.
+
+Required CI is selected from qualified workflow bytes at the target commit,
+never inferred from available runs. Historical commits retain their original
+two-workflow profile; the pre-annotation-restoration historical profile can be
+observed for failed-tag recovery but cannot admit a new release candidate.
+Unknown or downgraded workflow source, missing jobs and ambiguous attempts fail
+closed. The manual historical Release workflow is dispatch-only, uses trusted
+default-branch helpers and the requested tag's complete source profile. It does
+not supply a second automatic publisher or a bypass for incomplete CI.

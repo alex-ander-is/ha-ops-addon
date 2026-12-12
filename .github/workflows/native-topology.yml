@@ -13,7 +13,12 @@ on:
       - 'repository.yaml'
       - 'requirements-dev.txt'
       - 'TESTING.md'
-      - '.github/workflows/native-topology.yml'
+      - '.github/workflows/**'
+      - 'dev/virtualization/**'
+      - 'dev/test_runner.py'
+      - 'release*'
+      - 'publish-release'
+      - '.githooks/**'
   workflow_dispatch:
 
 permissions:
@@ -21,6 +26,7 @@ permissions:
 
 jobs:
   topology:
+    name: topology
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -43,3 +49,43 @@ jobs:
           else
             python3 -m pytest -q ha-ops/tests/test_release_readiness.py
           fi
+  wrapper-contract:
+    name: wrapper-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install -r requirements-dev.txt
+      - name: Inspect the local runner entry points
+        run: |
+          python3 dev/test_runner.py --deadline 60 --artifacts "$RUNNER_TEMP/ha-ops-runner" -- -q ha-ops/tests/test_release_orchestrator.py::test_input_schema_aggregates_errors
+          python3 dev/virtualization/ha_ops_dev.py --help
+  publish:
+    name: publish
+    needs: [topology, wrapper-contract]
+    if: github.repository == 'alex-ander-is/ha-ops-addon' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.topology.result == 'success' && needs.wrapper-contract.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Publish the existing verified tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 release-github.py publish "$RELEASE_TAG" "$RELEASE_SHA"

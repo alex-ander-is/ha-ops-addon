@@ -107,13 +107,13 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 ## Release publication gates
 
 Enable the repository hook with `git config core.hooksPath .githooks`. Publish
-the implementation on main with `./publish-release branch`. Both GitHub Actions
-workflows must pass for that main SHA before preparing the metadata commit with
+the implementation on main with `./publish-release branch`. Both required jobs in the primary GitHub Actions workflow
+must pass for that main SHA before preparing the metadata commit with
 `./release --kind major|minor|patch`. Publish the metadata with the same branch
-command, wait for both workflows again, and run `./publish-release tag`. Verify
-the remote tag target and both tag-triggered workflows before closing the release.
+command, wait for both required test jobs again, and run `./publish-release tag`. Verify
+the remote tag target and the complete tag workflow including its publisher before closing the release.
 
-Managed publication now waits for both exact full-ref workflow runs and verifies
+Managed publication now waits for the target-source CI profile for the exact full ref and verifies
 the remote again before success. Each workflow emits the exact run-name
 `HA Ops CI | ${{ github.ref }}`; REST `head_sha` independently identifies the
 commit. Annotated tag object ID and peeled commit are independently verified.
@@ -853,7 +853,7 @@ are inventory figures, not a quality claim or an executed full run.
 ## GitHub Release completion
 
 A release request includes the GitHub Release record, not only the Git tag.
-After both exact-tag CI workflows pass, `Publish GitHub Release` publishes the
+After both exact-tag test jobs pass, the primary workflow publisher creates the
 matching section from `ha-ops/CHANGELOG.md` at that tag. It verifies the remote
 annotated tag, commit and App version before writing and never creates or moves
 a tag. Existing published notes are checked, not silently overwritten.

@@ -215,31 +215,10 @@ class Runner:
         return digest(review), tree
 
     def workflow(self, sha):
-        import yaml
-        raw = self.p.git('show', sha + ':.github/workflows/native-topology.yml')
-        value = yaml.safe_load(raw)
-        steps = value['jobs']['topology']['steps']
-        checkout = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
-        step = next(s for s in steps if s.get('name') == 'Native workflow and release safeguards')
-        expected = '''if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-  # Restore the annotation that checkout v4 can replace with the event commit.
-  git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
-  python3 release-policy.py check HEAD^ HEAD --metadata-only
-  python3 -m pytest -q ha-ops/tests/test_release_readiness.py
-elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
-  python3 -m pytest -n auto ha-ops/tests
-else
-  python3 -m pytest -q ha-ops/tests/test_release_readiness.py
-fi'''
-        job = value['jobs']['topology']
-        if (set(value['jobs']) != {'topology'} or set(job) != {'runs-on', 'timeout-minutes', 'steps'}
-                or 'env' in value or 'defaults' in value or job['runs-on'] != 'ubuntu-24.04'
-                or len(steps) != 4 or steps[1] != {'uses': 'actions/setup-python@v5', 'with': {'python-version': '3.12'}}
-                or steps[2] != {'run': 'python3 -m pip install -r requirements-dev.txt'}
-                or set(step) != {'name', 'run'}
-                or checkout != [{'uses': 'actions/checkout@v4', 'with': {'fetch-depth': 0}}] or step['run'].strip() != expected):
-            raise Blocked('unqualified workflow checkout/full-suite contract')
-        return hashlib.sha256(raw.encode()).hexdigest()
+        try:
+            return ci.source_profile(sha, self.p.git, admission=True)['digest']
+        except (ValueError, KeyError) as error:
+            raise Blocked(str(error)) from error
 
     def context(self):
         if self.intent_path and validate_intent(read_json(self.intent_path)) != self.state['intent']:
@@ -265,7 +244,7 @@ fi'''
         return head
 
     def ci_state(self, ref, sha, *, complete=False):
-        state = ci.strict_status(ref, sha, ci.push_runs(sha, self.p.remaining))
+        state = ci.strict_status(ref, sha, ci.push_runs(sha, self.p.remaining), self.p.remaining)
         if state['status'] == 'pending': raise Pending('exact-ref latest CI attempts are pending')
         if state['status'] != 'green': raise Failed('exact-ref latest CI attempts failed')
         if complete:
@@ -316,7 +295,7 @@ fi'''
         if previous['phase'] != 'tag':
             if previous.get('ci', {}).get('status') == 'failed':
                 fresh = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], self.p.remaining))
-                if fresh['status'] != 'failed': raise Pending('prior branch failure is no longer definitive')
+                if not ci.definitively_failed(fresh): raise Pending('prior branch failure is no longer definitive')
             return
         if (not named or previous['ref'] != 'refs/tags/' + named
                 or previous['status'] not in ('published', 'waiting') or not previous.get('tag_object')):
@@ -636,9 +615,8 @@ fi'''
     def failed_metadata_facts(self, record):
         """Fresh exact, untagged terminal-test failure; no cached failure authority."""
         sha, version = record['sha'], record['version']
-        status = ci.strict_status('refs/heads/main', sha, ci.push_runs(sha, self.p.remaining))
-        if (status['status'] != 'failed' or any(row['lifecycle'] != 'completed' or row['conclusion'] not in ('success', 'failure') for row in status['runs'])
-                or not any(row['conclusion'] == 'failure' for row in status['runs'])):
+        status = ci.strict_status('refs/heads/main', sha, ci.push_runs(sha, self.p.remaining), self.p.remaining)
+        if not ci.definitively_failed(status):
             raise Pending('failed metadata latest required attempts are not definitively terminal red')
         ref = 'refs/tags/' + version
         main = 'refs/heads/main'
