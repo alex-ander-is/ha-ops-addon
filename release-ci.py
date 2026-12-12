@@ -2,6 +2,7 @@
 """Require the GitHub Actions push checks for an exact HA Ops branch commit."""
 
 import argparse
+import copy
 import hashlib
 import subprocess
 import json
@@ -292,7 +293,42 @@ def attempt_jobs(run, sha, ref, remaining=lambda: 15):
     return rows
 
 
-def job_status(run, sha, ref, remaining, *, publisher=False):
+class Observations:
+    """One operation-local, single-entry terminal Jobs snapshot; never a bearer proof."""
+    def __init__(self, operation):
+        if not isinstance(operation, str) or not operation or len(operation) > 128:
+            raise ValueError('bounded observation operation required')
+        self.operation = operation
+        self.invalidate()
+
+    def invalidate(self):
+        self.key = None
+        self._jobs = None
+
+    def bind(self, ref, sha, profile, run, mode):
+        if not re.fullmatch('[0-9a-f]{64}', str(profile.get('digest'))):
+            self.invalidate()
+            return
+        key = (self.operation, REPO, ref, sha, profile['name'], profile.get('digest'), run['path'],
+               run['id'], run['run_number'], run['run_attempt'], mode, run.get('status'), run.get('conclusion'),
+               run.get('repository', {}).get('full_name'), run.get('head_repository', {}).get('full_name'))
+        if key != self.key:
+            self.invalidate()
+            self.key = key
+
+    def jobs(self):
+        return copy.deepcopy(self._jobs)
+
+    def remember(self, rows):
+        # Executing publisher Jobs are deliberately never reused: its own job
+        # is nonterminal. Only complete external positive payloads qualify.
+        if self.key is not None and 0 < len(rows) <= 3 and all(row.get('status') == 'completed' and row.get('conclusion') == 'success' for row in rows):
+            self._jobs = copy.deepcopy(rows)
+
+
+def job_status(run, sha, ref, remaining, *, publisher=False, observations=None):
+    cached = observations.jobs() if observations is not None and not publisher else None
+    if cached is not None: return 'green', cached
     rows = attempt_jobs(run, sha, ref, remaining)
     required = ['topology', 'wrapper-contract'] + (['publish'] if ref.startswith('refs/tags/') else [])
     selected, status = [], 'green'
@@ -309,6 +345,7 @@ def job_status(run, sha, ref, remaining, *, publisher=False):
             continue
         if row.get('status') != 'completed': status = 'pending'
         elif row.get('conclusion') != 'success' and status != 'pending': status = 'failed'
+    if observations is not None and not publisher and status == 'green': observations.remember(selected)
     return status, selected
 
 
@@ -320,23 +357,36 @@ def run_identity_matches(expected, current):
             and current.get('head_repository', {}).get('full_name') == REPO)
 
 
-def publisher_gate(ref, sha, remaining=lambda: 15):
+def publisher_gate(ref, sha, remaining=lambda: 15, observations=None):
+    try:
+        if remaining() <= 0: raise TimeoutError('CI observation deadline reached')
+        result = _publisher_gate(ref, sha, remaining, observations)
+        if remaining() <= 0: raise TimeoutError('CI observation deadline reached')
+        return result
+    except BaseException:
+        if observations is not None: observations.invalidate()
+        raise
+
+
+def _publisher_gate(ref, sha, remaining, observations):
     """Only this workflow's executing publisher can consume upstream-only proof."""
+    profile = source_profile(sha)
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REPOSITORY') != REPO
             or os.environ.get('GITHUB_EVENT_NAME') != 'push' or os.environ.get('GITHUB_REF') != ref
             or not ref.startswith('refs/tags/') or os.environ.get('GITHUB_SHA') != sha
             or os.environ.get('GITHUB_JOB') != 'publish'
             or os.environ.get('GITHUB_WORKFLOW_REF') != REPO + '/' + NATIVE + '@' + ref
-            or source_profile(sha)['name'] != 'combined-v1'):
+            or profile['name'] != 'combined-v1'):
         raise ValueError('unverified in-workflow publisher context')
     run_id, attempt = int(os.environ.get('GITHUB_RUN_ID', '0')), int(os.environ.get('GITHUB_RUN_ATTEMPT', '0'))
     latest = selected_runs(ref, sha, push_runs(sha, remaining), {NATIVE}).get(NATIVE)
     if latest is None: raise ValueError('missing current publisher run')
     if latest['id'] != run_id or latest['run_attempt'] != attempt: raise ValueError('publisher attempt is stale')
-    observed = api('/actions/runs/' + str(run_id), remaining)
+    observed = latest
     if (not run_identity_matches(latest, observed) or observed.get('status') != 'in_progress' or observed.get('conclusion') is not None):
         raise ValueError('publisher API provenance mismatch')
-    status, jobs = job_status(latest, sha, ref, remaining, publisher=True)
+    if observations is not None: observations.bind(ref, sha, profile, latest, 'publisher')
+    status, jobs = job_status(latest, sha, ref, remaining, publisher=True, observations=observations)
     if status != 'green': raise ValueError('current-attempt upstream test jobs are not green; rerun all jobs')
     final = selected_runs(ref, sha, push_runs(sha, remaining), {NATIVE}).get(NATIVE)
     current = api('/actions/runs/' + str(run_id), remaining)
@@ -402,8 +452,21 @@ def selected_runs(ref, sha, runs, required_workflows):
     return selected
 
 
-def strict_status(ref, sha, runs, remaining=lambda: 15):
+def strict_status(ref, sha, runs, remaining=lambda: 15, observations=None):
+    try:
+        if remaining() <= 0: raise TimeoutError('CI observation deadline reached')
+        result = _strict_status(ref, sha, runs, remaining, observations)
+        if remaining() <= 0: raise TimeoutError('CI observation deadline reached')
+        if observations is not None and result['status'] != 'green': observations.invalidate()
+        return result
+    except BaseException:
+        if observations is not None: observations.invalidate()
+        raise
+
+
+def _strict_status(ref, sha, runs, remaining, observations):
     profile = source_profile(sha)
+    if observations is not None and profile['name'] != 'combined-v1': observations.invalidate()
     required_workflows = set(profile['workflows'])
     if not re.fullmatch(r'refs/(?:heads|tags)/[^\s]+', ref):
         raise ValueError('expected complete branch/tag ref')
@@ -430,7 +493,8 @@ def strict_status(ref, sha, runs, remaining=lambda: 15):
                          'id': run['id'], 'attempt': run['run_attempt'], 'number': run['run_number'],
                          'sha': sha, 'ref': ref, 'conclusion': conclusion, 'lifecycle': current})
         if profile['name'] == 'combined-v1':
-            jobs_state, jobs = job_status(run, sha, ref, remaining)
+            if observations is not None: observations.bind(ref, sha, profile, run, 'external')
+            jobs_state, jobs = job_status(run, sha, ref, remaining, observations=observations)
             observed[-1]['jobs'] = jobs
             if jobs_state == 'pending': status = 'pending'
             elif jobs_state == 'failed' and status != 'pending': status = 'failed'

@@ -245,7 +245,9 @@ class ReleaseCITests(unittest.TestCase):
     def test_wait_deadline_preserves_pending_links_and_quiet_identical_states(self):
         from unittest.mock import patch
         states=[]
-        with patch.object(CI.time,'monotonic',side_effect=[0,0,0,1]), patch.object(CI.time,'sleep') as sleep, patch.object(CI,'push_runs',return_value=[]):
+        clock={'now':0}
+        def sleep_until_next_poll(seconds): clock['now'] += 1
+        with patch.object(CI.time,'monotonic',side_effect=lambda:clock['now']), patch.object(CI.time,'sleep',side_effect=sleep_until_next_poll) as sleep, patch.object(CI,'push_runs',return_value=[]):
             with self.assertRaises(TimeoutError):
                 CI.wait_for_ci('refs/heads/main','a'*40,0.5,report=states.append)
             self.assertEqual(len(states),1)

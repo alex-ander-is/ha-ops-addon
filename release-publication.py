@@ -107,6 +107,9 @@ class Publication:
         return value
 
     def command(self, args, *, transport=False, stream=False, env=None, pass_fds=(), raw=False):
+        observations = getattr(self, 'observations', None)
+        if observations is not None and (transport or (len(args) > 1 and args[0] == 'git' and args[1] in ('fetch', 'add', 'commit', 'tag', 'push', 'update-ref', 'reset'))):
+            observations.invalidate()
         remaining = self.remaining()
         process = subprocess.Popen(args, text=not raw, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True, env=env, pass_fds=pass_fds)
         try:

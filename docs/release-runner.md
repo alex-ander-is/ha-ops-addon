@@ -233,3 +233,15 @@ Unknown or downgraded workflow source, missing jobs and ambiguous attempts fail
 closed. The manual historical Release workflow is dispatch-only, uses trusted
 default-branch helpers and the requested tag's complete source profile. It does
 not supply a second automatic publisher or a bypass for incomplete CI.
+
+CI observation reuse is confined to one same-process operation. Only fully
+terminal successful external Jobs can be copied into a single-entry snapshot,
+bound to repository/ref/SHA/source digest/current run/attempt and evaluation
+mode. Every use still selects latest runs afresh and reads the exact current run
+after Jobs; those barriers are never cached. Phase/effect/issuance changes,
+errors, deadlines and new invocations invalidate the snapshot. Release POST and
+readback polling also start fresh segments. The executing publisher's Jobs are
+never reused because its own job is nonterminal; its fresh list row replaces
+only a redundant initial direct GET, with final latest/direct barriers retained.
+Standalone pre-push and publication-wait child processes independently query CI;
+no status-file receipt, environment flag or cross-process cache grants authority.

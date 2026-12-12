@@ -101,7 +101,7 @@ def check_release(release, tag, notes):
     return True
 
 
-def wait_for_release(tag, notes, timeout, authorize=lambda: None):
+def wait_for_release(tag, notes, timeout, authorize=lambda: None, observations=None):
     deadline = time.monotonic() + timeout
     while True:
         authorize()
@@ -109,10 +109,19 @@ def wait_for_release(tag, notes, timeout, authorize=lambda: None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('GitHub Release missing; inspect the Publish GitHub Release workflow and resume')
+        if observations is not None: observations.invalidate()
         time.sleep(min(5, remaining))
 
 
-def publish(tag, sha, notes, readback_timeout=120, authorize=lambda: None):
+def publish(tag, sha, notes, readback_timeout=120, authorize=lambda: None, observations=None):
+    if observations is not None: observations.invalidate()
+    try:
+        return _publish(tag, sha, notes, readback_timeout, authorize, observations)
+    finally:
+        if observations is not None: observations.invalidate()
+
+
+def _publish(tag, sha, notes, readback_timeout, authorize, observations):
     authorize()
     existing = request('/releases/tags/' + tag)
     if check_release(existing, tag, notes):
@@ -124,8 +133,9 @@ def publish(tag, sha, notes, readback_timeout=120, authorize=lambda: None):
     # Never blindly retry a POST with an uncertain result. A rerun first reads
     # the exact tag Release above and verifies it before considering a write.
     authorize()
+    if observations is not None: observations.invalidate()
     request('/releases', payload)
-    wait_for_release(tag, notes, readback_timeout, authorize)
+    wait_for_release(tag, notes, readback_timeout, authorize, observations)
     print('GitHub Release published and verified: ' + tag)
 
 
@@ -152,15 +162,16 @@ def main():
         ci = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ci)
         ref = 'refs/tags/' + args.tag
+        observations = ci.Observations('github-release-publish')
         def authorize():
             if (os.environ.get('GITHUB_EVENT_NAME') == 'push' and os.environ.get('GITHUB_JOB') == 'publish'
                     and os.environ.get('GITHUB_WORKFLOW_REF') == REPO + '/' + ci.NATIVE + '@' + ref):
-                ci.publisher_gate(ref, args.sha)
-            elif ci.strict_status(ref, args.sha, ci.push_runs(args.sha))['status'] != 'green':
+                ci.publisher_gate(ref, args.sha, observations=observations)
+            elif ci.strict_status(ref, args.sha, ci.push_runs(args.sha), observations=observations)['status'] != 'green':
                 raise ValueError('Exact-tag complete CI profile is not green; no Release published')
             if notes_for(args.tag, args.sha) != notes:
                 raise ValueError('tag/notes changed after CI observations')
-        publish(args.tag, args.sha, notes, args.timeout, authorize)
+        publish(args.tag, args.sha, notes, args.timeout, authorize, observations)
     else:
         wait_for_release(args.tag, notes, args.timeout)
         print('GitHub Release verified: ' + args.tag)

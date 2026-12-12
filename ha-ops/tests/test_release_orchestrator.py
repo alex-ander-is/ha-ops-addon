@@ -1184,7 +1184,7 @@ def failed_metadata_fixture(fixture, monkeypatch):
     """Reach an accepted native branch push whose exact metadata CI is red."""
     module, root, remote, intent, path, prior, old_tag, control = fixture
     strict, publish = module.ci.strict_status, module.Runner.publish
-    def status(ref, sha, runs, remaining=lambda: 15):
+    def status(ref, sha, runs, remaining=lambda: 15, observations=None):
         rows = list(runs)
         if ref == 'refs/heads/main' and sha == control.get('red_metadata_sha'):
             bad = control.get('retirement_bad')
@@ -1196,7 +1196,7 @@ def failed_metadata_fixture(fixture, monkeypatch):
                            run_attempt=control.get('retirement_attempt', row['run_attempt']))
                 if bad == 'pending' and i == 1: row.update(status='in_progress', conclusion=None, run_attempt=2)
                 if bad == 'cancelled': row['conclusion'] = 'cancelled'
-        return strict(ref, sha, rows, remaining)
+        return strict(ref, sha, rows, remaining, observations=observations)
     def observed(self, gate, sha, **kwargs):
         if gate == 'metadata-publication' and not control.get('red_metadata_sha'): control['red_metadata_sha'] = sha
         return publish(self, gate, sha, **kwargs)

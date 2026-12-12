@@ -165,8 +165,11 @@ class Runner:
         self.state = None
         self.intent_path = None
         self.retry_effect = None
+        self.observations = ci.Observations('release-runner')
+        self.p.observations = self.observations
 
     def save(self, phase=None, **values):
+        if phase or 'effect' in values or 'metadata_issuance' in values: self.observations.invalidate()
         if phase:
             self.state.update(phase=phase, outcome='active', blockers=[], next_action=None)
         self.state.update(values, updated=timestamp())
@@ -178,6 +181,7 @@ class Runner:
             try:
                 yield
             except BaseException as error:
+                self.observations.invalidate()
                 if self.state is not None and self.state.get('status') == 'active':
                     outcome = 'pending' if isinstance(error, Pending) else 'failed' if isinstance(error, Failed) else 'unknown' if isinstance(error, (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt)) else 'needs-attention'
                     self.save(outcome=outcome, blockers=[str(error)], next_action='Inspect evidence, then repeat the same immutable intent; retry only a confirmed unpublished named effect.')
@@ -244,7 +248,7 @@ class Runner:
         return head
 
     def ci_state(self, ref, sha, *, complete=False):
-        state = ci.strict_status(ref, sha, ci.push_runs(sha, self.p.remaining), self.p.remaining)
+        state = ci.strict_status(ref, sha, ci.push_runs(sha, self.p.remaining), self.p.remaining, observations=self.observations)
         if state['status'] == 'pending': raise Pending('exact-ref latest CI attempts are pending')
         if state['status'] != 'green': raise Failed('exact-ref latest CI attempts failed')
         if complete:
@@ -476,6 +480,7 @@ class Runner:
                 target = Path(path)
                 if target.is_symlink() or target.read_bytes() not in (old.encode('utf-8'), new.encode('utf-8')):
                     raise Blocked('metadata working bytes changed before preparation')
+            self.observations.invalidate()
             metadata.prepare(self.state['version'], self.state['intent']['notes'], original)
             self.context()
             if self.p.git('rev-parse', 'HEAD') != implementation: raise Blocked('metadata parent changed before staging')
@@ -740,6 +745,7 @@ class Runner:
             return {'rebound': True, 'intent_digest': identity}
 
     def run(self, intent_path, retry_effect=None):
+        self.observations.invalidate()
         self.intent_path = Path(intent_path).absolute()
         intent = validate_intent(read_json(self.intent_path))
         self.retry_effect = retry_effect

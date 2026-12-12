@@ -46,6 +46,11 @@ token. Actual hosted installation-token behavior remains a rollout gate.
 Run commands from the repository root with the dependencies pinned in
 `requirements-dev.txt` (pytest 8.4.2 and pytest-xdist 3.8.0).
 
+CI HTTP-count proofs use the actual publisher/gate and Runner CI methods with
+only HTTP/source boundaries controlled. They retain fresh latest/direct reads,
+prove terminal-Job reuse and invalidation, and keep standalone hook/child checks
+independent. The same publisher scenario retains two Release GETs and one POST.
+
 ## Publication hook and verification selection
 
 ```sh

@@ -201,3 +201,108 @@ class ExternalAttemptReadbackTests(unittest.TestCase):
                 self.assertEqual(state['status'],'pending' if mutation else 'green')
                 self.assertEqual(calls[-1],'/actions/runs/12')
                 self.assertEqual(len([path for path in calls if '/jobs?' not in path]),1)
+
+
+def observation_fixture(ci, *, publisher=False):
+    import collections
+    sha='a'*40;ref='refs/tags/3.0.22' if publisher else 'refs/heads/main'
+    run=dict(id=301,run_number=8,run_attempt=1,path=ci.NATIVE,event='push',head_sha=sha,head_branch=ref.split('/',2)[2],
+             display_title='HA Ops CI | '+ref,status='in_progress' if publisher else 'completed',conclusion=None if publisher else 'success',
+             html_url='https://github.com/'+ci.REPO+'/actions/runs/301',repository={'full_name':ci.REPO},head_repository={'full_name':ci.REPO})
+    control={'latest':dict(run),'current':dict(run),'bad_jobs':False,'api_error':False}
+    counts=collections.Counter()
+    def http(request,timeout):
+        import json
+        path=request.full_url.split('/repos/'+ci.REPO)[1]
+        if control['api_error']:raise ValueError('controlled API failure')
+        if '/jobs?' in path:
+            counts['jobs']+=1
+            names=('topology','wrapper-contract','publish') if publisher else ('topology','wrapper-contract')
+            jobs=[dict(id=i,run_id=301,run_attempt=1,head_sha=sha,head_branch=run['head_branch'],name=name,status='completed',conclusion='success') for i,name in enumerate(names,1)]
+            if publisher:jobs[-1].update(status='in_progress',conclusion=None)
+            if control['bad_jobs']:jobs[0]['conclusion']='skipped'
+            value={'total_count':len(jobs),'jobs':jobs}
+        elif path.startswith('/actions/runs?'):
+            counts['runs_list']+=1;value={'workflow_runs':[dict(control['latest'])]}
+        else:
+            counts['direct_run']+=1;value=dict(control['current'])
+        class Response:
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def read(self,limit):return json.dumps(value).encode()
+        return Response()
+    return sha,ref,run,control,counts,http
+
+
+class ObservationReuseTests(unittest.TestCase):
+    def load(self):
+        spec=importlib.util.spec_from_file_location('reuse_ci',ROOT/'release-ci.py')
+        ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci);return ci
+
+    def test_actual_publisher_http_count_preserves_effects_and_fresh_barriers(self):
+        import os
+        ci=self.load();sha,ref,run,control,counts,http=observation_fixture(ci,publisher=True)
+        profile={'name':'combined-v1','digest':'d'*64,'workflows':[ci.NATIVE]};observations=ci.Observations('publish-count')
+        env=dict(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=ci.REPO,GITHUB_EVENT_NAME='push',GITHUB_REF=ref,GITHUB_SHA=sha,
+                 GITHUB_JOB='publish',GITHUB_WORKFLOW_REF=ci.REPO+'/'+ci.NATIVE+'@'+ref,GITHUB_RUN_ID='301',GITHUB_RUN_ATTEMPT='1')
+        release=dict(tag_name='3.0.22',body='Notes',draft=False,prerelease=False,published_at='2026-01-01T00:00:00Z',html_url='https://github.com/'+ci.REPO+'/releases/tag/3.0.22')
+        exists=[]
+        def request(path,payload=None):
+            if payload is not None:
+                self.assertIsNone(observations.key);counts['release_post']+=1;exists.append(True);return release
+            counts['release_get']+=1;return release if exists else None
+        with patch.object(ci,'source_profile',return_value=profile),patch.object(ci,'urlopen',side_effect=http),patch.dict(os.environ,env),patch.object(MODULE,'request',side_effect=request):
+            MODULE.publish('3.0.22',sha,'Notes',authorize=lambda:ci.publisher_gate(ref,sha,observations=observations),observations=observations)
+        self.assertEqual(dict(counts),dict(runs_list=6,jobs=3,direct_run=3,release_get=2,release_post=1))
+        print('CI_OBSERVATION_COUNTS='+json.dumps(dict(counts),sort_keys=True))
+        self.assertIsNone(observations.key)
+
+    def test_actual_runner_ci_method_reuses_terminal_jobs_but_not_anchors(self):
+        from types import SimpleNamespace
+        spec=importlib.util.spec_from_file_location('reuse_runner',ROOT/'release-orchestrator.py');runner_module=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner_module)
+        ci=runner_module.ci;sha,ref,run,control,counts,http=observation_fixture(ci)
+        profile={'name':'combined-v1','digest':'d'*64,'workflows':[ci.NATIVE]}
+        runner=object.__new__(runner_module.Runner);runner.p=SimpleNamespace(remaining=lambda:15);runner.state={'workflow':'qualified'}
+        with patch.object(ci,'source_profile',return_value=profile),patch.object(ci,'urlopen',side_effect=http):
+            runner.observations=None
+            for i in range(2):runner.ci_state(ref,sha)
+            self.assertEqual(sum(counts.values()),6)
+            counts.clear();runner.observations=ci.Observations('runner-count')
+            first=runner.ci_state(ref,sha);first['runs'][0]['jobs'][0]['conclusion']='failure'
+            self.assertEqual(runner.ci_state(ref,sha)['status'],'green')
+            self.assertEqual(dict(counts),dict(runs_list=2,jobs=1,direct_run=2))
+            print('RUNNER_OBSERVATION_COUNTS='+json.dumps(dict(counts),sort_keys=True))
+            runner.observations.invalidate();control['bad_jobs']=True
+            with self.assertRaises(runner_module.Failed):runner.ci_state(ref,sha)
+            self.assertIsNone(runner.observations.key)
+
+    def test_reuse_never_masks_stale_direct_errors_deadlines_or_new_invocations(self):
+        ci=self.load();sha,ref,run,control,counts,http=observation_fixture(ci)
+        profile={'name':'combined-v1','digest':'d'*64,'workflows':[ci.NATIVE]};observations=ci.Observations('race')
+        with patch.object(ci,'source_profile',return_value=profile),patch.object(ci,'urlopen',side_effect=http):
+            def check(budget=lambda:15):return ci.strict_status(ref,sha,ci.push_runs(sha),budget,observations=observations)
+            self.assertEqual(check()['status'],'green')
+            control['current'].update(run_attempt=2,status='queued',conclusion=None)
+            self.assertEqual(check()['status'],'pending');self.assertIsNone(observations.key)
+            control['current']=dict(run);self.assertEqual(check()['status'],'green')
+            control['api_error']=True
+            with self.assertRaises(ValueError):check()
+            self.assertIsNone(observations.key);control['api_error']=False
+            self.assertEqual(check()['status'],'green')
+            with self.assertRaises(TimeoutError):check(lambda:0)
+            self.assertIsNone(observations.key)
+            self.assertIsNone(ci.Observations('new invocation').jobs())
+
+    def test_scope_and_mode_keys_and_copies_do_not_share_mutable_authority(self):
+        ci=self.load();obs=ci.Observations('scope');sha,ref,run,control,counts,http=observation_fixture(ci)
+        profile={'name':'combined-v1','digest':'d'*64,'workflows':[ci.NATIVE]}
+        row=[{'name':'topology','status':'completed','conclusion':'success'}]
+        obs.bind(ref,sha,profile,run,'external');obs.remember(row);row[0]['conclusion']='failure'
+        self.assertEqual(obs.jobs()[0]['conclusion'],'success')
+        for changed in ('ref','sha','digest','attempt','mode','lifecycle'):
+            obs.bind(ref,sha,profile,run,'external');obs.remember([{'status':'completed','conclusion':'success'}])
+            obs.bind(ref+'/other' if changed=='ref' else ref,'b'*40 if changed=='sha' else sha,
+                     dict(profile,digest='e'*64) if changed=='digest' else profile,
+                     dict(run,run_attempt=2) if changed=='attempt' else dict(run,status='queued') if changed=='lifecycle' else run,
+                     'publisher' if changed=='mode' else 'external')
+            self.assertIsNone(obs.jobs())
