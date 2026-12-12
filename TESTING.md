@@ -7,11 +7,27 @@ The complete command and structured input are documented in
 and disposable real-Git/API proofs are `ha-ops/tests/test_release_orchestrator.py`.
 Use the fresh primary-GID scratch and protected-runner procedure below with
 `native-files` and `node` readiness. The complete/successor/pending controls run
-the actual publisher, local hooks, shared metadata and release policy; only
-GitHub observations and hook CI responses are controlled. Interruption tests
+the actual publisher, local hooks, shared metadata and release policy. GitHub
+observations and hook CI responses are controlled. Most state-machine cases
+also control only the exact repeated qualification/readiness child argv; the
+actual qualification method still owns scratch, records outcomes and propagates
+failure. Unexpected commands delegate to the real interpreter. Interruption tests
 cover archival/activation, metadata writes/commit, local annotation, each push
 and final receipt. Cleanup tests use actual local/remote refs and expected-old
 leases. No production fixture switch or publication bypass exists.
+
+`test_real_git_complete_release_and_repeat_no_effect` retains and counts the real
+two prerequisite subprocesses, protected qualification pytest, and readiness
+pytest on all three native pushes. Nonzero qualification/prerequisite and hook
+controls prove failure propagation and no later publication. Separate hook and
+readiness modules retain their actual execution coverage. Other cases exercise
+their original lost-response, interruption, rerun, malformed-report, scope,
+metadata-rebind and tag-barrier assertions with independent writable Git state.
+The fixture/control isolation proof mutates one repository/index/refs/remote/
+journal/control without changing the other; no shared writable template or
+persistent success cache is used. Before/after performance comparisons retain
+the exact original node IDs, interpreter and worker count; new boundary/isolation
+proofs are timed separately.
 
 Changed legacy helpers additionally select `ReleaseScriptTests`, `ReleaseCITests`
 and `PublicationStatusTests` in `test_release_script.py`, `test_github_release.py`,

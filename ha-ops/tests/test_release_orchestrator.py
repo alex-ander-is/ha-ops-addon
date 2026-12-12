@@ -1,6 +1,9 @@
-"""Real Git release orchestration with controlled GitHub observations only."""
+"""Real Git release orchestration with explicit child-command/API boundaries."""
 import importlib.util
 import json
+import math
+import re
+import stat
 import os
 from pathlib import Path
 import shutil
@@ -67,8 +70,43 @@ def test_checkout_restoration(tmp_path):
     assert git(remote, 'rev-parse', '0.1.1') == obj
 
 
-@pytest.fixture
-def release_fixture(tmp_path, monkeypatch):
+def qualification_command(publisher, args, options):
+    """Recognize only the current production qualification argv and owned paths."""
+    if args[:2] not in (['python3', 'dev/check_env.py'], ['python3', 'dev/test_runner.py']):
+        return None
+    journal = publisher.private / 'coordinator.json'
+    if not journal.is_file(): return None
+    identity = json.loads(journal.read_text()).get('intent_digest', '')
+    if not re.fullmatch('[0-9a-f]{64}', identity): return None
+    directory = publisher.private / ('qualify-' + identity[:16])
+    if directory.is_symlink() or not directory.is_dir(): return None
+    info = directory.stat()
+    if info.st_uid != os.getuid() or info.st_gid != os.getgid() or stat.S_IMODE(info.st_mode) != 0o700:
+        return None
+    for group in ('node', 'native-files'):
+        if args == ['python3', 'dev/check_env.py', '--group', group, '--tmp-root', str(directory)] and options == {}:
+            return 'prerequisite-' + group
+    if len(args) != 11: return None
+    expected = ['python3', 'dev/test_runner.py', '--artifacts', str(publisher.private / ('qualification-evidence-' + identity[:16])),
+                '--deadline', args[5], '--', '--basetemp=' + str(directory / 'pytest'),
+                'ha-ops/tests/test_release_readiness.py',
+                'ha-ops/tests/test_release_orchestrator.py::test_input_schema_aggregates_errors',
+                'ha-ops/tests/test_release_orchestrator.py::test_checkout_restoration']
+    try: budget = float(args[5])
+    except (ValueError, TypeError): return None
+    if (args != expected or not math.isfinite(budget) or not 0 < budget <= publisher.remaining() + 1
+            or set(options) != {'env', 'transport', 'stream'} or options['transport'] is not True or options['stream'] is not True
+            or options['env'] != dict(os.environ, TMPDIR=str(directory))):
+        return None
+    return 'qualification'
+
+
+def hook_readiness_calls(control):
+    path = Path(control['hook_log'])
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def make_release_fixture(tmp_path, monkeypatch):
     module = load_runner()
     root = tmp_path / 'repository'
     root.mkdir()
@@ -125,10 +163,28 @@ def release_fixture(tmp_path, monkeypatch):
     binary = tmp_path / 'bin'
     binary.mkdir()
     wrapper = binary / 'python3'
-    wrapper.write_text('#!/bin/sh\nif [ "$1" = release-ci.py ] || [ "${1##*/}" = release-ci.py ]; then exit 0; fi\nexec ' + sys.executable + ' "$@"\n')
+    hook_config, hook_log = binary / 'readiness.json', binary / 'readiness.jsonl'
+    hook_config.write_text(json.dumps({'real': False, 'exit': 0}))
+    # The existing hook CI observation remains controlled; only the exact
+    # readiness argv below is added to the repeated-child boundary.
+    wrapper.write_text('#!' + sys.executable + '\n' + '''import json, os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args and Path(args[0]).name == 'release-ci.py':
+    sys.exit(0)
+if args == ['-m', 'pytest', '-q', READINESS]:
+    settings = json.loads(Path(CONFIG).read_text())
+    code = subprocess.call([sys.executable, *args]) if settings['real'] else settings['exit']
+    with open(LOG, 'a') as log:
+        log.write(json.dumps({'argv': args, 'real': settings['real'], 'returncode': code}) + '\\n')
+    sys.exit(code)
+os.execv(sys.executable, [sys.executable, *args])
+'''.replace('READINESS', repr(str(root / 'ha-ops/tests/test_release_readiness.py')))
+        .replace('CONFIG', repr(str(hook_config))).replace('LOG', repr(str(hook_log))))
     wrapper.chmod(0o755)
     monkeypatch.setenv('PATH', str(binary) + os.pathsep + os.environ['PATH'])
-    control = {'pending': False, 'failed': False, 'lost_push': False, 'pushes': [], 'requests': []}
+    control = {'pending': False, 'failed': False, 'lost_push': False, 'pushes': [], 'requests': [],
+               'real_children': False, 'child_results': {}, 'child_commands': [], 'hook_log': str(hook_log)}
     def runs(candidate, remaining=lambda: 15):
         refs = ['refs/heads/main']
         if candidate == prior: refs += ['refs/tags/3.0.19']
@@ -160,7 +216,22 @@ def release_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(module.github, 'request', api)
     original = module.publication.Publication.command
     def command(self, args, **kwargs):
+        kind = qualification_command(self, args, kwargs)
+        if kind:
+            record = {'kind': kind, 'argv': args[:], 'real': control['real_children']}
+            control['child_commands'].append(record)
+            if control['real_children']:
+                value = original(self, args, **kwargs)
+                record['returncode'] = value if kwargs.get('transport') else 0
+                return value
+            code = control['child_results'].get(kind, 0)
+            assert type(code) is int and 0 <= code <= 255
+            record['returncode'] = code
+            if kwargs.get('transport'): return code
+            if code: raise module.Blocked('controlled prerequisite exited ' + str(code))
+            return ''
         if args[:2] == ['python3', 'release-ci.py']:
+
             ref, candidate = args[2:4]
             ref = ref if ref.startswith('refs/') else 'refs/heads/' + ref
             state = module.ci.strict_status(ref, candidate, runs(candidate))
@@ -173,6 +244,7 @@ def release_fixture(tmp_path, monkeypatch):
             return 0
         if args[:2] == ['git', 'push']:
             control['pushes'].append(args[:])
+            hook_config.write_text(json.dumps({'real': control['real_children'], 'exit': control.get('readiness_exit', 0)}))
             result = original(self, args, **kwargs)
             if control['lost_push']:
                 control['lost_push'] = False
@@ -185,8 +257,21 @@ def release_fixture(tmp_path, monkeypatch):
     return fixture
 
 
+@pytest.fixture
+def release_fixture(tmp_path, monkeypatch, request):
+    fixture = make_release_fixture(tmp_path, monkeypatch)
+    try:
+        yield fixture
+    finally:
+        control = fixture[-1]
+        (tmp_path / 'command-summary.json').write_text(json.dumps({
+            'nodeid': request.node.nodeid, 'qualification': control['child_commands'],
+            'hook_readiness': hook_readiness_calls(control)}, indent=2))
+
+
 def test_real_git_complete_release_and_repeat_no_effect(release_fixture):
     module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    control['real_children'] = True
     receipt = module.Runner(90, .01).run(path)
     assert receipt['complete'] and receipt['blockers'] == []
     assert receipt['version'] == '3.0.20' and receipt['release']['latest']
@@ -198,6 +283,11 @@ def test_real_git_complete_release_and_repeat_no_effect(release_fixture):
     assert module.Runner(30, .01).run(path) == receipt
     assert len(control['pushes']) == 3
     assert all(payload is None for _, payload in control['requests'])
+    assert [(row['kind'], row['real'], row['returncode']) for row in control['child_commands']] == [
+        ('prerequisite-node', True, 0), ('prerequisite-native-files', True, 0), ('qualification', True, 0)]
+    assert len(hook_readiness_calls(control)) == 3
+    assert all(row['real'] is True and row['returncode'] == 0 for row in hook_readiness_calls(control))
+    assert len(list((root / '.git/ha-ops-publication').glob('qualification-evidence-*/run-*/manifest.json'))) == 1
 
 
 def test_real_git_failed_predecessor_successor_and_lost_push(release_fixture):
@@ -1229,3 +1319,91 @@ def test_failed_metadata_final_advertisement_requires_exact_unique_refs(release_
     with pytest.raises(module.Blocked, match='unexpected failed metadata remote ref response'):
         runner.failed_metadata_facts({'sha': control['red_metadata_sha'], 'version': '3.0.20'})
     assert p.path.read_bytes() == checkpoint and len(control['pushes']) == 2
+
+
+@pytest.mark.parametrize('kind', ['prerequisite-node', 'qualification'])
+def test_controlled_qualification_nonzero_preserves_failure_before_publication(release_fixture, kind):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    control['child_results'][kind] = 17
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    assert control['child_commands'][-1]['kind'] == kind
+    assert control['child_commands'][-1]['returncode'] == 17
+    assert control['pushes'] == [] and hook_readiness_calls(control) == []
+    assert git(remote, 'rev-parse', 'main') == prior and not git(root, 'tag', '--list', '3.0.20')
+    state = json.loads((root / '.git/ha-ops-publication/coordinator.json').read_text())
+    assert state['phase'] == 'qualify' and state['blockers'] and 'qualification' not in state
+
+
+def test_controlled_hook_readiness_nonzero_refuses_native_push(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    control['readiness_exit'] = 19
+    with pytest.raises(module.Blocked): module.Runner(90, .01).run(path)
+    calls = hook_readiness_calls(control)
+    assert len(calls) == 1 and calls[0]['returncode'] == 19 and calls[0]['real'] is False
+    assert len(control['pushes']) == 1 and git(remote, 'rev-parse', 'main') == prior
+    assert git(root, 'rev-parse', 'HEAD') == intent['implementation_sha'] and not git(root, 'tag', '--list', '3.0.20')
+
+
+def test_unknown_python_and_qualification_argv_delegate_to_actual_process(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    p = module.publication.Publication(30, .01)
+    assert p.command(['python3', '-c', 'print("actual delegate")']) == 'actual delegate'
+    assert p.command(['python3', '-c', 'raise SystemExit(23)'], transport=True) == 23
+    with pytest.raises(module.Blocked):
+        p.command(['python3', 'dev/check_env.py', '--group', 'unrecognized-group', '--tmp-root', str(root)])
+    assert control['child_commands'] == [] and hook_readiness_calls(control) == []
+
+
+def test_independent_release_fixtures_keep_writable_git_and_controls_isolated(tmp_path):
+    a, b = tmp_path / 'first', tmp_path / 'second'
+    a.mkdir(); b.mkdir()
+    with pytest.MonkeyPatch.context() as first:
+        left = make_release_fixture(a, first)
+        with pytest.MonkeyPatch.context() as second:
+            right = make_release_fixture(b, second)
+            lm, lr, lremote, li, lp, lprior, lt, lc = left
+            rm, rr, rremote, ri, rp, rprior, rt, rc = right
+            source = 'implementation.txt'
+            original = (rr / source).read_bytes()
+            assert (lr / source).stat().st_ino != (rr / source).stat().st_ino
+            assert (lr / '.git/index').stat().st_ino != (rr / '.git/index').stat().st_ino
+            (lr / source).write_text('Mutated left scenario\n'); git(lr, 'add', source)
+            git(lr, 'branch', 'isolated-change'); git(lr, 'config', 'fixture.independent', 'left')
+            git(lremote, 'update-ref', 'refs/heads/isolated-change', lprior)
+            journal = lr / '.git/ha-ops-publication'; journal.mkdir(mode=0o700)
+            (journal / 'coordinator.json').write_text('{"left_only": true}')
+            lc['child_results']['qualification'] = 31
+            assert (rr / source).read_bytes() == original
+            assert not git(rr, 'diff', '--cached', '--name-only') and not git(rr, 'branch', '--list', 'isolated-change')
+            assert not git(rr, 'config', '--get', 'fixture.independent', check=False)
+            assert not git(rremote, 'for-each-ref', '--format=%(objectname)', 'refs/heads/isolated-change')
+            assert not (rr / '.git/ha-ops-publication').exists() and rc['child_results'] == {}
+            assert lm is not rm and lc is not rc and lc['hook_log'] != rc['hook_log']
+            assert not (lr / '.git/objects/info/alternates').exists() and not (rr / '.git/objects/info/alternates').exists()
+
+
+def test_qualification_control_refuses_changed_selection_paths_and_options(tmp_path):
+    from types import SimpleNamespace
+    private = tmp_path / 'private'; private.mkdir()
+    identity = 'a' * 64
+    (private / 'coordinator.json').write_text(json.dumps({'intent_digest': identity}))
+    directory = private / ('qualify-' + identity[:16]); directory.mkdir(mode=0o700)
+    os.chown(directory, -1, os.getgid())
+    publisher = SimpleNamespace(private=private, remaining=lambda: 30)
+    command = ['python3', 'dev/test_runner.py', '--artifacts', str(private / ('qualification-evidence-' + identity[:16])),
+               '--deadline', '25', '--', '--basetemp=' + str(directory / 'pytest'),
+               'ha-ops/tests/test_release_readiness.py',
+               'ha-ops/tests/test_release_orchestrator.py::test_input_schema_aggregates_errors',
+               'ha-ops/tests/test_release_orchestrator.py::test_checkout_restoration']
+    options = dict(env=dict(os.environ, TMPDIR=str(directory)), transport=True, stream=True)
+    assert qualification_command(publisher, command, options) == 'qualification'
+    for index, value in ((3, str(tmp_path / 'foreign-artifacts')), (5, 'nan'), (5, '31.1'),
+                         (7, '--basetemp=' + str(tmp_path / 'foreign-tests')), (8, 'ha-ops/tests'),
+                         (10, 'ha-ops/tests/test_release_orchestrator.py')):
+        changed = command[:]; changed[index] = value
+        assert qualification_command(publisher, changed, options) is None
+    assert qualification_command(publisher, command + ['--maxfail=1'], options) is None
+    assert qualification_command(publisher, command, dict(options, stream=False)) is None
+    assert qualification_command(publisher, command, dict(options, env=dict(os.environ))) is None
+    directory.chmod(0o755)
+    assert qualification_command(publisher, command, options) is None
