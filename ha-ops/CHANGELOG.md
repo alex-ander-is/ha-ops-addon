@@ -2,6 +2,11 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.0.22
+
+- Keep the deleted registry tree root icon white on black.
+- Color only actual device and entity removal markers red.
+
 ## 3.0.21
 
 - Deliver accumulated Change List and release workflow repairs.
