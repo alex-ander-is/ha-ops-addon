@@ -72,6 +72,18 @@ All docs and interface must be written in US English.
 
 ## App release sequence
 
+For local release commands, use the user-managed token file
+`~/.codex/tokens/ha-ops-github-token`. Before invoking `./release`,
+`./release-runner`, `./publish-release`, or the Python release tools, load its
+single-line value into `GITHUB_TOKEN` when that variable is unset or empty.
+Keep an existing nonempty `GITHUB_TOKEN`, including the GitHub Actions token.
+The tools consume the environment variable; they do not load this file themselves.
+Load the token without shell tracing and never print, log, commit, or copy its
+value into task evidence. Keep the token file outside the repository with mode
+`0600`. If it is unavailable, report the missing authenticated access before
+starting repeated API polling. This token path is the local HA Ops release
+credential convention and supersedes earlier suggested paths.
+
 For this repository, unpublished local commits may be amended, reordered,
 removed or replaced when correcting unfinished work. First fetch and verify
 that the affected commits are absent from every remote ref and published tag.
