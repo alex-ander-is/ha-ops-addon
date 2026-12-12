@@ -182,7 +182,13 @@ async (page) => {
     check(await fan.getByText('Matched by device name',{exact:true}).count()===1,'WC Fan name link is explicit');
     check(await cleanupTree.locator('[data-removal-icon="device"]').count()===3,'Only actual device tombstones have removal markers');
     check(await cleanupTree.locator('[data-removal-icon="entity"]').count()===5,'Every entity tombstone occurs once');
-    check(await cleanupTree.locator('.deleted-tree-root-icon svg').count()===1,'Tree has one bundled root device icon');
+    const rootIcon=cleanupTree.locator('.deleted-tree-root-icon');
+    check(await rootIcon.locator('svg').count()===1,'Tree has one bundled root device icon');
+    check(await rootIcon.evaluate(el=>getComputedStyle(el).backgroundColor)==='rgb(0, 0, 0)','Root icon background is black');
+    check(await rootIcon.locator('svg path').evaluate(el=>getComputedStyle(el).fill)==='rgb(255, 255, 255)','Root glyph is white');
+    const iconsMatchRemovalColors=await cleanupTree.locator('.deleted-tree-icon').evaluateAll(icons=>
+      icons.every(icon=>(getComputedStyle(icon.querySelector('path')).fill==='rgb(198, 40, 40)')===icon.hasAttribute('data-removal-icon')));
+    check(iconsMatchRemovalColors,'Red glyphs identify only removal records');
     check(await cleanupTree.locator('[role="tree"],[role="treeitem"]').count()===0,'Semantic lists do not claim tree keyboard semantics');
     const appearance=await p1s.evaluate(el=>({border:getComputedStyle(el).borderWidth,radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor,connector:getComputedStyle(el.parentElement,'::before').borderBottomWidth}));
     check(appearance.border==='0px'&&appearance.radius==='0px'&&appearance.background==='rgba(0, 0, 0, 0)'&&hasConnector(appearance.connector),'Branches show connectors without cards');

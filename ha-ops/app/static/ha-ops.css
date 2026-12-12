@@ -525,6 +525,9 @@
       width: 1.15rem;
       height: 1.15rem;
       flex: 0 0 1.15rem;
+      fill: currentColor;
+    }
+    .deleted-devices-tree .deleted-tree-icon[data-removal-icon] {
       fill: #c62828;
     }
     .deleted-devices-tree .deleted-device-leaf > .deleted-tree-icon[data-removal-icon="device"],
