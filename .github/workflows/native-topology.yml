@@ -14,8 +14,14 @@ on:
       - 'requirements-dev.txt'
       - 'TESTING.md'
       - '.github/workflows/**'
-      - 'dev/virtualization/**'
-      - 'dev/test_runner.py'
+      - 'dev/**'
+      - 'conftest.py'
+      - '**/conftest.py'
+      - 'pytest.ini'
+      - '.pytest.ini'
+      - 'tox.ini'
+      - 'pyproject.toml'
+      - 'setup.cfg'
       - 'release*'
       - 'publish-release'
       - '.githooks/**'
@@ -45,23 +51,27 @@ jobs:
             python3 release-policy.py check HEAD^ HEAD --metadata-only
             python3 -m pytest -q ha-ops/tests/test_release_readiness.py
           elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
-            python3 -m pytest -n auto ha-ops/tests
+            python3 dev/release_fixture_checks.py --full-product
           else
             python3 -m pytest -q ha-ops/tests/test_release_readiness.py
           fi
   wrapper-contract:
     name: wrapper-contract
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
       - name: Inspect the local runner entry points
+        env:
+          RELEASE_EVENT_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
-          python3 dev/test_runner.py --deadline 60 --artifacts "$RUNNER_TEMP/ha-ops-runner" -- -q ha-ops/tests/test_release_orchestrator.py::test_input_schema_aggregates_errors
+          python3 dev/release_fixture_checks.py --base "$RELEASE_EVENT_BASE"
           python3 dev/virtualization/ha_ops_dev.py --help
   publish:
     name: publish

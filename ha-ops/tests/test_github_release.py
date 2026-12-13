@@ -147,6 +147,7 @@ class SourceProfileTests(unittest.TestCase):
         ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
         def read_for(native, wrapper='', manual=None):
             def read(*args):
+                if args[0]=='rev-parse': return ci.FIXTURE_SELECTOR_BLOB
                 if args[0]=='ls-tree': return ci.EXPECTED_WORKFLOWS - {ci.NATIVE} if wrapper else ''
                 path=args[1].split(':',1)[1]
                 return native if path==ci.NATIVE else wrapper if path.endswith('local-virtualization.yml') else manual or ci.MANUAL_RELEASE
@@ -156,6 +157,10 @@ class SourceProfileTests(unittest.TestCase):
         self.assertEqual(len(legacy['workflows']),2)
         combined=ci.source_profile('b'*40,read_for(ci.COMBINED_NATIVE),admission=True)
         self.assertEqual(combined['workflows'],[ci.NATIVE])
+        self.assertNotEqual(combined['digest'],ci.source_profile('b'*40,read_for(ci.PRE_FIXTURE_NATIVE))['digest'])
+        valid = read_for(ci.COMBINED_NATIVE)
+        with self.assertRaises(ValueError):
+            ci.source_profile('b'*40,lambda *args: '0'*40 if args[0]=='rev-parse' else valid(*args))
         for read in (read_for(ci.COMBINED_NATIVE+'\n# changed'),read_for(ci.COMBINED_NATIVE,ci.LEGACY_WRAPPER),
                      read_for(ci.COMBINED_NATIVE,manual=ci.MANUAL_RELEASE+'\n# changed'),read_for('unknown')):
             with self.assertRaises(ValueError):ci.source_profile('b'*40,read)
@@ -177,7 +182,7 @@ class SourceProfileTests(unittest.TestCase):
         self.assertEqual(publish['permissions'],{'contents':'write','actions':'read'})
         self.assertFalse(publish['steps'][0]['with']['persist-credentials'])
         wrapper=value['jobs']['wrapper-contract']['steps'][-1]['run']
-        self.assertIn('test_input_schema_aggregates_errors',wrapper)
+        self.assertIn('dev/release_fixture_checks.py --base',wrapper)
         self.assertNotIn('test_release_readiness.py',wrapper)
         self.assertFalse((ROOT/'.github/workflows/local-virtualization.yml').exists())
         manual=yaml.safe_load((ROOT/'.github/workflows/github-release.yml').read_text())

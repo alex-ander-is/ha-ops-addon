@@ -40,6 +40,18 @@ and `PublicationStatusTests` in `test_release_script.py`, `test_github_release.p
 with a fake wall/monotonic clock: cost-aware pacing, partial-observation restart,
 rate/permission distinction and original deadline enforcement. No live quota
 exhaustion experiment is needed.
+The required CI wrapper job invokes `dev/release_fixture_checks.py` against the
+trusted push-before or PR-base commit and checked-out HEAD. Shared release,
+workflow, fixture, runner or dependency changes select the fixed complete release
+test group (orchestrator, release script, GitHub, hook, readiness, auth and selector
+modules); unavailable bases select it conservatively. It is intentionally CI-only:
+local qualification and pre-push retain finite focused children. Valid branch
+metadata uses the topology job's full product suite through the same protected,
+fixed-config helper instead of duplicating it.
+Both selections reject external pytest overrides and use a private minimal
+pytest config so repository addopts cannot trim collection; its nonzero exit
+fails the job. The exact current source profile also pins the selector Git blob,
+including every byte, while preserving historical workflow qualification.
 The full suite remains a final metadata CI requirement. Fixture success does not
 authorize skipping hosted exact-ref CI or draft-visible predecessor qualification.
 

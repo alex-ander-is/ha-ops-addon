@@ -274,3 +274,17 @@ assignment or shell `export` syntax. Missing optional credentials retain public
 reads and tokenless hosted recovery; present invalid credentials refuse before
 publication effects. Help, offline status/inspect and explicitly public reads
 do not load credentials. Format validation grants no GitHub permissions.
+
+The required wrapper CI job automatically runs the complete fixed release test
+group (including the release-script and proof-cache cases) when the event's
+complete base-to-HEAD range changes release/CI/fixture inputs.
+Unknown bases conservatively select the full group. Callers cannot choose
+individual node IDs; the helper rejects external pytest selection overrides.
+Policy-verified branch metadata receives the topology full product suite through
+the same protected helper with a private minimal config, preventing repository
+addopts from trimming it. Root and nested conftest/config/dev inputs trigger
+the same required gate on push and PR. Hooks and local qualification keep their
+focused child checks to avoid
+recursive fixtures. The qualified source digest binds the selector's exact Git
+blob as well as workflow contracts; historical combined workflows retain their
+original exact source identity.

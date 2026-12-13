@@ -115,7 +115,7 @@ class ReleaseReadinessTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(commands, [
                         ['python3', 'release-policy.py', 'check', 'HEAD^', 'HEAD', '--metadata-only', '--without-tag'],
-                        ['python3', '-m', 'pytest', '-n', 'auto', 'ha-ops/tests'] if metadata_status == 0 else
+                        ['python3', 'dev/release_fixture_checks.py', '--full-product'] if metadata_status == 0 else
                         ['python3', '-m', 'pytest', '-q', 'ha-ops/tests/test_release_readiness.py'],
                     ])
 

@@ -295,7 +295,9 @@ def release_fixture(tmp_path, monkeypatch, request):
             'hook_readiness': hook_readiness_calls(control)}, indent=2))
 
 
-def test_real_git_complete_release_and_repeat_no_effect(release_fixture):
+def test_real_git_complete_release_and_repeat_no_effect(release_fixture, monkeypatch):
+    # Only this actual-child control needs the already-qualified dependency site.
+    monkeypatch.setenv('PYTHONPATH', str(Path(pytest.__file__).resolve().parents[1]) + os.pathsep + os.environ.get('PYTHONPATH', ''))
     module, root, remote, intent, path, prior, old_tag, control = release_fixture
     control['real_children'] = True
     receipt = module.Runner(90, .01).run(path)

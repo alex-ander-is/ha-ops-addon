@@ -205,6 +205,110 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 release-github.py publish "$RELEASE_TAG" "$RELEASE_SHA"
 """
+PRE_FIXTURE_NATIVE = COMBINED_NATIVE
+COMBINED_NATIVE = """name: Native workflow verification
+run-name: HA Ops CI | ${{ github.ref }}
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '*'
+  pull_request:
+    paths:
+      - 'ha-ops/**'
+      - 'repository.yaml'
+      - 'requirements-dev.txt'
+      - 'TESTING.md'
+      - '.github/workflows/**'
+      - 'dev/**'
+      - 'conftest.py'
+      - '**/conftest.py'
+      - 'pytest.ini'
+      - '.pytest.ini'
+      - 'tox.ini'
+      - 'pyproject.toml'
+      - 'setup.cfg'
+      - 'release*'
+      - 'publish-release'
+      - '.githooks/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  topology:
+    name: topology
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install -r requirements-dev.txt
+      - name: Native workflow and release safeguards
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # Restore the annotation that checkout v4 can replace with the event commit.
+            git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
+            python3 release-policy.py check HEAD^ HEAD --metadata-only
+            python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+          elif python3 release-policy.py check HEAD^ HEAD --metadata-only --without-tag >/dev/null 2>&1; then
+            python3 dev/release_fixture_checks.py --full-product
+          else
+            python3 -m pytest -q ha-ops/tests/test_release_readiness.py
+          fi
+  wrapper-contract:
+    name: wrapper-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install -r requirements-dev.txt
+      - name: Inspect the local runner entry points
+        env:
+          RELEASE_EVENT_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          python3 dev/release_fixture_checks.py --base "$RELEASE_EVENT_BASE"
+          python3 dev/virtualization/ha_ops_dev.py --help
+  publish:
+    name: publish
+    needs: [topology, wrapper-contract]
+    if: github.repository == 'alex-ander-is/ha-ops-addon' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.topology.result == 'success' && needs.wrapper-contract.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Publish the existing verified tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 release-github.py publish "$RELEASE_TAG" "$RELEASE_SHA"
+"""
+FIXTURE_SELECTOR_BLOB = '2a3ee125024db37883f50318f6ec30bffc7802c4'
 MANUAL_RELEASE = """name: Reconcile historical GitHub Release
 on:
   workflow_dispatch:
@@ -253,12 +357,17 @@ def git(*args):
 def source_profile(sha, read=None, *, admission=False):
     read = read or git
     native = read('show', sha + ':' + NATIVE).strip()
-    if native == COMBINED_NATIVE.strip():
+    if native in (COMBINED_NATIVE.strip(), PRE_FIXTURE_NATIVE.strip()):
         if read('ls-tree', '--name-only', sha, '--', '.github/workflows/local-virtualization.yml'):
             raise ValueError('combined CI still has duplicate legacy workflow')
         manual = read('show', sha + ':' + MANUAL).strip()
         if manual != MANUAL_RELEASE.strip(): raise ValueError('unqualified manual Release workflow')
-        identity = hashlib.sha256(json.dumps([native, manual], separators=(',', ':')).encode()).hexdigest()
+        sources = [native, manual]
+        if native == COMBINED_NATIVE.strip():
+            selector = read('rev-parse', sha + ':dev/release_fixture_checks.py')
+            if selector != FIXTURE_SELECTOR_BLOB: raise ValueError('unqualified required release fixture selector')
+            sources.append(selector)
+        identity = hashlib.sha256(json.dumps(sources, separators=(',', ':')).encode()).hexdigest()
         return {'name': 'combined-v1', 'workflows': [NATIVE], 'digest': identity}
     identity = hashlib.sha256(native.encode()).hexdigest()
     if identity not in LEGACY_NATIVE_HASHES or (admission and native != LEGACY_NATIVE.strip()):
