@@ -1,3 +1,5 @@
+import pytest
+
 import importlib.util
 import json
 from pathlib import Path
@@ -5,6 +7,12 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+
+@pytest.fixture(autouse=True)
+def isolated_release_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'isolated-home'))
+    monkeypatch.setenv('GITHUB_TOKEN', '')
+
 SPEC = importlib.util.spec_from_file_location('release_github', ROOT / 'release-github.py')
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

@@ -14,6 +14,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+@pytest.fixture(autouse=True)
+def isolated_release_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'isolated-home'))
+    monkeypatch.setenv('GITHUB_TOKEN', '')
+
+
 
 def load_runner():
     spec = importlib.util.spec_from_file_location('release_orchestrator', ROOT / 'release-orchestrator.py')
@@ -111,7 +117,7 @@ def make_release_fixture(tmp_path, monkeypatch):
     root = tmp_path / 'repository'
     root.mkdir()
     for name in ('release', 'release-interactive', 'release-runner', 'publish-release', 'release-orchestrator.py', 'release-metadata.py',
-                 'release-publication.py', 'release-ci.py', 'release-policy.py', 'release-github.py', 'release-recovery.py',
+                 'release-publication.py', 'release-ci.py', 'release-policy.py', 'release-github.py', 'release-recovery.py', 'release-auth.py',
                  'requirements-dev.txt', 'AGENTS.md', 'README.md', 'repository.yaml', '.gitignore'):
         shutil.copy2(ROOT / name, root / name)
     for name in ('.githooks', '.github/workflows'):

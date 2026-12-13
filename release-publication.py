@@ -17,6 +17,13 @@ import time
 from datetime import datetime, timezone, timedelta
 from contextlib import contextmanager
 
+
+def release_token():
+    spec = importlib.util.spec_from_file_location('release_auth', Path(__file__).with_name('release-auth.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.token()
+
 ORIGIN = 'git@github.com:alex-ander-is/ha-ops-addon.git'
 SHA = re.compile('[0-9a-f]{40}')
 
@@ -306,6 +313,7 @@ class Publication:
         self.save('green', ci=ci)
 
     def execute(self, phase, retry, *, owner=None):
+        release_token()
         if getattr(self, 'bootstrap_owner', None) and (phase != 'branch' or owner != self.bootstrap_owner):
             raise Blocked('bootstrap can only publish its owned implementation branch')
         if phase != 'resume':
@@ -412,6 +420,7 @@ def main():
         parser.error('positive finite budgets required; resume/observe never retry')
     publication = None
     try:
+        release_token()
         publication = Publication(args.timeout, args.poll, existing=args.phase == 'observe')
         if args.phase == 'observe' and publication.load() is None: raise Blocked('no saved publication checkpoint')
         with publication_lock(publication.private):

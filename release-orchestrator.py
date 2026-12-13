@@ -656,6 +656,7 @@ class Runner:
             raise Blocked('rebind requires the exact original coordinator SHA256')
         self.intent_path = Path(intent_path).absolute()
         intent = validate_intent(read_json(self.intent_path))
+        publication.release_token()
         with publication.publication_lock(self.p.private):
             old = self.load()
             if old is None: raise Blocked('no original coordinator to rebind')
@@ -748,6 +749,7 @@ class Runner:
         self.observations.invalidate()
         self.intent_path = Path(intent_path).absolute()
         intent = validate_intent(read_json(self.intent_path))
+        publication.release_token()
         self.retry_effect = retry_effect
         with self.ownership():
             self.state = self.load()
@@ -859,9 +861,12 @@ def main(argv=None):
             return 0
         if not args.intent: raise Blocked('--intent is required')
         if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.poll)): raise Blocked('positive finite budgets required')
+        validate_intent(read_json(args.intent))
+        if args.action == 'rebind' and not re.fullmatch('[0-9a-f]{64}', str(args.from_digest)):
+            raise Blocked('rebind requires the exact original coordinator SHA256')
+        publication.release_token()
         if args.action == 'rebind':
             print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest), sort_keys=True)); return 0
-        validate_intent(read_json(args.intent))
         receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
         print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
     except Pending as error:

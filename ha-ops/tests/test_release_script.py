@@ -1,3 +1,5 @@
+import pytest
+
 import importlib.util
 import os
 import shutil
@@ -9,6 +11,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+@pytest.fixture(autouse=True)
+def isolated_release_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'isolated-home'))
+    monkeypatch.setenv('GITHUB_TOKEN', '')
+
 CI_SPEC = importlib.util.spec_from_file_location("release_ci", ROOT / "release-ci.py")
 CI = importlib.util.module_from_spec(CI_SPEC)
 CI_SPEC.loader.exec_module(CI)
@@ -25,7 +33,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "release-runner", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py", "release-recovery.py"):
+        for name in ("release", "release-runner", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py", "release-recovery.py", "release-auth.py"):
             shutil.copy2(ROOT / name, self.repo / name)
         hooks = self.repo / ".githooks"
         hooks.mkdir()

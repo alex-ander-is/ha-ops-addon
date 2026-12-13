@@ -5,12 +5,20 @@ import importlib.util
 import json
 import math
 import os
+from pathlib import Path
 import re
 import subprocess
 import time
 from urllib.error import HTTPError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
+
+
+def release_token():
+    spec = importlib.util.spec_from_file_location('release_auth', Path(__file__).with_name('release-auth.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.token()
 
 REPO = 'alex-ander-is/ha-ops-addon'
 API = 'https://api.github.com/repos/' + REPO
@@ -46,8 +54,8 @@ def request(path, payload=None, *, authenticated=False, public=False, remaining=
                'Content-Type': 'application/json'}
     if public and (payload is not None or authenticated):
         raise ValueError('public observations cannot authenticate or mutate')
-    if not public and (payload is not None or authenticated or os.environ.get('GITHUB_TOKEN')):
-        token = os.environ.get('GITHUB_TOKEN')
+    token = None if public else release_token()
+    if not public and (payload is not None or authenticated or token):
         if not token:
             raise ValueError('Publishing requires GITHUB_TOKEN with Contents write permission')
         headers['Authorization'] = 'Bearer ' + token
@@ -66,7 +74,7 @@ def request(path, payload=None, *, authenticated=False, public=False, remaining=
 
 def release_absence(tag, remaining=lambda: 15):
     """Prove absence through authenticated draft-visible listing, never tag 404."""
-    if not os.environ.get('GITHUB_TOKEN'):
+    if not release_token():
         raise ValueError('credential-required: GITHUB_TOKEN with verified repository push access')
     repository = request('', authenticated=True, remaining=remaining)
     if not isinstance(repository, dict) or repository.get('full_name') != REPO or repository.get('permissions', {}).get('push') is not True:

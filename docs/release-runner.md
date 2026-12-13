@@ -265,3 +265,12 @@ shared lock. Only private CI diagnostics may change. It never sets publication
 green, resolves unknown transport, retries, waits for completion or activates a
 successor. Missing storage/checkpoint refuses without creation. Offline
 `./release-runner status` and guarded `./publish-release resume` remain distinct.
+
+Release credentials load lazily from a nonempty `GITHUB_TOKEN` first, otherwise
+from `~/.codex/tokens/ha-ops-github-token`. Keep this user-managed file outside
+Git, private (`0600`), regular and owned by the current user, containing only
+the raw token on one line (an optional final LF/CRLF is accepted). Do not use
+assignment or shell `export` syntax. Missing optional credentials retain public
+reads and tokenless hosted recovery; present invalid credentials refuse before
+publication effects. Help, offline status/inspect and explicitly public reads
+do not load credentials. Format validation grants no GitHub permissions.

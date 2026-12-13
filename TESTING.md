@@ -29,6 +29,10 @@ persistent success cache is used. Before/after performance comparisons retain
 the exact original node IDs, interpreter and worker count; new boundary/isolation
 proofs are timed separately.
 
+`test_release_auth.py` exercises private token-file/format/precedence and lazy
+entrypoint boundaries. Release API fixtures isolate HOME and credentials and
+copy the shared loader; they never read the real user token file.
+
 Changed legacy helpers additionally select `ReleaseScriptTests`, `ReleaseCITests`
 and `PublicationStatusTests` in `test_release_script.py`, `test_github_release.py`,
 `PrePushHookTests` in `test_pre_push_hook.py`, and `test_release_readiness.py`.

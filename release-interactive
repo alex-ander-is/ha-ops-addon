@@ -64,6 +64,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$kind" == major || "$kind" == minor || "$kind" == patch ]] || die 'choose --kind major, minor, or patch'
+python3 -B release-auth.py
 [[ "$(git branch --show-current)" == main ]] || die 'release must run on main'
 [[ "$(git remote get-url origin)" == 'git@github.com:alex-ander-is/ha-ops-addon.git' ]] || die 'unexpected origin'
 git diff --quiet -- ha-ops/config.yaml ha-ops/CHANGELOG.md || die 'release files already have unstaged edits'

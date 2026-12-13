@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import importlib.util
 from contextvars import ContextVar
 import hashlib
 import subprocess
@@ -17,6 +18,13 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+
+
+def release_token():
+    spec = importlib.util.spec_from_file_location('release_auth', Path(__file__).with_name('release-auth.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.token()
 
 RUNS_URL = "https://api.github.com/repos/alex-ander-is/ha-ops-addon/actions/runs"
 EXPECTED_WORKFLOWS = {
@@ -361,7 +369,8 @@ def get_json(url, remaining):
     policy = _GET_POLICY.get()
     if policy is not None: policy.before_get()
     headers = {'Cache-Control': 'no-cache'}
-    if os.environ.get('GITHUB_TOKEN'): headers['Authorization'] = 'Bearer ' + os.environ['GITHUB_TOKEN']
+    token = release_token()
+    if token: headers['Authorization'] = 'Bearer ' + token
     try:
         with urlopen(Request(url, headers=headers), timeout=max(.001, min(15, remaining()))) as response:
             if policy is not None: policy.headers(getattr(response, 'headers', {}))
