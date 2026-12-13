@@ -109,6 +109,11 @@ uses the machine's physical CPU count. Workers are separate processes, which
 isolates module globals and mocks; each real workflow uses disposable local
 Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
+Saved-publication observation regressions snapshot raw index/HEAD, all refs,
+stash, config and tracked/untracked/ignored bytes/modes across dirty descendant,
+detached and independently moved local-tag checkouts. `./publish-release observe`
+is one-shot saved-attempt diagnostics, never a successful publication claim.
+
 ## Release publication gates
 
 Enable the repository hook with `git config core.hooksPath .githooks`.

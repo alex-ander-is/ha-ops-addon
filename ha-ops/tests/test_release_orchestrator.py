@@ -1435,3 +1435,99 @@ def test_qualification_control_refuses_changed_selection_paths_and_options(tmp_p
     assert qualification_command(publisher, command, dict(options, env=dict(os.environ))) is None
     directory.chmod(0o755)
     assert qualification_command(publisher, command, options) is None
+
+
+def saved_git_witness(root):
+    import hashlib,stat
+    files={}
+    for path in root.rglob('*'):
+        if path.relative_to(root).parts[0]=='.git' or path.is_dir(): continue
+        files[str(path.relative_to(root))]=(stat.S_IMODE(path.lstat().st_mode),
+            os.readlink(path) if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest())
+    return dict(head=(root/'.git/HEAD').read_bytes(),refs=git(root,'for-each-ref','--format=%(refname) %(objectname)'),
+                index=(root/'.git/index').read_bytes(),config=(root/'.git/config').read_bytes(),exclude=(root/'.git/info/exclude').read_bytes(),files=files)
+
+
+@pytest.mark.parametrize('checkout', ['descendant', 'detached', 'local-tag-moved'])
+def test_saved_observe_preserves_dirty_checkout_refs_and_index(release_fixture, monkeypatch, checkout):
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    monkeypatch.setattr(module.publication,'load_ci',lambda:module.ci)
+    git(root,'checkout','-b','user-work')
+    (root/'implementation.txt').write_text('Stashed user content\n');git(root,'stash','push','-m','user-owned')
+    if checkout=='detached':git(root,'checkout','--detach',intent['implementation_sha'])
+    (root/'implementation.txt').write_text('Staged user content\n');git(root,'add','implementation.txt')
+    (root/'implementation.txt').write_text('Unstaged user content\n')
+    (root/'untracked-user').write_text('Preserve untracked\n')
+    (root/'.git/info/exclude').write_text('/ignored-user\n');(root/'ignored-user').write_text('Preserve ignored\n')
+    if checkout=='local-tag-moved':
+        state=p.load();state.update(phase='tag',ref='refs/tags/3.0.19',sha=prior,tag_object=old_tag)
+        module.publication.durable_json(p.path,state);checkpoint=p.path.read_bytes();control['failed']=True
+        git(root,'tag','-f','3.0.19',intent['implementation_sha'])
+    before=saved_git_witness(root)
+    with module.publication.publication_lock(p.private):result=p.observe_saved()
+    assert result['status']=='failed' and result['sha']==json.loads(checkpoint)['sha'] and result['complete'] is False
+    assert saved_git_witness(root)==before and len(control['pushes'])==2
+    state=json.loads(p.path.read_text());old=json.loads(checkpoint)
+    assert state['status']==old['status'] and state['sha']==old['sha'] and state['ci']['status']=='failed'
+    assert (p.private/'coordinator.json').read_bytes()==original
+
+
+@pytest.mark.parametrize('bad', ['pending','api','main','unknown','fetch-origin','push-origin','tag-object','malformed-api','missing-object','lock'])
+def test_saved_observe_never_promotes_or_unlocks_uncertain_attempt(release_fixture,monkeypatch,bad):
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    monkeypatch.setattr(module.publication,'load_ci',lambda:module.ci)
+    if bad in ('pending','api'):control['retirement_bad']=bad
+    if bad=='malformed-api':
+        def malformed(*args,**kwargs):raise KeyError('controlled malformed CI payload')
+        monkeypatch.setattr(module.ci,'strict_status',malformed)
+    if bad=='missing-object':
+        state=p.load();state['sha']='a'*40;module.publication.durable_json(p.path,state)
+    if bad=='main':git(remote,'update-ref','refs/heads/main',prior)
+    if bad=='unknown':
+        state=p.load();state['status']='unknown';state.pop('ci',None);module.publication.durable_json(p.path,state)
+    if bad=='fetch-origin':git(root,'remote','set-url','origin',str(root/'foreign.git'))
+    if bad=='push-origin':git(root,'remote','set-url','--push','origin',str(root/'foreign.git'))
+    if bad=='tag-object':
+        state=p.load();state.update(phase='tag',ref='refs/tags/3.0.19',sha=prior,tag_object='a'*40)
+        module.publication.durable_json(p.path,state)
+    before=p.path.read_bytes();state_before=json.loads(before)
+    if bad=='lock':
+        monkeypatch.setattr(sys,'argv',['release-publication.py','observe'])
+        with module.publication.publication_lock(p.private):assert module.publication.main()==1
+        assert p.path.read_bytes()==before
+    elif bad.endswith('origin'):
+        with pytest.raises(module.Blocked):p.observe_saved()
+        assert p.path.read_bytes()==before
+    else:
+        with module.publication.publication_lock(p.private):result=p.observe_saved()
+        after=json.loads(p.path.read_text());assert after['status']==state_before['status']
+        assert after['status']!='green' and result['complete'] is False
+        if bad=='unknown':
+            assert 'ci' not in after and result['status']=='unknown'
+            with pytest.raises(module.Blocked):p.execute('branch',False,owner=json.loads(original)['intent_digest'])
+        if bad in ('main','tag-object'):assert result['status']=='conflict'
+        if bad in ('api','malformed-api','missing-object'):assert after['ci']['status']=='unknown' and result['status']=='unknown'
+    assert len(control['pushes'])==2 and (p.private/'coordinator.json').read_bytes()==original
+
+
+@pytest.mark.parametrize('field', ['repository','head_repository'])
+def test_saved_observe_malformed_nested_ci_replaces_stale_green(release_fixture,monkeypatch,field):
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    state=p.load();state['last_observation']={'status':'green','complete':False};state['ci']={'status':'green','runs':[]}
+    module.publication.durable_json(p.path,state)
+    monkeypatch.setattr(module.publication,'load_ci',lambda:module.ci)
+    api=module.ci.api
+    def malformed(path,*args,**kwargs):
+        value=api(path,*args,**kwargs);value[field]=None;return value
+    monkeypatch.setattr(module.ci,'api',malformed)
+    before=saved_git_witness(root)
+    with module.publication.publication_lock(p.private):result=p.observe_saved()
+    after=json.loads(p.path.read_text())
+    assert result['status']=='unknown' and result['complete'] is False
+    assert after['last_observation']['status']=='unknown' and after['ci']['status']=='unknown'
+    assert all(after[key]==state[key] for key in ('status','ref','sha','old','origin','tag_object'))
+    assert saved_git_witness(root)==before and len(control['pushes'])==2
+    assert (p.private/'coordinator.json').read_bytes()==original

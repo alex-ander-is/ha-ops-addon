@@ -245,3 +245,11 @@ never reused because its own job is nonterminal; its fresh list row replaces
 only a redundant initial direct GET, with final latest/direct barriers retained.
 Standalone pre-push and publication-wait child processes independently query CI;
 no status-file receipt, environment flag or cross-process cache grants authority.
+
+`./publish-release observe` performs one bounded observation of the fixed saved
+checkpoint's ref/SHA and current CI from a dirty, detached or descendant checkout.
+It preserves checkout/index/refs/stashes and both origin identities, using the
+shared lock. Only private CI diagnostics may change. It never sets publication
+green, resolves unknown transport, retries, waits for completion or activates a
+successor. Missing storage/checkpoint refuses without creation. Offline
+`./release-runner status` and guarded `./publish-release resume` remain distinct.

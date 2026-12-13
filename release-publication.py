@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One bounded publication phase; resume only observes the saved exact intent."""
 import argparse
+import importlib.util
 import fcntl
 import json
 import math
@@ -78,14 +79,21 @@ def coordinator_guard(private, owner=None):
             raise Blocked('release-runner owns this publication; continue its immutable intent')
 
 
+def load_ci():
+    spec = importlib.util.spec_from_file_location('saved_release_ci', Path(__file__).with_name('release-ci.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class Publication:
-    def __init__(self, timeout, poll):
+    def __init__(self, timeout, poll, *, existing=False):
         self.deadline = time.monotonic() + timeout
         self.timeout, self.poll = timeout, poll
         self.root = str(Path.cwd().resolve())
         self.gitdir = Path(self.git('rev-parse', '--absolute-git-dir')).resolve()
         self.private = self.gitdir / 'ha-ops-publication'
-        self.private.mkdir(mode=0o700, exist_ok=True)
+        if not existing: self.private.mkdir(mode=0o700, exist_ok=True)
         info = self.private.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Blocked('unsafe publication storage')
@@ -147,7 +155,7 @@ class Publication:
             return None
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 32768:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 32768:
                 raise Blocked('unsafe checkpoint')
             raw = stream.read(32769)
             if len(raw) > 32768:
@@ -186,14 +194,61 @@ class Publication:
             raise Blocked('activate the repository pre-push hook with git config core.hooksPath .githooks')
         return self.git('rev-parse', 'HEAD')
 
-    def remote(self, ref):
-        output = self.git('ls-remote', 'origin', ref, ref + '^{}')
+    def remote(self, ref, *, destination='origin'):
+        output = self.git('ls-remote', destination, ref, ref + '^{}')
         result = {}
         for line in output.splitlines():
             parts = line.split()
             if len(parts) != 2 or not SHA.fullmatch(parts[0]) or parts[1] not in (ref, ref + '^{}') or parts[1] in result:
                 raise Blocked('unexpected exact remote ref response')
             result[parts[1]] = parts[0]
+        return result
+
+    def observe_saved(self):
+        """Record one exact saved-attempt observation without checkout admission."""
+        for flags in ([], ['--push']):
+            if self.git('remote', 'get-url', *flags, 'origin') != ORIGIN: raise Blocked('unexpected origin')
+        self.state = self.load()
+        if self.state is None: raise Blocked('no saved publication checkpoint')
+        saved_status = self.state['status']
+        result = {'at': datetime.now(timezone.utc).isoformat(), 'ref': self.state['ref'],
+                  'sha': self.state['sha'], 'status': 'unknown', 'complete': False,
+                  'publication_status': saved_status}
+        current_ci = {'status': 'unknown', 'runs': []}
+        try:
+            self.git('cat-file', '-e', self.state['sha'] + '^{commit}')
+            ci = load_ci()
+            ci.git = self.git  # Bound immutable-source reads to this observation budget.
+            ci.source_profile(self.state['sha'])
+            expected = {self.state['ref']: self.state['sha']}
+            if self.state['phase'] == 'tag':
+                expected = {self.state['ref']: self.state['tag_object'], self.state['ref'] + '^{}': self.state['sha']}
+            remote = self.remote(self.state['ref'], destination=ORIGIN)
+            result['remote'] = remote
+            if remote != expected:
+                result['status'] = 'conflict'
+            else:
+                current_ci = ci.strict_status(self.state['ref'], self.state['sha'], ci.push_runs(self.state['sha'], self.remaining), self.remaining)
+                result.update(status=current_ci['status'], ci=current_ci)
+                final = self.remote(self.state['ref'], destination=ORIGIN)
+                result['remote'] = final
+                if final != expected:
+                    result['status'] = 'conflict'; current_ci = {'status': 'unknown', 'runs': []}
+            for flags in ([], ['--push']):
+                if self.git('remote', 'get-url', *flags, 'origin') != ORIGIN: raise Blocked('origin changed during observation')
+            self.remaining()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError, subprocess.SubprocessError) as error:
+            result.update(status='unknown', error=str(error)[:2048])
+            current_ci = {'status': 'unknown', 'runs': []}
+        if result['status'] in ('unknown', 'conflict'): result['ci'] = current_ci
+        if saved_status not in ('published', 'waiting', 'green') and result['status'] != 'conflict':
+            result['status'] = 'unknown'
+        # Never change transport/effect status, call wait/reconcile, or lend a
+        # failed CI result to an unknown/uncertain transport checkpoint.
+        if saved_status in ('published', 'waiting'): self.state['ci'] = current_ci
+        self.state['last_observation'] = result
+        if len(json.dumps(self.state).encode()) > 32768: raise Blocked('saved observation exceeds checkpoint bound')
+        durable_json(self.path, self.state)
         return result
 
     def reconcile(self):
@@ -347,18 +402,23 @@ class Publication:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('branch', 'tag', 'resume'))
+    parser = argparse.ArgumentParser(description=__doc__, epilog='observe reads the saved exact attempt once from any checkout; it never retries or completes publication.')
+    parser.add_argument('phase', choices=('branch', 'tag', 'resume', 'observe'))
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--poll', type=float, default=10)
     parser.add_argument('--retry', action='store_true')
     args = parser.parse_args()
-    if any(not math.isfinite(value) or value <= 0 for value in (args.timeout, args.poll)) or args.phase == 'resume' and args.retry:
-        parser.error('positive finite budgets required; resume never retries')
+    if any(not math.isfinite(value) or value <= 0 for value in (args.timeout, args.poll)) or args.phase in ('resume', 'observe') and args.retry:
+        parser.error('positive finite budgets required; resume/observe never retry')
     publication = None
     try:
-        publication = Publication(args.timeout, args.poll)
+        publication = Publication(args.timeout, args.poll, existing=args.phase == 'observe')
+        if args.phase == 'observe' and publication.load() is None: raise Blocked('no saved publication checkpoint')
         with publication_lock(publication.private):
+            if args.phase == 'observe':
+                result = publication.observe_saved()
+                print(json.dumps(result, sort_keys=True))
+                return {'green': 0, 'pending': 2, 'failed': 4}.get(result['status'], 3)
             publication.execute(args.phase, args.retry)
         return 0
     except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:

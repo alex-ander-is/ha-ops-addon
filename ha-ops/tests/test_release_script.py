@@ -129,6 +129,23 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertFalse((self.repo/'.git/ha-ops-publication').exists())
                 self.assertEqual([(self.repo/p).read_bytes() for p in ('ha-ops/config.yaml','ha-ops/CHANGELOG.md')],original)
 
+    def test_saved_observe_missing_unsafe_and_retry_refuse_without_storage(self):
+        for args in (['observe'],['observe','--retry'],['observe','--timeout','nan']):
+            result=self.script(['./publish-release',*args])
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse((self.repo/'.git/ha-ops-publication').exists())
+        private=self.repo/'.git/ha-ops-publication';private.mkdir(mode=0o700)
+        self.assertNotEqual(self.script(['./publish-release','observe']).returncode,0)
+        self.assertEqual(list(private.iterdir()),[])
+        checkpoint=private/'checkpoint.json'
+        for kind in ('malformed','oversized','symlink'):
+            if kind=='symlink':checkpoint.symlink_to(self.bin/'missing-target')
+            else:checkpoint.write_text('{' if kind=='malformed' else 'x'*32769);checkpoint.chmod(0o600)
+            self.assertNotEqual(self.script(['./publish-release','observe']).returncode,0)
+            self.assertFalse((private/'lock').exists())
+            self.assertTrue(checkpoint.is_symlink() if kind=='symlink' else checkpoint.is_file())
+            checkpoint.unlink()
+
     def test_primary_release_forwards_literal_argv_context_and_exit_once(self):
         log=self.bin/'dispatch.jsonl'
         (self.bin/'python3').write_text('#!'+sys.executable+'\nimport json,os,sys\nwith open('+repr(str(log))+',"a") as f:f.write(json.dumps({"args":sys.argv[1:],"cwd":os.getcwd(),"context":os.environ.get("HA_OPS_PUBLISH_CONTEXT")})+"\\n")\nraise SystemExit(23)\n')
