@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+from contextvars import ContextVar
 import hashlib
 import subprocess
 import json
@@ -12,7 +13,7 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -259,14 +260,124 @@ def source_profile(sha, read=None, *, admission=False):
     return {'name': 'legacy-v1', 'workflows': sorted(EXPECTED_WORKFLOWS), 'digest': identity}
 
 
-def api(path, remaining=lambda: 15):
+class RestartObservation(Exception):
+    """A rate pause invalidated all partial run/pages/Jobs observations."""
+
+
+_GET_POLICY = ContextVar('release_ci_get_policy', default=None)
+
+
+def finite_header(headers, name, maximum):
+    try:
+        value = float(headers.get(name, '')) if hasattr(headers, 'get') else float('nan')
+        return value if math.isfinite(value) and 0 <= value <= maximum else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+class GetWaitPolicy:
+    def __init__(self, deadline, poll):
+        self.deadline, self.poll = deadline, poll
+        self.quota = self.reset = self.not_before = None
+        self.no_reset = False
+        self.minimum = 0
+        self.cost = 1
+        self.requests = self.rate_waits = 0
+        self.last_reason = None
+
+    def sleep(self, delay, *, mandatory=False):
+        if not math.isfinite(delay) or delay < 0: raise ValueError('invalid CI delay')
+        available = self.deadline - time.monotonic()
+        if mandatory and delay >= available:
+            raise TimeoutError('CI reset/backoff cannot fit the original deadline')
+        if available <= 0: raise TimeoutError('CI deadline reached')
+        target = time.monotonic() + min(delay, available)
+        while time.monotonic() < target:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0: raise TimeoutError('CI deadline reached during rate wait')
+            time.sleep(min(60, target - time.monotonic(), remaining))
+
+    def headers(self, headers):
+        hint = finite_header(headers, 'x-poll-interval', 86400)
+        if hint is not None: self.minimum = max(self.minimum, hint)
+        quota = finite_header(headers, 'x-ratelimit-remaining', 10**9)
+        epoch = finite_header(headers, 'x-ratelimit-reset', 10**12)
+        horizon = None if epoch is None else epoch - time.time()
+        if quota is not None:
+            self.quota = quota
+            self.reset = time.monotonic() + horizon if horizon is not None and 0 < horizon <= 86400 else None
+            if quota == 0:
+                retry = finite_header(headers, 'retry-after', 86400)
+                delay = retry if retry is not None else (max(1, horizon) if horizon is not None and -30 <= horizon <= 86400 else None)
+                self.no_reset = delay is None
+                self.not_before = None if delay is None else time.monotonic() + max(1, delay)
+        retry = finite_header(headers, 'retry-after', 86400)
+        if retry is not None:
+            self.not_before = max(self.not_before or 0, time.monotonic() + max(1, retry))
+            self.no_reset = False
+
+    def pause(self, delay):
+        self.rate_waits += 1
+        if self.rate_waits > 3: raise ValueError('CI read-only rate retry bound reached')
+        reason = 'CI API rate limit; waiting ' + str(math.ceil(delay)) + ' seconds'
+        if reason != self.last_reason: print(reason, flush=True); self.last_reason = reason
+        self.sleep(max(1, delay), mandatory=True)
+        self.quota = self.reset = self.not_before = None
+        self.no_reset = False
+        raise RestartObservation()
+
+    def before_get(self):
+        if self.deadline - time.monotonic() <= 0: raise TimeoutError('CI deadline reached')
+        if self.no_reset: raise ValueError('CI quota exhausted without usable reset guidance')
+        if self.not_before is not None:
+            delay = self.not_before - time.monotonic()
+            if delay > 0: self.pause(delay)
+            self.not_before = None; self.quota = self.reset = None
+        if self.reset is not None and self.reset <= time.monotonic(): self.quota = self.reset = None
+        self.requests += 1
+
+    def rate_error(self, error):
+        headers = error.headers or {}
+        remaining = finite_header(headers, 'x-ratelimit-remaining', 10**9)
+        retry = finite_header(headers, 'retry-after', 86400)
+        body = error.read(4096).lower()
+        secondary = b'secondary rate limit' in body or b'abuse detection' in body
+        if error.code not in (403, 429) or (error.code == 403 and remaining != 0 and retry is None and not secondary):
+            raise error
+        self.headers(headers)
+        if remaining == 0:
+            if self.no_reset or self.not_before is None: raise ValueError('CI quota exhausted without usable reset guidance')
+            self.pause(self.not_before - time.monotonic())
+        self.pause(max(1, retry) if retry is not None else 60 * (2 ** self.rate_waits))
+
+    def interval(self):
+        delay = max(self.poll, self.minimum)
+        if self.reset is not None and self.reset > time.monotonic() and self.quota is not None and self.quota > 0:
+            delay = max(delay, math.ceil((self.reset - time.monotonic()) * self.cost / max(1, self.quota - 1)))
+        return delay
+
+
+def get_json(url, remaining):
+    policy = _GET_POLICY.get()
+    if policy is not None: policy.before_get()
     headers = {'Cache-Control': 'no-cache'}
     if os.environ.get('GITHUB_TOKEN'): headers['Authorization'] = 'Bearer ' + os.environ['GITHUB_TOKEN']
-    request = Request('https://api.github.com/repos/' + REPO + path, headers=headers)
-    with urlopen(request, timeout=max(.001, min(15, remaining()))) as response:
-        raw = response.read(2 * 1024 * 1024 + 1)
-        if len(raw) > 2 * 1024 * 1024: raise ValueError('oversized Actions response')
-        return json.loads(raw)
+    try:
+        with urlopen(Request(url, headers=headers), timeout=max(.001, min(15, remaining()))) as response:
+            if policy is not None: policy.headers(getattr(response, 'headers', {}))
+            raw = response.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024: raise ValueError('oversized Actions response')
+            return json.loads(raw)
+    except HTTPError as error:
+        try:
+            if policy is not None: policy.rate_error(error)
+            raise
+        finally:
+            error.close()
+
+
+def api(path, remaining=lambda: 15):
+    return get_json('https://api.github.com/repos/' + REPO + path, remaining)
 
 
 def attempt_jobs(run, sha, ref, remaining=lambda: 15):
@@ -398,14 +509,9 @@ def _publisher_gate(ref, sha, remaining, observations):
 def push_runs(sha, remaining=lambda: 15):
     for page in range(1, 11):
         params = urlencode({"head_sha": sha, "event": "push", "per_page": 100, "page": page})
-        request = Request(f"{RUNS_URL}?{params}", headers={"Cache-Control": "no-cache", **({"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"]} if os.environ.get("GITHUB_TOKEN") else {})})
-        with urlopen(request, timeout=max(0.001, min(15, remaining()))) as response:
-            raw = response.read(2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024:
-                raise ValueError("GitHub Actions response exceeded bound")
-            runs = json.loads(raw)["workflow_runs"]
-            if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
-                raise ValueError("invalid workflow_runs schema")
+        runs = get_json(f"{RUNS_URL}?{params}", remaining)["workflow_runs"]
+        if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+            raise ValueError("invalid workflow_runs schema")
         yield from runs
         if len(runs) < 100:
             return
@@ -523,22 +629,33 @@ def definitively_failed(state):
 
 
 def wait_for_ci(ref, sha, timeout, poll=10, report=lambda state: None):
+    if any(not math.isfinite(value) or value <= 0 for value in (timeout, poll)):
+        raise ValueError('positive finite CI timeout/poll required')
     deadline = time.monotonic() + timeout
+    policy = GetWaitPolicy(deadline, poll)
+    token = _GET_POLICY.set(policy)
     previous = None
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('CI deadline reached; resume the same publication')
-        budget = lambda: max(0.001, deadline - time.monotonic())
-        state = strict_status(ref, sha, push_runs(sha, budget), budget)
-        if state != previous:
-            report(state)
-            previous = state
-        if state['status'] == 'green':
-            return state
-        if state['status'] == 'failed':
-            raise ValueError('exact-ref CI is red; inspect linked runs before resume')
-        time.sleep(min(poll, max(0, deadline - time.monotonic())))
+    observations = Observations('wait-for-ci')
+    try:
+        while True:
+            if deadline - time.monotonic() <= 0: raise TimeoutError('CI deadline reached; resume the same publication')
+            budget = lambda: max(.001, deadline - time.monotonic())
+            policy.requests = 0
+            try:
+                state = strict_status(ref, sha, push_runs(sha, budget), budget, observations=observations)
+            except RestartObservation:
+                observations.invalidate()
+                continue  # Discard ALL partial pages, selected runs and Jobs.
+            policy.cost = max(1, policy.requests)
+            if state != previous: report(state); previous = state
+            if state['status'] == 'green': return state
+            if state['status'] == 'failed': raise ValueError('exact-ref CI is red; inspect linked runs before resume')
+            observations.invalidate()
+            if policy.no_reset: raise ValueError('CI quota exhausted without usable reset guidance')
+            policy.sleep(policy.interval())
+    finally:
+        observations.invalidate()
+        _GET_POLICY.reset(token)
 
 
 def main():

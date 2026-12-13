@@ -32,6 +32,10 @@ proofs are timed separately.
 Changed legacy helpers additionally select `ReleaseScriptTests`, `ReleaseCITests`
 and `PublicationStatusTests` in `test_release_script.py`, `test_github_release.py`,
 `PrePushHookTests` in `test_pre_push_hook.py`, and `test_release_readiness.py`.
+`RateAwareCITests` additionally exercises actual urllib success/error headers
+with a fake wall/monotonic clock: cost-aware pacing, partial-observation restart,
+rate/permission distinction and original deadline enforcement. No live quota
+exhaustion experiment is needed.
 The full suite remains a final metadata CI requirement. Fixture success does not
 authorize skipping hosted exact-ref CI or draft-visible predecessor qualification.
 

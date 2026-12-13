@@ -246,6 +246,18 @@ only a redundant initial direct GET, with final latest/direct barriers retained.
 Standalone pre-push and publication-wait child processes independently query CI;
 no status-file receipt, environment flag or cross-process cache grants authority.
 
+Complete CI waits use the response headers from their existing GETs to pace
+polling. The delay is at least the configured `--poll` and valid
+`x-poll-interval`; with a usable quota window it also reserves one request and
+spreads the observed full-check request cost across the remaining budget.
+These shared-IP headers cannot reserve quota against other clients. Recognized
+primary/secondary limits pause only read-only GETs, under the original monotonic
+timeout, with at most three rate pauses and sleep chunks of at most 60 seconds.
+A pause discards the entire partial CI observation before starting again;
+latest-attempt and final direct-run checks remain mandatory. Permission failures
+and unusable exhaustion guidance refuse. No POST or Git transport is retried,
+and one-shot admission/observation commands do not acquire implicit waits.
+
 `./publish-release observe` performs one bounded observation of the fixed saved
 checkpoint's ref/SHA and current CI from a dirty, detached or descendant checkout.
 It preserves checkout/index/refs/stashes and both origin identities, using the

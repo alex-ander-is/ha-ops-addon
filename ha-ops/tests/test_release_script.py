@@ -635,3 +635,114 @@ class PublicationStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateAwareCITests(unittest.TestCase):
+    def scenario(self, *, mode='normal', headers=None, timeout=120, green_after=0):
+        import io,json
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        spec=importlib.util.spec_from_file_location('rate_ci',ROOT/'release-ci.py');ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
+        clock={'now':0};sleeps=[];requests=[];errors=[]
+        sha='a'*40;ref='refs/heads/main';wall=1800000000
+        def run():
+            complete=clock['now']>=green_after
+            return dict(id=12,run_number=4,run_attempt=2 if mode in ('midpage','anchor') and clock['now']>=5 else 1,
+                path=ci.NATIVE,event='push',head_sha=sha,head_branch='main',display_title='HA Ops CI | '+ref,
+                status='completed' if complete else 'in_progress',conclusion='success' if complete else None,
+                html_url='https://github.com/'+ci.REPO+'/actions/runs/12',repository={'full_name':ci.REPO},head_repository={'full_name':ci.REPO})
+        def sleep(seconds):
+            self.assertGreater(seconds,0);self.assertLessEqual(seconds,60);sleeps.append(seconds);clock['now']+=seconds
+        def http(request,timeout):
+            self.assertEqual(request.get_method(),'GET');url=request.full_url;requests.append((url,clock['now']))
+            limited=(mode in ('primary','retry','secondary','permission','beyond','no-reset') and len(requests)==1) or mode in ('repeated','secondary-repeat')
+            if limited:
+                code=403;h={};body=b'permission denied'
+                if mode in ('primary','beyond','no-reset'):h={'x-ratelimit-remaining':'0'};body=b'rate limit exceeded'
+                if mode in ('primary','beyond'):h['x-ratelimit-reset']=str(wall+(60 if mode=='beyond' else 5))
+                if mode in ('retry','repeated'):code=429;h={'retry-after':'1' if mode=='repeated' else '2'}
+                if mode in ('secondary','secondary-repeat'):body=b'secondary rate limit exceeded'
+                stream=io.BytesIO(body);errors.append(stream);raise HTTPError(url,code,'controlled',h,stream)
+            row=run();h=dict(headers or {})
+            if mode=='midpage' and len(requests)==1:
+                rows=[row]+[dict(row,id=100+n,path='unrelated.yml') for n in range(99)]
+                value={'workflow_runs':rows};h={'x-ratelimit-remaining':'0','x-ratelimit-reset':str(wall+5)}
+            elif '/jobs?' in url:
+                jobs=[dict(id=n,run_id=12,run_attempt=row['run_attempt'],head_sha=sha,head_branch='main',name=name,status=row['status'],conclusion=row['conclusion']) for n,name in enumerate(('topology','wrapper-contract'),1)]
+                value={'total_count':2,'jobs':jobs}
+                if mode=='anchor' and clock['now']<5:h={'x-ratelimit-remaining':'0','x-ratelimit-reset':str(wall+5)}
+            elif '/actions/runs?' in url:value={'workflow_runs':[row]}
+            else:
+                value=row
+                if mode=='last-green':h={'x-ratelimit-remaining':'0','x-ratelimit-reset':str(wall+999),'retry-after':'999'}
+            if mode.startswith('successful-retry') and len(requests)==1:
+                h={'retry-after':'5'}
+                if mode.endswith('positive'):h.update({'x-ratelimit-remaining':'5','x-ratelimit-reset':str(wall+300)})
+            class Response:
+                headers=h
+                def __enter__(self):return self
+                def __exit__(self,*args):pass
+                def read(self,limit):return json.dumps(value).encode()
+            return Response()
+        outcome=None
+        with patch.object(ci,'source_profile',return_value={'name':'combined-v1','digest':'d'*64,'workflows':[ci.NATIVE]}),patch.object(ci,'urlopen',side_effect=http),patch.object(ci.time,'monotonic',side_effect=lambda:clock['now']),patch.object(ci.time,'time',side_effect=lambda:wall+clock['now']),patch.object(ci.time,'sleep',side_effect=sleep):
+            try:outcome=ci.wait_for_ci(ref,sha,timeout,poll=2)
+            except Exception as error:outcome=error
+        self.assertIsNone(ci._GET_POLICY.get())
+        self.assertTrue(all(error.closed for error in errors))
+        self.assertTrue(all('/rate_limit' not in url for url,at in requests))
+        return outcome,sleeps,requests,clock
+
+    def test_normal_low_budget_endpoint_hint_and_malformed_headers(self):
+        result,sleeps,requests,clock=self.scenario(green_after=2)
+        self.assertEqual(result['status'],'green');self.assertEqual(sleeps,[2])
+        result,sleeps,requests,clock=self.scenario(green_after=60,headers={'x-ratelimit-remaining':'4','x-ratelimit-reset':'1800000060'})
+        self.assertEqual(result['status'],'green');self.assertEqual(sleeps,[60]);self.assertEqual(len(requests),6)
+        result,sleeps,requests,clock=self.scenario(green_after=7,headers={'x-poll-interval':'7'})
+        self.assertEqual(sleeps,[7])
+        for malformed in ('NaN','inf','-1','1e300','not-a-number'):
+            with self.subTest(header=malformed):
+                result,sleeps,requests,clock=self.scenario(green_after=2,headers={'x-poll-interval':malformed,'x-ratelimit-remaining':malformed,'x-ratelimit-reset':malformed,'retry-after':malformed})
+                self.assertEqual(result['status'],'green');self.assertEqual(sleeps,[2])
+
+    def test_successful_exhaustion_restarts_whole_paginated_observation(self):
+        result,sleeps,requests,clock=self.scenario(mode='midpage')
+        self.assertEqual(result['status'],'green');self.assertEqual(result['runs'][0]['attempt'],2)
+        self.assertEqual(sleeps,[5]);self.assertEqual(len(requests),4)
+        self.assertTrue(all('page=2' not in url for url,at in requests))
+        self.assertGreaterEqual(requests[1][1],5)
+        result,sleeps,requests,clock=self.scenario(mode='anchor')
+        self.assertEqual(result['status'],'green');self.assertEqual(result['runs'][0]['attempt'],2)
+        self.assertEqual(sleeps,[5]);self.assertEqual(len(requests),5)
+        self.assertIn('/actions/runs?',requests[2][0]);self.assertEqual(requests[2][1],5)
+
+    def test_recognized_get_limits_pause_but_permissions_and_unusable_reset_do_not(self):
+        for mode,delay in (('primary',5),('retry',2),('secondary',60)):
+            with self.subTest(mode=mode):
+                result,sleeps,requests,clock=self.scenario(mode=mode)
+                self.assertEqual(result['status'],'green');self.assertEqual(sum(sleeps),delay)
+        from urllib.error import HTTPError
+        result,sleeps,requests,clock=self.scenario(mode='permission')
+        self.assertIsInstance(result,HTTPError);self.assertEqual(len(requests),1);self.assertEqual(sleeps,[])
+        result,sleeps,requests,clock=self.scenario(mode='no-reset')
+        self.assertIsInstance(result,ValueError);self.assertEqual(len(requests),1);self.assertEqual(sleeps,[])
+
+    def test_original_deadline_limits_retries_and_green_last_response_never_waits(self):
+        result,sleeps,requests,clock=self.scenario(mode='beyond',timeout=20)
+        self.assertIsInstance(result,TimeoutError);self.assertEqual(len(requests),1);self.assertEqual(sleeps,[])
+        result,sleeps,requests,clock=self.scenario(mode='repeated',timeout=2.5)
+        self.assertIsInstance(result,TimeoutError);self.assertEqual(sum(sleeps),2);self.assertEqual(len(requests),3)
+        result,sleeps,requests,clock=self.scenario(mode='secondary-repeat',timeout=1000)
+        self.assertIsInstance(result,ValueError);self.assertEqual(sum(sleeps),420);self.assertEqual(len(requests),4)
+        result,sleeps,requests,clock=self.scenario(mode='last-green',timeout=2)
+        self.assertEqual(result['status'],'green');self.assertEqual(sleeps,[])
+
+    def test_successful_retry_after_gates_next_get_with_positive_or_absent_quota(self):
+        for mode in ('successful-retry-positive','successful-retry-absent'):
+            with self.subTest(mode=mode):
+                result,sleeps,requests,clock=self.scenario(mode=mode)
+                self.assertEqual(result['status'],'green');self.assertEqual(sleeps,[5])
+                self.assertEqual(len(requests),4);self.assertEqual(requests[1][1],5)
+                self.assertIn('/actions/runs?',requests[1][0])
+                result,sleeps,requests,clock=self.scenario(mode=mode,timeout=4)
+                self.assertIsInstance(result,TimeoutError);self.assertEqual(sleeps,[]);self.assertEqual(len(requests),1)
