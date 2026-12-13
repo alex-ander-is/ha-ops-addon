@@ -947,3 +947,26 @@ stop only the owned PID, then repeat its command with `--native-startup-resume`;
 the root, local Git and completed journal are reused, with no fixture reseeding.
 Preserve roots until evidence/restart checks finish, then remove only owned
 fixture roots and stop owned processes. No live HA or `/root/.ssh` is accessed.
+
+## Isolated CM6 draft prototype
+
+`ha-ops/tests/test_cm6_prototype.py` executes the real native-Git candidate diff,
+strict fixture identity/schema/body/resource limits, syntax-only HA-tag parsing,
+production 404/pre-read refusal, no command-claim/no-effect boundaries and the
+Node session contract. `ha-ops/frontend/test/cm6-prototype.test.mjs` directly tests
+CM6 native history, mixed-source/range mapping, manual-overlap refusal, exact byte
+policy and late-response fencing. Use the existing primary-GID owned TMPDIR and
+`dev/test_runner.py`; no live HA or network listener is required for these cases.
+The focused shared boundary matrix adds `test_client_contract.py` and the existing
+native UI rollback source-extraction cases. Build both frontend entries with npm.
+
+Render the actual isolated App through Shared MCP at its printed ingress URL plus
+`#cm6-prototype`. `ha-ops/tests/browser/cm6-prototype.mjs` is a `browser_run_code`
+function, never a direct Playwright/CDP runner. It checks actual Vaadin acceptance,
+native Undo/Redo across a snapshot switch, full replacement Cancel, native-Git
+review, stacked layout at 360/390/430/1200 CSS px and absence of browser errors.
+Record light/dark, linked/independent wheel/keyboard/touch-anchor evidence and
+representative/large/wrapped timing measurements separately. The owner closes its
+MCP tabs and harness process/root after preserving evidence. The manual physical
+Android/iOS/Companion matrix and explicit qualification block are in
+`docs/cm6-prototype.md`. Desktop emulation cannot clear that block.

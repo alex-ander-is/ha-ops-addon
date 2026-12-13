@@ -774,6 +774,16 @@ class DevHarnessContext(app_context.AppContext):
         self.harness_controller.record_ws_replay()
 
     def dev_harness_handle_get(self, route, parsed):
+        if route == "/__dev_harness__/cm6-snapshot":
+            from urllib.parse import parse_qs
+            import cm6_fixture
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            try:
+                if set(query) - {'case'} or any(len(v) != 1 for v in query.values()):
+                    raise ValueError('Exact fixed fixture query required.')
+                return cm6_fixture.snapshot(query.get('case', ['representative'])[0])
+            except (ValueError, TypeError) as exc:
+                return dict(ok=False, status=400, message=str(exc))
         if route == "/__dev_harness__/diagnostics":
             payload = self.harness_controller.diagnostics(self)
             payload["supervisor_calls"] = [
@@ -847,6 +857,13 @@ class DevHarnessContext(app_context.AppContext):
             supervisor_calls=calls, forbidden_calls=[call for call in calls if call.get("forbidden") or call["method"] != "GET"])
 
     def dev_harness_handle_post(self, route, body):
+        if route == "/__dev_harness__/cm6-review":
+            import cm6_fixture
+            try:
+                return cm6_fixture.review(body)
+            except Exception as exc:
+                # No operation was attempted: this is an ordinary retryable read failure.
+                return dict(ok=False, status=400, message=str(exc)[:500])
         if route == "/__dev_harness__/prewrite-refusal-scenario":
             return self.seed_changed_registry_prewrite_refusal(_first(body, "mode") or "both")
         if route == "/__dev_harness__/backup-policy":

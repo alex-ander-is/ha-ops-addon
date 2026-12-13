@@ -874,9 +874,9 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = ("/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
+POST_ENDPOINTS = ("/__dev_harness__/cm6-review", "/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",
@@ -1086,6 +1086,17 @@ def create_handler(ctx):
                 self.end_headers()
                 self.wfile.write(json.dumps({"ok": True}).encode())
                 return
+            if parsed.path.endswith("/assets/cm6-prototype.js"):
+                if getattr(ctx, 'dev_harness_enabled', False):
+                    asset = Path(__file__).parent / 'static' / 'cm6-prototype.js'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/javascript; charset=utf-8')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(asset.read_bytes())
+                else:
+                    self.send_json(dict(ok=False, message='Not found'), status=404)
+                return
             if parsed.path.endswith("/assets/ha-ops.js") or parsed.path.endswith("/assets/ha-ops.css"):
                 filename = "ha-ops.css" if parsed.path.endswith(".css") else "ha-ops.js"
                 asset = Path(__file__).parent / "static" / filename
@@ -1217,6 +1228,54 @@ def create_handler(ctx):
                     result=read_apply_logs(ctx,value)
                     self.send_json(result,status=200 if result['ok'] else 409)
                 except (ValueError,TypeError,direct_access.Refused):self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
+                return
+            if route == "/__dev_harness__/cm6-review":
+                # Fence this exact fixture route before the generic unbounded body reader.
+                if getattr(ctx, "dev_harness_handle_post", None) is None:
+                    self.send_json(dict(ok=False, message="Not found"), status=404)
+                    return
+                lengths = self.headers.get_all('Content-Length', [])
+                try:
+                    if (len(lengths) != 1 or not 1 <= len(lengths[0]) <= 6 or not lengths[0].isascii() or not lengths[0].isdigit()
+                            or not 0 < int(lengths[0]) <= 400000
+                            or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0] != 'application/json'
+                            or parsed.query):
+                        raise ValueError('Exact bounded JSON review request required.')
+                    def unique_fields(pairs):
+                        value = {}
+                        for key, item in pairs:
+                            if key in value:
+                                raise ValueError('Duplicate review field.')
+                            value[key] = item
+                        return value
+                    connection = getattr(self, 'connection', None)
+                    old_timeout = connection.gettimeout() if connection is not None else None
+                    try:
+                        deadline = time.monotonic() + 3.0
+                        raw = bytearray()
+                        read_chunk = getattr(self.rfile, 'read1', self.rfile.read)
+                        while len(raw) < int(lengths[0]):
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError('Draft body deadline exceeded')
+                            if connection is not None:
+                                connection.settimeout(remaining)
+                            chunk = read_chunk(min(65536, int(lengths[0]) - len(raw)))
+                            if not chunk:
+                                break
+                            raw.extend(chunk)
+                    finally:
+                        if connection is not None:
+                            connection.settimeout(old_timeout)
+                    if len(raw) != int(lengths[0]):
+                        raise ValueError('Incomplete review body.')
+                    body = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+                    result = ctx.dev_harness_handle_post(route, body)
+                    self.send_json(result, status=200 if result.get('ok') else int(result.get('status', 400)))
+                except (ValueError, TypeError, UnicodeError, RecursionError, OSError):
+                    self.close_connection = True
+                    self.send_json(dict(ok=False, message='Invalid bounded draft review request.'), status=400)
                 return
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length else b""

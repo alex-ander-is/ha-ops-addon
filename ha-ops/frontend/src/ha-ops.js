@@ -2906,4 +2906,27 @@ class HaOpsApp extends LitElement {
     this.requestUpdate();
   }
 }
-customElements.define("ha-ops-app", HaOpsApp);
+// Defer normal App startup only for the explicit, bounded fixture capability probe.
+// A successful prototype never opens a native-workflow WebSocket.
+if (location.hash !== '#cm6-prototype') {
+  customElements.define('ha-ops-app', HaOpsApp);
+} else {
+  const base = new URL(location.href);
+  base.hash = ''; base.search = '';
+  if (!base.pathname.endsWith('/')) base.pathname += '/';
+  const controller = new AbortController();
+  let timer;
+  const load = async () => {
+    const response = await fetch(new URL('__dev_harness__/cm6-snapshot', base), {cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw Error('Fixture unavailable');
+    const snapshot = await response.json();
+    if (snapshot.capability !== 'cm6-fixture-v1') throw Error('Fixture unavailable');
+    const module = await import(new URL('assets/cm6-prototype.js', base).href);
+    return {module,snapshot};
+  };
+  Promise.race([load(), new Promise((_,reject) => {
+    timer = setTimeout(() => {controller.abort();reject(Error('Fixture timeout'));},5000);
+  })]).then(({module,snapshot}) => module.openPrototype(snapshot,base))
+    .catch(() => customElements.define('ha-ops-app',HaOpsApp))
+    .finally(() => clearTimeout(timer));
+}

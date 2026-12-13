@@ -318,7 +318,7 @@ def _rollback_js(body):
     source=SOURCE.read_text()
     selector=source[source.index('function nativeRollbackReceipt('):source.index('const CLEANUP_RECOVERY_ACTIVE')]
     component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
-    app=source[source.index('class HaOpsApp extends'):source.index('customElements.define("ha-ops-app"')]
+    app=source[source.index('class HaOpsApp extends'):source.index('// Defer normal App startup')]
     setup="""
 const assert=require('node:assert/strict');
 class LitElement {requestUpdate(){} connectedCallback(){} disconnectedCallback(){}}
