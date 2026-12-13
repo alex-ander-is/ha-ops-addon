@@ -95,19 +95,17 @@ the local-only exception.
 - Commit App changes with a behavior-focused subject after local verification.
   Release tooling, instructions, hooks, and tests alone need no App version bump.
   A local implementation request ends with the verified implementation commit.
-- For an authorized release, use `./publish-release branch` to publish the
-  implementation on main at the verified `origin`. Wait for all applicable CI
-  checks on that exact SHA and ref.
-- Classify the release from the actual change: major for incompatible behavior,
-  minor for compatible functionality, and patch for compatible fixes or
-  maintenance. Run `./release --kind major|minor|patch` from the green main tip.
-  Confirm to create a separate commit with only the config version, changelog
-  entry, and the release classification and impact trailers. Preserve previous
-  changelog sections. Skip patch numbers reserved by local tags.
-- Publish the metadata commit with `./publish-release branch` and wait for CI
-  on its exact SHA. Run `./publish-release tag` to publish the annotated plain
-  version tag separately. It targets the green, published metadata commit.
-  Confirm the remote target and wait for all applicable tag-triggered checks.
+- For ordinary reviewed task delivery, `./publish-release branch` remains the
+  guarded main publication tool and does not request an App release.
+- For an authorized complete release, prepare the reviewed structured intent
+  with exact implementation/review/scope, classification (major/minor/patch),
+  impact and English notes. Run `./release --intent FILE` from clean main.
+  The existing complete runner owns implementation/metadata/tag CI, Release,
+  Latest and cleanup; success requires its complete receipt.
+- `./release metadata-only --kind major|minor|patch` and explicit
+  `./publish-release branch|tag|resume` are low-level maintenance interfaces,
+  not the normal complete release sequence. They retain the same locks and
+  phase guards. Never treat prepared metadata or a tag alone as completion.
 - Follow `git-commit-discipline` for monitoring and remediation. The repository
   pre-push hook must be active. Use the repository publisher for release pushes.
   Never move an existing tag or force-push without explicit approval. Release

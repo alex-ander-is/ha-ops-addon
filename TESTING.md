@@ -111,28 +111,21 @@ Git/config fixtures and fake Supervisor calls, never a live HA installation.
 
 ## Release publication gates
 
-Enable the repository hook with `git config core.hooksPath .githooks`. Publish
-the implementation on main with `./publish-release branch`. Both required jobs in the primary GitHub Actions workflow
-must pass for that main SHA before preparing the metadata commit with
-`./release --kind major|minor|patch`. Publish the metadata with the same branch
-command, wait for both required test jobs again, and run `./publish-release tag`. Verify
-the remote tag target and the complete tag workflow including its publisher before closing the release.
+Enable the repository hook with `git config core.hooksPath .githooks`.
+The canonical authorized release command is `./release --intent FILE`, using
+the mandatory reviewed structured classification, impact and notes described
+in `docs/release-runner.md`. It drives all existing phases; only a complete
+receipt confirms implementation/metadata/tag CI, Release/Latest and cleanup.
 
-Managed publication now waits for the target-source CI profile for the exact full ref and verifies
-the remote again before success. Each workflow emits the exact run-name
-`HA Ops CI | ${{ github.ref }}`; REST `head_sha` independently identifies the
-commit. Annotated tag object ID and peeled commit are independently verified.
-Queued/missing checks wait; red/API-unavailable checks block. Run links appear
-when status changes; identical polls remain quiet.
+Ordinary task delivery remains `./publish-release branch`. Explicit maintenance
+uses `./release metadata-only --kind major|minor|patch` and the low-level
+`./publish-release branch|tag|resume` commands with unchanged safeguards.
+These are not a recommended replacement for the complete release command.
 
-```sh
-./publish-release branch --timeout 600 --poll 10
-./publish-release resume --timeout 300
-# Only after inspecting a confirmed not-published attempt:
-./publish-release branch --retry --timeout 600
-# After separate interactive ./release and metadata branch/CI:
-./publish-release tag --timeout 600
-```
+Managed publication verifies the target-source profile for the exact full ref,
+current attempt, remote annotated object and peeled commit. Missing/pending
+checks wait and red/API-unknown checks block. Existing branch/tag verification
+and recovery tests remain applicable below the thin primary wrapper.
 
 A mode-0700 per-worktree Git directory stores one bounded local checkpoint,
 serialized by a kernel lock. Transport uses the saved immutable commit/annotation object as source. Managed

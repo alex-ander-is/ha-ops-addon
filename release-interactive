@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-[[ "${1:-}" == --owned-lock-fd && -n "${2:-}" ]] || { echo "Use ./release to own the shared publication lock" >&2; exit 1; }
+[[ "${1:-}" == --owned-lock-fd && -n "${2:-}" ]] || { echo "Use ./release metadata-only to own the shared publication lock" >&2; exit 1; }
 lock_fd="$2"
 shift 2
 python3 -B release-orchestrator.py legacy-lock-guard "$lock_fd"
@@ -16,9 +16,10 @@ die() {
 
 usage() {
   cat <<'EOF'
-Usage: ./release --kind major|minor|patch [version]
-       ./release -h|--help
+Usage: ./release metadata-only --kind major|minor|patch [version]
+       ./release metadata-only -h|--help
 
+Maintenance only: prepare metadata, without completing release publication.
 Prepare an HA Ops release from the current config.yaml version. The release
 type is mandatory: major is an incompatible change (X++), minor is new or
 changed functionality (Y++), and patch is a compatible fix or maintenance

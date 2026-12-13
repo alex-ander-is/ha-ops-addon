@@ -471,7 +471,7 @@ def test_shared_lock_and_legacy_entrypoints_cannot_interleave(release_fixture):
     try:
         assert process.stdout.readline().strip() == 'locked'
         with pytest.raises(BlockingIOError): runner.run(path)
-        for command in (['./publish-release', 'branch'], ['./release', '--kind', 'patch']):
+        for command in (['./publish-release', 'branch'], ['./release', 'metadata-only', '--kind', 'patch']):
             result = subprocess.run(command, cwd=root, text=True, capture_output=True, timeout=5)
             assert result.returncode != 0
         assert control['pushes'] == []

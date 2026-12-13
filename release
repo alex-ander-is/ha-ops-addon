@@ -1,4 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-exec python3 -B release-orchestrator.py legacy-release "$@"
+usage() {
+  cat <<'EOF'
+Usage: ./release --intent FILE [complete runner options]
+       ./release metadata-only --kind major|minor|patch [version]
+
+The default completes an authorized release through the existing guarded runner.
+Supply the reviewed structured intent with classification, impact and notes.
+Success requires its complete receipt, including CI, Release/Latest and cleanup.
+
+metadata-only is explicit maintenance: it prepares metadata and does not complete
+publication. Advanced status/inspect/rebind remain available via ./release-runner.
+EOF
+}
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  metadata-only) shift; exec python3 -B release-orchestrator.py legacy-release "$@" ;;
+  ''|--kind|--kind=*) usage >&2; exit 2 ;;
+esac
+exec ./release-runner run "$@"

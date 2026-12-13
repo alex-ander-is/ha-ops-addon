@@ -25,7 +25,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "ha-ops").mkdir()
         (self.repo / "ha-ops/config.yaml").write_text('version: "0.11.0"\n')
         (self.repo / "ha-ops/CHANGELOG.md").write_text("# Changelog\n\n## 0.11.0\n\n- Previous release.\n")
-        for name in ("release", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py", "release-recovery.py"):
+        for name in ("release", "release-runner", "release-interactive", "release-metadata.py", "release-orchestrator.py", "publish-release", "release-policy.py", "release-ci.py", "release-proof.py", "release-publication.py", "release-github.py", "release-recovery.py"):
             shutil.copy2(ROOT / name, self.repo / name)
         hooks = self.repo / ".githooks"
         hooks.mkdir()
@@ -78,11 +78,66 @@ class ReleaseScriptTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_help_describes_classification_and_no_publish_option(self):
-        result = run(["./release", "--help"], self.repo)
+        result = run(["./release", "metadata-only", "--help"], self.repo)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--kind major|minor|patch [version]", result.stdout)
         self.assertIn("N leaves release files staged", result.stdout)
         self.assertIn("./publish-release", result.stdout)
+
+    def test_primary_release_help_and_invalid_inputs_have_no_effects_or_prompts(self):
+        head=run(['git','rev-parse','HEAD'],self.repo).stdout
+        original=[(self.repo/p).read_bytes() for p in ('ha-ops/config.yaml','ha-ops/CHANGELOG.md')]
+        bad=self.bin/'invalid intent.json';bad.write_text('{"kind":"patch"}')
+        cases=[[],['--kind','patch'],['--unknown'],['--intent'],['--intent',str(bad)],['--intent',str(self.bin/'missing.json')]]
+        for args in cases:
+            with self.subTest(args=args):
+                result=self.script(['./release',*args],input='Maintenance\n- Must never be read.\n.\ny\n')
+                self.assertNotEqual(result.returncode,0)
+                self.assertNotIn('Release impact',result.stdout)
+                self.assertEqual(run(['git','rev-parse','HEAD'],self.repo).stdout,head)
+                self.assertEqual(run(['git','status','--porcelain'],self.repo).stdout,'')
+                self.assertFalse((self.repo/'.git/ha-ops-publication').exists())
+                self.assertEqual([(self.repo/p).read_bytes() for p in ('ha-ops/config.yaml','ha-ops/CHANGELOG.md')],original)
+        help_result=run(['./release','--help'],self.repo)
+        self.assertEqual(help_result.returncode,0)
+        self.assertIn('./release --intent FILE',help_result.stdout)
+        self.assertIn('metadata-only',help_result.stdout)
+        self.assertIn('does not complete',help_result.stdout)
+        self.assertFalse((self.repo/'.git/ha-ops-publication').exists())
+
+    def test_action_inapplicable_arguments_refuse_valid_intent_before_storage(self):
+        import json
+        head=run(['git','rev-parse','HEAD'],self.repo).stdout.strip()
+        intent=dict(schema=1,kind='patch',impact='Compatible maintenance',notes='- Complete compatible maintenance safely.',
+                    implementation_sha=head,review='.codex-audit/runs/cli/state.json',scope=['release'],
+                    context='Valid CLI schema no-effect refusal',owned_branches=[])
+        target=self.bin/'valid intent.json';target.write_text(json.dumps(intent))
+        cases=[['./release','unexpected-word','--intent',str(target)],
+               ['./release-runner','rebind','unexpected-word','--intent',str(target),'--from-digest','a'*64],
+               ['./release','--intent',str(target),'--from-digest','a'*64],
+               ['./release-runner','rebind','--intent',str(target),'--from-digest','a'*64,'--retry-effect','tag'],
+               ['./release-runner','status','--retry-effect','tag'],
+               ['./release-runner','inspect','--from-digest','a'*64]]
+        original=[(self.repo/p).read_bytes() for p in ('ha-ops/config.yaml','ha-ops/CHANGELOG.md')]
+        for args in cases:
+            with self.subTest(args=args):
+                result=self.script(args,input='Maintenance\n- Must not execute.\n.\ny\n')
+                self.assertNotEqual(result.returncode,0)
+                self.assertTrue('unexpected positional' in result.stdout or 'only valid' in result.stdout,result.stdout+result.stderr)
+                self.assertEqual(run(['git','rev-parse','HEAD'],self.repo).stdout.strip(),head)
+                self.assertEqual(run(['git','status','--porcelain'],self.repo).stdout,'')
+                self.assertFalse((self.repo/'.git/ha-ops-publication').exists())
+                self.assertEqual([(self.repo/p).read_bytes() for p in ('ha-ops/config.yaml','ha-ops/CHANGELOG.md')],original)
+
+    def test_primary_release_forwards_literal_argv_context_and_exit_once(self):
+        log=self.bin/'dispatch.jsonl'
+        (self.bin/'python3').write_text('#!'+sys.executable+'\nimport json,os,sys\nwith open('+repr(str(log))+',"a") as f:f.write(json.dumps({"args":sys.argv[1:],"cwd":os.getcwd(),"context":os.environ.get("HA_OPS_PUBLISH_CONTEXT")})+"\\n")\nraise SystemExit(23)\n')
+        args=['--intent','path with spaces/$literal.json','--timeout','17','--poll','2','--retry-effect','tag']
+        result=run(['./release',*args],self.repo,env=self.env)
+        self.assertEqual(result.returncode,23)
+        import json
+        rows=[json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(rows,[{'args':['-B','release-orchestrator.py','run',*args],'cwd':str(self.repo),'context':str(self.repo)}])
 
     def test_each_release_kind_computes_one_expected_increment(self):
         for kind, expected in (("major", "1.0.0"), ("minor", "0.12.0"), ("patch", "0.11.1")):
@@ -93,7 +148,7 @@ class ReleaseScriptTests(unittest.TestCase):
 
     def test_major_release_from_zero_series_prepares_one_dot_zero(self):
         result = self.script(
-            ["./release", "--kind", "major", "1.0.0"],
+            ["./release", "metadata-only", "--kind", "major", "1.0.0"],
             input="Break old API\n- Replace the old API.\n.\nN\n",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -104,7 +159,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "rev-list", "--count", "HEAD"], self.repo).stdout.strip(), "1")
 
     def test_empty_changelog_restores_release_files_before_confirmation(self):
-        result = self.script(["./release", "--kind", "patch"], input="Internal maintenance\n.\n")
+        result = self.script(["./release", "metadata-only", "--kind", "patch"], input="Internal maintenance\n.\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changelog needs at least one list item", result.stderr)
         self.assertEqual((self.repo / "ha-ops/config.yaml").read_text(), 'version: "0.11.0"\n')
@@ -117,7 +172,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "commit", "-m", "Malformed test fixture"], self.repo).returncode, 0)
 
         result = self.script(
-            ["./release", "--kind", "patch"],
+            ["./release", "metadata-only", "--kind", "patch"],
             input="Internal maintenance\n- Tighten release checks.\n.\n",
         )
 
@@ -128,13 +183,13 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
 
     def test_explicit_version_must_match_kind(self):
-        result = self.script(["./release", "--kind", "patch", "0.12.0"])
+        result = self.script(["./release", "metadata-only", "--kind", "patch", "0.12.0"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("patch release from 0.11.0 must be 0.11.1", result.stderr)
 
     def test_metadata_preparation_requires_green_published_implementation(self):
         self.env["CI_GREEN"] = "no"
-        blocked = self.script(["./release", "--kind", "patch"])
+        blocked = self.script(["./release", "metadata-only", "--kind", "patch"])
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("CI not verified", blocked.stderr)
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
@@ -145,7 +200,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.repo / "unrelated").write_text("Unrelated staged content.\n")
         run(["git", "add", "unrelated"], self.repo)
 
-        result = self.script(["./release", "--kind", "patch", "0.11.2"],
+        result = self.script(["./release", "metadata-only", "--kind", "patch", "0.11.2"],
                              input="Fix publication order\n- Gate the tag on CI.\n.\ny\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         committed = run(["git", "diff", "--name-only", "HEAD^", "HEAD"], self.repo)
@@ -156,7 +211,7 @@ class ReleaseScriptTests(unittest.TestCase):
 
     def test_publisher_separates_refs_and_waits_for_green_metadata(self):
         original = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
-        result = self.script(["./release", "--kind", "patch"],
+        result = self.script(["./release", "metadata-only", "--kind", "patch"],
                              input="Fix publication order\n- Gate the tag on CI.\n.\ny\n")
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -333,7 +388,7 @@ class PublisherProofTests(unittest.TestCase):
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertEqual(len(self.hook_log.read_text().splitlines()), 2)
         self.assertEqual(len(self.counter.read_text().splitlines()), 2)
-        prepared = self.script(['./release', '--kind', 'patch'],
+        prepared = self.script(['./release', 'metadata-only', '--kind', 'patch'],
                                input='Release proof fixture\n- Exercise local evidence.\n.\ny\n')
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
         metadata = self.script(['./publish-release', 'branch'])
@@ -398,7 +453,7 @@ class PublisherProofTests(unittest.TestCase):
 
     def test_concurrent_tag_replacement_refuses_captured_annotation(self):
         self.assertEqual(self.script(['./publish-release','branch']).returncode,0)
-        prepared=self.script(['./release','--kind','patch'],input='Correction fixture\n- Retain exact object.\n.\ny\n')
+        prepared=self.script(['./release','metadata-only','--kind','patch'],input='Correction fixture\n- Retain exact object.\n.\ny\n')
         self.assertEqual(prepared.returncode,0,prepared.stderr)
         self.assertEqual(self.script(['./publish-release','branch']).returncode,0)
         self.env['MUTATE_SOURCE']='tag'

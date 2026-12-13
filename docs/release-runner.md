@@ -1,9 +1,9 @@
 # Complete release delivery
 
-`./release-runner run --intent FILE` drives the approved release sequence over
+`./release --intent FILE` drives the approved release sequence over
 the existing publisher, policy, CI and GitHub Release helpers. It never installs
 the App or changes Home Assistant. The CI-owned GitHub workflow remains the only
-Release creator. Existing `./release`, `./publish-release branch|tag` and the
+Release creator. Explicit `./release metadata-only`, `./publish-release branch|tag` and the
 observation-only `./publish-release resume` remain available; an active runner
 owns their shared lock and blocks competing mutation commands.
 
@@ -64,7 +64,7 @@ refs block completion; remote deletion uses an exact expected-old lease and
 local deletion uses Git's expected-old compare-and-swap.
 
 ```sh
-./release-runner run --intent .git/release-intent.json --timeout 1200 --poll 10
+./release --intent .git/release-intent.json --timeout 1200 --poll 10
 ./release-runner status
 ./release-runner inspect
 ```
@@ -92,7 +92,7 @@ push, metadata commit, tag or Release creation. Changed intent/review identity
 is refused. A confirmed unpublished phase requires a deliberate named retry:
 
 ```sh
-./release-runner run --intent .git/release-intent.json --retry-effect implementation
+./release --intent .git/release-intent.json --retry-effect implementation
 ```
 
 The other retry names are `metadata-publication` and `tag`. Inspect the saved
@@ -128,7 +128,7 @@ from the offline status command, then perform the supported transition:
 ```sh
 ./release-runner status
 ./release-runner rebind --intent .git/release-intent-successor.json --from-digest ORIGINAL_COORDINATOR_SHA256
-./release-runner run --intent .git/release-intent-successor.json
+./release --intent .git/release-intent-successor.json
 ```
 
 Rebind verifies both reviews and descendant ancestry, rejects unknown fields,

@@ -40,15 +40,19 @@ functionality, or `patch` for a compatible fix or maintenance. This rule also
 applies while the App is below `1.0`: an incompatible `0.Y.Z` release becomes
 `1.0.0`. The history of `0.10.x` patch tags is not a version-selection rule.
 
-1. Commit the implementation and run `./publish-release branch` from main.
-   Wait for both required test jobs in the primary GitHub Actions workflow on that commit to pass.
-2. Run `./release --kind minor` (or the appropriate kind). Enter the impact
-   reason and changelog. Confirm to commit just the version and changelog with
-   the `Release-Type` and `Release-Impact` trailers.
-3. Run `./publish-release branch` again and wait for both required jobs on the
-   metadata commit to pass.
-4. Run `./publish-release tag` to publish the annotated tag on that exact
-   commit. Verify the tag and wait for the complete tag workflow and publisher.
+Commit and independently review the implementation. For an authorized release,
+prepare the structured intent described in [the runner guide](docs/release-runner.md)
+with exact review/scope, classification, impact and English notes, then run:
+
+```sh
+./release --intent .git/release-intent.json
+```
+
+The existing complete runner handles implementation and metadata publication,
+CI, annotated tag, Release/Latest and cleanup. Require its complete receipt.
+Ordinary task delivery still uses `./publish-release branch`. Explicit
+`./release metadata-only --kind patch` and phase publication commands are
+maintenance tools; prepared metadata alone does not complete a release.
 
 See [release publication gates](./TESTING.md#release-publication-gates) for
 hook setup and verification.

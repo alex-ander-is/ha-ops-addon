@@ -829,6 +829,12 @@ def main(argv=None):
     parser.add_argument('refs', nargs='*')
     args = parser.parse_args(argv)
     try:
+        if args.action in ('run', 'rebind') and args.refs:
+            raise Blocked('unexpected positional arguments for ' + args.action)
+        if args.from_digest is not None and args.action != 'rebind':
+            raise Blocked('--from-digest is only valid for rebind')
+        if args.retry_effect is not None and args.action != 'run':
+            raise Blocked('--retry-effect is only valid for run')
         if args.action == 'legacy-lock-guard':
             p = publication.Publication(args.timeout, args.poll)
             if len(args.refs) != 1: raise Blocked('internal release engine needs the owned shared lock')
@@ -855,6 +861,7 @@ def main(argv=None):
         if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.poll)): raise Blocked('positive finite budgets required')
         if args.action == 'rebind':
             print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest), sort_keys=True)); return 0
+        validate_intent(read_json(args.intent))
         receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
         print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
     except Pending as error:
