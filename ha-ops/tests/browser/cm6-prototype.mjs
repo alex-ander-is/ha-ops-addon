@@ -19,6 +19,127 @@ async (page) => {
     },undefined,{timeout:5000});
     return host.evaluate(el=>{const box=el.proposed.scrollDOM.getBoundingClientRect();return {pageStrip:el.proposed.scrollDOM.getBoundingClientRect().left,horizontalOverflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,height:el.proposed.scrollDOM.clientHeight,max:el.proposed.scrollDOM.scrollHeight-el.proposed.scrollDOM.clientHeight,rows:[...el.proposed.dom.querySelectorAll('.paired-row')].map(row=>({key:row.dataset.rowKey,top:row.getBoundingClientRect().top-box.top,height:row.getBoundingClientRect().height})).filter(row=>row.top+row.height>0&&row.top<box.height)};});
   };
+  const singleMinus = async page=>{
+  await page.setViewportSize({width:1200,height:1000});
+  const host=page.locator("ha-ops-cm6-prototype");
+  await host.locator("#proposed .paired-row").first().waitFor();
+  const includes=host.locator('[data-pane-header="source"] [data-action="transfer"]');
+  const returns=host.locator('[data-pane-header="result"] [data-action="transfer"]');
+  const revision=()=>host.evaluate(el=>el.session.revision);
+  const settle=()=>host.evaluate(async el=>{await el.updateComplete;for(let i=0;i<5;i++)await new Promise(r=>requestAnimationFrame(r));});
+  const check=(test,message)=>{if(!test)throw Error(message);};
+  const base=await host.evaluate(el=>el.session.targetText);
+  const light=base.replace("light: off","light: on");
+  const withoutObsolete=base.replace("obsolete: remove me\n","");
+  const both=light.replace("obsolete: remove me\n","");
+  const reset=async()=>{
+    await host.getByRole("button",{name:"Reset Diff",exact:true}).click();
+    await page.getByRole("alertdialog",{name:"Reset Diff?"}).getByRole("button",{name:"Reset Diff",exact:true}).click();
+    await settle();
+  };
+  const transfer=async key=>{
+    await host.locator('#proposed [data-row-key="'+key+'"] [data-row-text]').click();
+    const before=await revision();
+    await includes.click({timeout:3000});
+    await page.waitForFunction(old=>document.querySelector("ha-ops-cm6-prototype").session.revision>old,before,{timeout:4000});
+    await settle();
+  };
+  const near=()=>host.evaluate(el=>{
+    const kinds=(id)=>[...el.shadowRoot.querySelectorAll('#'+id+' .paired-row')].filter(row=>{
+      const line=Number(row.dataset.targetLine);
+      return line>=15&&line<=19||!line&&Number(row.dataset.boundary)>=15&&Number(row.dataset.boundary)<=19;
+    }).map(row=>({key:row.dataset.rowKey,kind:row.dataset.rowKind,text:row.querySelector('[data-row-text]')?.textContent,sign:row.querySelector('.paired-sign')?.textContent}));
+    return {proposed:kinds("proposed"),included:kinds("included"),text:el.session.state.doc.toString()};
+  });
+  const result=[];
+  try{
+    for(const lightFirst of [true,false]){
+      if(lightFirst)await transfer("t:4");
+      await transfer("t:17");
+      const observed=await near();
+      const colors=rows=>rows.filter(r=>["removed","added"].includes(r.kind));
+      const actual=colors(observed.included);
+      check(actual.length===1&&actual[0].kind==="removed"&&actual[0].text==="obsolete: remove me",JSON.stringify(actual));
+      check(observed.included.some(r=>r.key==="t:16"&&r.kind==="neutral"&&r.text==="context_12: unchanged"),"Unchanged line 16 must remain neutral.");
+      check(colors(observed.proposed).length===0,"Proposed must not display the deletion again.");
+      check(await returns.isEnabled(),"Transferred deletion must be selected and reversible.");
+      check(observed.text===(lightFirst?both:withoutObsolete),"Transferred bytes differ.");
+      await returns.click();await settle();
+      check((await near()).text===(lightFirst?light:base),"Inverse must preserve unrelated text and edits.");
+      await host.getByRole("button",{name:"Undo",exact:true}).click();await settle();
+      check((await near()).text===(lightFirst?both:withoutObsolete),"Native Undo of inverse must restore deletion.");
+      await host.getByRole("button",{name:"Redo",exact:true}).click();await settle();
+      check((await near()).text===(lightFirst?light:base),"Native Redo of inverse must preserve unrelated changes.");
+      result.push({lightFirst,shown:actual,neutralContext:true,proposedHunkCleared:true,inverseUndoRedo:true});
+      await reset();
+    }
+    await transfer("t:17");await transfer("t:4");
+    const reversed=await near();
+    check(reversed.text===both,"Reverse order did not produce the same exact draft.");
+    check(reversed.included.filter(r=>["removed","added"].includes(r.kind)).length===1,"Reverse order changed the displayed deletion.");
+    return {ok:true,result,reversedOrderExact:true};
+  }finally{if(await host.evaluate(el=>el.session.dirty))await reset();}
+};
+  const singlePlus = async page=>{
+  const host=page.locator("ha-ops-cm6-prototype");
+  await host.locator("#proposed .paired-row").first().waitFor();
+  const pick=host.locator('[data-pane-header="source"] [data-action="transfer"]'), back=host.locator('[data-pane-header="result"] [data-action="transfer"]');
+  const included=host.locator('#included [data-row-kind="added"] [data-row-text]').filter({hasText:"new_helper: included addition"});
+  const added=host.locator('#proposed [data-row-key="b:25:0"] [data-row-text]');
+  const check=(test,msg)=>{if(!test)throw Error(msg);};
+  const settle=()=>host.evaluate(async el=>{await el.updateComplete;for(let i=0;i<5;i++)await new Promise(r=>requestAnimationFrame(r));});
+  const reset=async()=>{await host.getByRole("button",{name:"Reset Diff",exact:true}).click();await page.getByRole("alertdialog",{name:"Reset Diff?"}).getByRole("button",{name:"Reset Diff",exact:true}).click();await settle();};
+  const attach=()=>host.evaluate(el=>{
+    const scroller=view=>{
+      const rect=view.scrollDOM.getBoundingClientRect();
+      const bounds=n=>{const r=n.getBoundingClientRect();return [r.top-rect.top,r.bottom-rect.top];};
+      const clipped=([top,end])=>top<rect.height-1&&end>1;
+      const rows=[...view.contentDOM.querySelectorAll(".paired-row")].map(n=>({key:n.dataset.rowKey,kind:n.dataset.rowKind,plus:n.querySelector("[data-row-text]")?.textContent,...Object.fromEntries(["y","end"].map((k,i)=>[k,bounds(n)[i]]))})).filter(n=>clipped([n.y,n.end]));
+      const gaps=[...view.contentDOM.querySelectorAll(".cm-gap")].map(bounds).filter(clipped);
+      return {y:view.scrollDOM.scrollTop,gaps,rows};
+    };
+    const originalViews=[el.proposed,el.included];
+    const snapshot=()=>({viewsRetained:el.proposed===originalViews[0]&&el.included===originalViews[1],proposed:scroller(el.proposed),included:scroller(el.included),textHasInsertion:el.session.state.doc.toString().includes("new_helper: included addition")});
+    const frames=[snapshot()];el._singlePlusFrames=frames;
+    el.shadowRoot.querySelector('[data-pane-header="source"] [data-action="transfer"]').addEventListener("click",()=>{
+      queueMicrotask(()=>frames.push(snapshot()));
+      requestAnimationFrame(()=>{frames.push(snapshot());requestAnimationFrame(()=>frames.push(snapshot()));});
+    },{once:true});
+  });
+  const result=[];
+  try{
+    for(const width of [1100,390])for(const offset of [398,420]){
+      await page.setViewportSize({width,height:1000});
+      await host.evaluate((el,y)=>el.proposed.scrollDOM.scrollTop=y,offset);await settle();
+      await added.click({timeout:3000});await settle();
+      await attach();
+      await pick.click();await settle();
+      await included.waitFor({timeout:3000});
+      check(await back.isEnabled(),"Transferred insertion must remain reversible.");
+      const frames=await host.evaluate(el=>el._singlePlusFrames);
+      const before=frames[0], paints=frames.slice(2);
+      check(paints.length===2,JSON.stringify(frames));
+      for(const frame of paints){
+        const {proposed,included}=frame;
+        const pack={width,offset,proposed:proposed.rows.map(r=>r.key),included:included.rows.map(r=>r.key),gaps:[proposed.gaps,included.gaps]};
+        check(frame.textHasInsertion,"Draft missing the insertion.");
+        check(frame.viewsRetained,"Compatible transfer must retain both native views.");
+        check(!proposed.gaps.length&&!included.gaps.length,"Visible blank spacer after transfer: "+JSON.stringify(pack));
+        check(proposed.rows.map(r=>r.key).join()===included.rows.map(r=>r.key).join(),"Panels disagree in first rendered frames: "+JSON.stringify(pack));
+        const positives=included.rows.filter(r=>r.kind==="added");
+        check(positives.length===1&&positives[0].plus==="new_helper: included addition","Expected one visible insertion: "+JSON.stringify(pack));
+        check(!proposed.rows.some(r=>r.kind==="added"),"Accepted insertion still visible in Proposed: "+JSON.stringify(pack));
+        check(included.rows[0].key===before.included.rows[0].key,"Moving the block changed visible context.");
+      }
+      result.push({width,offset,insertion:paints[0].included.rows.find(r=>r.kind==="added"),visible:paints.map(f=>[f.proposed.rows.length,f.included.rows.length]),gaps:paints.map(f=>[f.proposed.gaps.length,f.included.gaps.length])});
+      await back.click();await settle();
+      check(!await host.evaluate(el=>el.session.state.doc.toString().includes("new_helper: included addition")),"Returning the insertion must restore exact baseline.");
+      await reset();
+    }
+    return {ok:true,result};
+  }finally{if(await host.evaluate(el=>el.session.dirty))await reset();}
+};
+  const stableTransfer={minus:await singleMinus(page),plus:await singlePlus(page)};
   const evidence=[];
   for(const width of [390,1200,390]){
     await page.setViewportSize({width,height:900});evidence.push({width,phase:'resize',...await settled()});
@@ -28,6 +149,24 @@ async (page) => {
       evidence.push({width,kind,fraction,...await settled()});
     }
   }
+  // Measuring a wrapped row in one unlinked pane must update both native maps.
+  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();
+  await mode('Independent scrolling; Linked scrolling is off.');
+  await host.evaluate(el=>{
+    el.included.scrollDOM.scrollTop=93;
+    el.included.scrollDOM.dispatchEvent(new Event('scroll'));
+    el.proposed.scrollDOM.scrollTop=el.proposed.scrollDOM.scrollHeight;
+    el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForFunction(()=>{
+    const el=document.querySelector('ha-ops-cm6-prototype');
+    const a=el.proposed.scrollDOM,b=el.included.scrollDOM;
+    return Math.abs(a.scrollHeight-a.clientHeight-(b.scrollHeight-b.clientHeight))<1.5&&a.scrollTop>500&&Math.abs(b.scrollTop-93)<1;
+  },undefined,{timeout:5000});
+  evidence.push(await host.evaluate(el=>({phase:'unlinked asymmetric wrapped EOF',proposed:el.proposed.scrollDOM.scrollTop,included:el.included.scrollDOM.scrollTop,maxima:[el.proposed,el.included].map(view=>view.scrollDOM.scrollHeight-view.scrollDOM.clientHeight)})));
+  check(await host.evaluate(el=>Math.abs(el.included.scrollDOM.scrollTop-93)<1),'Measuring the other pane preserves the independent Included anchor.');
+  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();
+  await mode('Linked by shared target rows.');await settled();
   await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
   await host.locator('#edit .cm-editor').waitFor({state:'visible'});
   await mode('Independent scrolling while editing the result.');
@@ -42,7 +181,7 @@ async (page) => {
   await settled();await host.getByRole('button',{name:'To Proposed',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Inverse restores exact bytes.');await settled();
   await host.getByRole('button',{name:'Undo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Native Undo retains transfer semantics.');
   await host.getByRole('button',{name:'Redo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Native Redo restores exact target result.');
-  check(evidence.every(sample=>sample.pageStrip>=24&&!sample.horizontalOverflow),'Left page-scroll strip and horizontal containment remain.');
+  check(evidence.filter(sample=>sample.pageStrip!==undefined).every(sample=>sample.pageStrip>=24&&!sample.horizontalOverflow),'Left page-scroll strip and horizontal containment remain.');
   // Retain the established real Reload/conflict/Reset/Review route regression.
   const currentIndex=await host.evaluate(el=>el.presentations.source.model.findIndex(block=>block.key===el.selected.source));
   for(let index=0;index<currentIndex;index++)await host.locator('[data-pane-header="source"] [data-action="previous"]').click();
@@ -59,5 +198,5 @@ async (page) => {
   await host.getByRole('button',{name:'Reset Diff',exact:true}).click();dialog=page.getByRole('alertdialog',{name:'Reset Diff?'});await dialog.getByRole('button',{name:'Reset Diff',exact:true}).click();
   check(await host.evaluate(el=>el.session.state.doc.toString()===el.session.target),'Reset uses newest target pair.');
   await host.getByRole('button',{name:'Review draft',exact:true}).click();await page.waitForFunction(()=>document.querySelector('ha-ops-cm6-prototype')?.reviewResult?.noop===true,undefined,{timeout:5000});
-  return {ok:true,evidence,physicalMobile:'BLOCKED'};
+  return {ok:true,evidence,stableTransfer,physicalMobile:'BLOCKED'};
 }

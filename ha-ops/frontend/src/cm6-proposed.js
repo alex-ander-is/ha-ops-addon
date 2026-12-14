@@ -2,20 +2,85 @@ import { Chunk } from "@codemirror/merge";
 import { Text } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import { DraftSession, decodeText, serialize, makeState } from "./cm6-session.js";
-function changes(a, b) {
-  const chunks = Chunk.build(Text.of(a.split("\n")), Text.of(b.split("\n")), { scanLimit: 1e4, timeout: 30 });
-  const out = chunks.flatMap((c, index) => {
-    if (!c.precise) throw Error("Imprecise comparison; conflict preserves the draft.");
-    return c.changes.map((x2) => ({ from: c.fromA + x2.fromA, to: c.fromA + x2.toA, start: c.fromB + x2.fromB, end: c.fromB + x2.toB, chunk: index, insert: b.slice(c.fromB + x2.fromB, c.fromB + x2.toB) }));
-  });
+function codePointBoundary(text, position2) {
+  if (position2 <= 0 || position2 >= text.length) return true;
+  const before = text.charCodeAt(position2 - 1), after = text.charCodeAt(position2);
+  return !(before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343);
+}
+function certifyChanges(a, b, edits) {
   let x = 0, y = 0;
-  for (const c of out) {
-    if (![c.from, c.to, c.start, c.end].every(Number.isInteger) || c.from < x || c.start < y || c.to < c.from || c.end < c.start || c.to > a.length || c.end > b.length || a.slice(x, c.from) !== b.slice(y, c.start)) throw Error("Uncertifiable comparison.");
-    x = c.to;
-    y = c.end;
+  const pieces = [];
+  for (const change of edits) {
+    const { from, to, start, end } = change;
+    if (![from, to, start, end].every(Number.isInteger) || from < x || start < y || to < from || end < start || to > a.length || end > b.length || ![from, to].every((position2) => codePointBoundary(a, position2)) || ![start, end].every((position2) => codePointBoundary(b, position2)) || a.slice(x, from) !== b.slice(y, start) || change.insert !== b.slice(start, end)) throw Error("Uncertifiable comparison.");
+    pieces.push(a.slice(x, from), change.insert);
+    x = to;
+    y = end;
   }
   if (a.slice(x) !== b.slice(y)) throw Error("Uncertifiable comparison tail.");
-  return out;
+  pieces.push(a.slice(x));
+  if (pieces.join("") !== b) throw Error("Comparison does not reconstruct the exact result.");
+}
+function lineStart(text, position2) {
+  return position2 === 0 || text[position2 - 1] === "\n";
+}
+function actualLineStarts(text) {
+  const starts = [0];
+  for (let position2 = 0; position2 < text.length; position2++) if (text[position2] === "\n") starts.push(position2 + 1);
+  return starts;
+}
+function firstLineStart(starts, position2) {
+  let lo = 0, hi = starts.length;
+  while (lo < hi) {
+    const middle = lo + hi >> 1;
+    if (starts[middle] < position2) lo = middle + 1;
+    else hi = middle;
+  }
+  return starts[lo];
+}
+function normalizeLineSplices(a, b, native) {
+  certifyChanges(a, b, native);
+  const normalized = native.map((change) => ({ ...change })), startsA = actualLineStarts(a), startsB = actualLineStarts(b);
+  for (let index = 0; index < native.length; index++) {
+    const change = native[index], difference = change.to - change.from - (change.end - change.start);
+    if (!difference) continue;
+    let candidate;
+    if (difference > 0) {
+      const from = firstLineStart(startsA, change.from);
+      if (from === void 0) continue;
+      const start = change.start + from - change.from;
+      candidate = { ...change, from, to: from + difference, start, end: start };
+    } else {
+      const start = firstLineStart(startsB, change.start);
+      if (start === void 0) continue;
+      const from = change.from + start - change.start;
+      candidate = { ...change, from, to: from, start, end: start - difference };
+    }
+    if (candidate.to > a.length || candidate.end > b.length || candidate.from < 0 || candidate.start < 0 || ![candidate.from, candidate.to].every((position2) => codePointBoundary(a, position2)) || ![candidate.start, candidate.end].every((position2) => codePointBoundary(b, position2)) || !lineStart(a, candidate.from) || !lineStart(a, candidate.to) || !lineStart(b, candidate.start) || !lineStart(b, candidate.end)) continue;
+    const previous = native[index - 1], next = native[index + 1];
+    if (previous && (candidate.from < previous.to || candidate.start < previous.end)) continue;
+    if (next && (candidate.to > next.from || candidate.end > next.start || candidate.to === next.from && next.from === next.to || candidate.end === next.start && next.start === next.end)) continue;
+    candidate.insert = b.slice(candidate.start, candidate.end);
+    const rightA = Math.max(change.to, candidate.to), rightB = change.end + rightA - change.to;
+    if (rightB > b.length || a.slice(change.from, candidate.from) !== b.slice(change.start, candidate.start) || a.slice(change.to, rightA) !== b.slice(change.end, rightB)) continue;
+    const expected = b.slice(change.start, rightB);
+    if (change.insert + a.slice(change.to, rightA) !== expected || a.slice(change.from, candidate.from) + candidate.insert + a.slice(candidate.to, rightA) !== expected) continue;
+    normalized[index] = candidate;
+  }
+  try {
+    certifyChanges(a, b, normalized);
+    return normalized;
+  } catch {
+    return native.map((change) => ({ ...change }));
+  }
+}
+function changes(a, b) {
+  const chunks = Chunk.build(Text.of(a.split("\n")), Text.of(b.split("\n")), { scanLimit: 1e4, timeout: 30 });
+  const native = chunks.flatMap((chunk, index) => {
+    if (!chunk.precise) throw Error("Imprecise comparison; conflict preserves the draft.");
+    return chunk.changes.map((change) => ({ from: chunk.fromA + change.fromA, to: chunk.fromA + change.toA, start: chunk.fromB + change.fromB, end: chunk.fromB + change.toB, chunk: index, insert: b.slice(chunk.fromB + change.fromB, chunk.fromB + change.toB) }));
+  });
+  return normalizeLineSplices(a, b, native);
 }
 const touches = (a, b) => a.from <= b.to && a.to >= b.from;
 const same = (a, b) => a.from === b.from && a.to === b.to && a.insert === b.insert;
@@ -169,5 +234,6 @@ class ProposedSession extends DraftSession {
 }
 export {
   ProposedSession,
-  changes
+  changes,
+  normalizeLineSplices
 };

@@ -55,7 +55,7 @@ let seed=17;const random=n=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)%n;
 for(let i=0;i<1200;i++){const text=()=>Array.from({length:random(12)},()=>['a','b','😀','repeat',''][random(5)]).join('\n')+(random(2)?'\n':'');const H=text(),G=text(),s=make(H,G);for(let j=0;j<40&&s.chunks.length;j++)apply(s,s.acceptChunk(0));assert.equal(serialize(s.state),H);}
 
 // Proposed/Included domain behavior uses the same native state and history.
-const {ProposedSession,changes}=await import('../src/cm6-proposed.js');
+const {ProposedSession,changes,normalizeLineSplices}=await import('../src/cm6-proposed.js');
 const pair=(S,T,id='base',direction='ha-to-git')=>({...snapshot(direction==='ha-to-git'?S:T,direction==='ha-to-git'?T:S),identity:id,case:'universal',path:'universal.yaml',metadata_policy:'regular UTF-8 text only; content only; no attributes or parent changes'});
 const S='light: on\ncontext: unchanged\n\nname: new\nmanual: base\n',T='light: off\ncontext: unchanged\n\nname: old\nmanual: base\n';
 for(const direction of ['ha-to-git','git-to-ha']){
@@ -153,3 +153,47 @@ selectBlock.call(control,'stale missing block');assert.equal(control.active,'B')
 // A second leading FEFF is literal file content after the transport BOM is decoded.
 const literalBom=new ProposedSession(pair('\ufeff\ufeffvalue: new\n','\ufeff\ufeffvalue: old\n'));
 const literalBefore=serialize(literalBom.state),literalPlan=display(literalBom);assert.ok(literalBom.targetText.startsWith('\ufeff'));assert.equal(realText(literalPlan,'source'),literalBom.proposedText);assert.equal(realText(literalPlan,'result'),literalBom.state.doc.toString());assert.equal(serialize(literalBom.state),literalBefore);assert.ok(literalBefore.startsWith('\ufeff\ufeff'));
+// Shared native-splice certificates stabilize line identity without touching R.
+const rawSplice=(a,from,to,start,end,b)=>({from,to,start,end,insert:b.slice(start,end),chunk:0});
+const normalizeCase=(a,b,native)=>{const copy=JSON.stringify(native),normalized=normalizeLineSplices(a,b,native);assert.equal(JSON.stringify(native),copy);assert.equal([...normalized].reverse().reduce((text,c)=>text.slice(0,c.from)+c.insert+text.slice(c.to),a),b);assert.deepEqual(normalizeLineSplices(a,b,normalized),normalized);return normalized;};
+const deleteA='before\nremove: yes\nafter\n',deleteB='before\nafter\n',deleteStart=deleteA.indexOf('\nremove');
+const normalizedDelete=normalizeCase(deleteA,deleteB,[rawSplice(deleteA,deleteStart,deleteA.indexOf('\nafter'),deleteStart,deleteStart,deleteB)]);assert.equal(normalizedDelete[0].from,deleteA.indexOf('remove:'));assert.equal(deleteA.slice(normalizedDelete[0].from,normalizedDelete[0].to),'remove: yes\n');
+const normalizedInsert=normalizeCase(deleteB,deleteA,[rawSplice(deleteB,deleteStart,deleteStart,deleteStart,deleteA.indexOf('\nafter'),deleteA)]);assert.equal(normalizedInsert[0].insert,'remove: yes\n');
+for(const [a,b]of [['a\nlast','a'],['a','a\nlast'],['only',''],['','only'],['\n\nx\n','\nx\n'],['\nx\n','\n\nx\n'],['a😀b\n','a😃b\n']]){const normalized=changes(a,b);assert.equal([...normalized].reverse().reduce((text,c)=>text.slice(0,c.from)+c.insert+text.slice(c.to),a),b);if((a==='a\nlast'&&b==='a')||(a==='a'&&b==='a\nlast'))assert.equal(normalized[0].from,1);}
+assert.throws(()=>normalizeLineSplices('x','y',[{from:0,to:1,start:0,end:1,insert:'wrong',chunk:0}]),/Uncertifiable/);
+const suffixTarget='heading: Off\na_unique_key: xx\nb_unique_key: dog\nremove_key: g\nc_unique_key:  log\nd_unique_key: dog\nfinish: retained\n';
+for(const direction of ['ha-to-git','git-to-ha'])for(const order of [[0,1],[1,0]]){
+ const s=new ProposedSession(pair(suffixTarget.replace('Off','On').replace('remove_key: g\n',''),suffixTarget,'suffix',direction),direction),original=s.proposedBlocks;
+ for(const index of order)apply(s,s.moveBlock('source',original[index].key,s.token()));assert.equal(serialize(s.state),s.sourceRaw);assert.equal(s.proposed.length,0);assert.ok(s.includedBlocks.every(block=>!block.blocked));const plan=display(s),marked=plan.rows.filter(row=>row.boundary>=2&&['removed','added'].includes(row.result.status));assert.equal(marked.length,1);assert.equal(marked[0].result.text,'remove_key: g');
+ const deletion=s.includedBlocks.find(block=>block.parts.some(part=>s.targetText.slice(part.from,part.to).includes('remove_key:')));const before=serialize(s.state);apply(s,s.moveBlock('result',deletion.key,s.token()));assert.ok(serialize(s.state).includes('heading: On'));undo(target(s));assert.equal(serialize(s.state),before);redo(target(s));assert.notEqual(serialize(s.state),before);
+}
+// Pytest supplies the current universal fixture to avoid duplicating its layout.
+const fixtureInput=process.argv.includes('--universal-fixture')?readFileSync(0,'utf8').trim():'';
+if(fixtureInput){
+ const fixture=JSON.parse(fixtureInput),permutations=items=>items.length?items.flatMap((item,index)=>permutations([...items.slice(0,index),...items.slice(index+1)]).map(rest=>[item,...rest])):[[]];
+ const compose=(text,blocks)=>blocks.flatMap(block=>block.parts).sort((a,b)=>b.from-a.from).reduce((out,part)=>out.slice(0,part.from)+part.insert+out.slice(part.to),text);
+ let orders=0;for(const direction of ['ha-to-git','git-to-ha'])for(const order of permutations([0,1,2,3])){
+  const s=new ProposedSession(fixture,direction),canonical=s.proposedBlocks,accepted=[];assert.equal(canonical.length,4);
+  const verify=()=>{assert.equal(s.state.doc.toString(),compose(s.targetText,accepted.map(index=>canonical[index])));assert.equal(s.proposedBlocks.length,4-accepted.length);assert.equal(s.includedBlocks.length,accepted.length);assert.ok([...s.proposedBlocks,...s.includedBlocks].every(block=>!block.blocked));const rows=display(s);for(const text of ['context_12: unchanged','context_20: unchanged','context_21: unchanged'])for(const kind of ['source','result'])assert.deepEqual(rows.rows.filter(row=>row[kind].text===text).map(row=>row[kind].status),['neutral']);};
+  for(const index of order){apply(s,s.moveBlock('source',canonical[index].key,s.token()));accepted.push(index);verify();}assert.equal(serialize(s.state),s.sourceRaw);
+  for(const index of order){const original=canonical[index],inverse=s.includedBlocks.find(block=>block.parts.length===original.parts.length&&block.parts.every((part,i)=>part.from===original.parts[i].from&&part.to===original.parts[i].to&&part.insert===original.parts[i].insert));assert.ok(inverse);apply(s,s.moveBlock('result',inverse.key,s.token()));accepted.splice(accepted.indexOf(index),1);verify();}assert.equal(serialize(s.state),s.target);orders++;
+ }assert.equal(orders,48);
+}
+
+// Geometry invalidation is limited to shared height changes, not transfer refresh.
+const resetGeometry=uiMethod('resetProjectionGeometry()','rebuildOffsets()');
+const nativeViews={source:{setState(state){this.state=state;}},result:{setState(state){this.state=state;}}};
+for(const view of Object.values(nativeViews))view.scrollDOM={scrollTop:93};
+const geometry={presentations:Object.fromEntries(Object.entries(nativeViews).map(([kind,view])=>[kind,{view}])),expectedScroll:{},projectionState:kind=>({kind})};
+resetGeometry.call(geometry);
+assert.equal(geometry.presentations.source.view,nativeViews.source);assert.equal(geometry.presentations.result.view,nativeViews.result);
+assert.deepEqual(geometry.expectedScroll,{source:93,result:93});assert.equal(nativeViews.source.state.kind,'source');assert.equal(nativeViews.result.state.kind,'result');
+// A stale RAF callback cannot clear the handle owned by a newer generation.
+const queueMeasure=uiMethod('queueMeasure()','selectBlock(key)'),priorRAF=globalThis.requestAnimationFrame;
+try{
+ const callbacks=[];globalThis.requestAnimationFrame=callback=>(callbacks.push(callback),callbacks.length);
+ const owner={viewGeneration:1,measureFrame:0,measurePass:3,proposed:{},included:{},editing:false};
+ queueMeasure.call(owner);assert.equal(owner.measureFrame,1);
+ owner.viewGeneration=2;owner.measureFrame=0;queueMeasure.call(owner);assert.equal(owner.measureFrame,2);
+ callbacks[0]();assert.equal(owner.measureFrame,2);callbacks[1]();assert.equal(owner.measureFrame,0);
+}finally{globalThis.requestAnimationFrame=priorRAF;}

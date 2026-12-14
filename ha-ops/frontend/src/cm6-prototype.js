@@ -105,7 +105,10 @@ class CM6Prototype extends LitElement {
     }
   }
   refresh() {
-    const anchors = { source: this.captureAnchor("source"), result: this.captureAnchor("result") }, anchor = anchors[this.lastScrolled];
+    const anchors = { source: this.captureAnchor("source"), result: this.captureAnchor("result") };
+    const previous = this.plan, previousHeights = this.heights, previousIntrinsic = this.intrinsic;
+    const oldViews = { source: this.proposed, result: this.included };
+    const effectiveWidth = this.proposed?.scrollDOM.clientWidth || this.renderRoot.querySelector("#proposed")?.clientWidth || 390;
     this.reviewResult = null;
     this.stale = !!this.session.conflict;
     this.viewGeneration++;
@@ -113,10 +116,9 @@ class CM6Prototype extends LitElement {
     this.rowObserver?.disconnect();
     for (const [element, name, handler] of this.scrollListeners || []) element.removeEventListener(name, handler);
     cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = 0;
     cancelAnimationFrame(this.measureFrame);
-    this.proposed?.destroy();
-    this.included?.destroy();
-    this.presentations = {};
+    this.measureFrame = 0;
     this.comparisonError = "";
     let sourceBlocks = [], resultBlocks = [], source = this.session.targetText;
     try {
@@ -133,28 +135,55 @@ class CM6Prototype extends LitElement {
       const selected = model.find((block) => block.key === this.selected[kind]);
       this.selected[kind] = selected?.key || model[0]?.key || "";
     }
-    const currentActive = [...sourceBlocks, ...resultBlocks].find((block) => block.key === this.active);
-    this.active = currentActive?.key || this.selected.source || this.selected.result || "";
-    const width = this.renderRoot.host.clientWidth || 390;
-    this.heights = estimateHeights(this.plan.rows, width);
-    this.rebuildOffsets();
+    const active = [...sourceBlocks, ...resultBlocks].find((block) => block.key === this.active);
+    this.active = active?.key || this.selected.source || this.selected.result || "";
+    // Reuse is safe only when every placeholder and target identity agrees.
+    const compatible = !!oldViews.source && !!oldViews.result && previous?.displayDoc === this.plan.displayDoc && previous.rows.length === this.plan.rows.length && previous.rows.every((row, index) => row.key === this.plan.rows[index].key);
+    const estimated = estimateHeights(this.plan.rows, effectiveWidth);
     this.intrinsic = { source: [], result: [] };
+    this.heights = this.plan.rows.map((row, index) => {
+      if (!compatible) return estimated[index];
+      const old = previous.rows[index];
+      for (const kind of ["source", "result"]) {
+        const other = kind === "source" ? "result" : "source";
+        if (row[kind].text === old[kind].text) this.intrinsic[kind][index] = previousIntrinsic?.[kind]?.[index];
+        else if (row[kind].text === old[other].text) this.intrinsic[kind][index] = previousIntrinsic?.[other]?.[index];
+      }
+      const samePair = row.source.text === old.source.text && row.result.text === old.result.text || row.source.text === old.result.text && row.result.text === old.source.text;
+      return samePair ? previousHeights[index] : Math.max(previousHeights[index], estimated[index]);
+    });
+    this.rebuildOffsets();
     this.measurePass = 0;
-    const make = (name, kind, model) => {
-      const view = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#" + name), state: this.projectionState(kind) });
-      this.presentations[kind] = { view, model: this.comparisonError ? [] : model };
-      return view;
-    };
-    this.proposed = make("proposed", "source", sourceBlocks);
-    this.included = make("included", "result", resultBlocks);
-    for (const [kind, view] of [["source", this.proposed], ["result", this.included]]) {
-      view.scrollDOM.tabIndex = 0;
-      view.scrollDOM.setAttribute("aria-label", kind === "source" ? "Proposed code" : "Included code");
+    this.expectedScroll ??= {};
+    this.presentations = {};
+    this.initialScrollTargets = {};
+    const models = { source: this.comparisonError ? [] : sourceBlocks, result: this.comparisonError ? [] : resultBlocks };
+    if (compatible) {
+      this.proposed = oldViews.source;
+      this.included = oldViews.result;
+      for (const kind of ["source", "result"]) this.presentations[kind] = { view: oldViews[kind], model: models[kind] };
+      this.updateRows();
+    } else {
+      oldViews.source?.destroy();
+      oldViews.result?.destroy();
+      for (const [kind, name] of [["source", "proposed"], ["result", "included"]]) {
+        const anchor = this.linked && !this.editing ? anchors[this.lastScrolled] : anchors[kind];
+        const row = resolveAnchor(this.plan.rows, anchor);
+        const view = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#" + name), state: this.projectionState(kind), scrollTo: EditorView.scrollIntoView(row * 2, { y: "start", yMargin: 0 }) });
+        this.presentations[kind] = { view, model: models[kind] };
+        this.initialScrollTargets[kind] = Math.max(0, Math.min(view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight, (this.offsets[row] || 0) + view.documentPadding.top));
+        if (kind === "source") this.proposed = view;
+        else this.included = view;
+      }
     }
     this.scrollListeners = [];
-    this.expectedScroll = {};
-    for (const [kind, view] of [["source", this.proposed], ["result", this.included]]) {
+    for (const [kind, { view }] of Object.entries(this.presentations)) {
+      view.scrollDOM.tabIndex = 0;
+      view.scrollDOM.setAttribute("aria-label", kind === "source" ? "Proposed code" : "Included code");
+      this.expectedScroll[kind] = view.scrollDOM.scrollTop;
       const intent = () => {
+        this.userIntentEpoch = (this.userIntentEpoch || 0) + 1;
+        delete this.initialScrollTargets[kind];
         this.expectedScroll[kind] = null;
         this.lastScrolled = kind;
         this.pendingAnchor = null;
@@ -167,6 +196,10 @@ class CM6Prototype extends LitElement {
           this.expectedScroll[kind] = null;
           return;
         }
+        const initial = this.initialScrollTargets[kind];
+        delete this.initialScrollTargets[kind];
+        if (initial !== void 0 && Math.abs(view.scrollDOM.scrollTop - initial) < 1) return;
+        this.userIntentEpoch = (this.userIntentEpoch || 0) + 1;
         this.expectedScroll[kind] = null;
         this.lastScrolled = kind;
         this.pendingAnchor = null;
@@ -175,20 +208,29 @@ class CM6Prototype extends LitElement {
         if (this.linked && !this.editing) this.linkScroll(kind);
         this.queueMeasure();
       };
-      for (const [name, handler] of [["scroll", scroll], ["wheel", intent], ["touchstart", intent], ["keydown", intent]]) {
+      for (const [name, handler] of [["scroll", scroll], ["wheel", intent], ["touchstart", intent], ["pointerdown", intent], ["keydown", intent]]) {
         view.scrollDOM.addEventListener(name, handler, { passive: true });
         this.scrollListeners.push([view.scrollDOM, name, handler]);
       }
     }
-    this.layoutWidth = width;
+    this.layoutWidth = this.renderRoot.host.clientWidth || 390;
     this.rowObserver = new ResizeObserver(() => {
-      if (generation !== this.viewGeneration) return;
-      const next = this.renderRoot.host.clientWidth;
-      if (Math.abs(next - this.layoutWidth) > 0.5) this.resetRowLayout(next);
+      if (generation === this.viewGeneration) {
+        const width = this.renderRoot.host.clientWidth;
+        if (Math.abs(width - this.layoutWidth) > 0.5) this.resetRowLayout(width);
+      }
     });
     this.rowObserver.observe(this.renderRoot.host);
-    this.pendingAnchor = anchor;
+    this.pendingAnchor = anchors[this.lastScrolled];
     this.pendingIndependent = anchors;
+    if (!compatible) {
+      const epoch = this.userIntentEpoch || 0;
+      for (const { view } of Object.values(this.presentations)) view.requestMeasure({ read: () => null, write: () => {
+        if (generation !== this.viewGeneration || epoch !== (this.userIntentEpoch || 0)) return;
+        if (this.linked && !this.editing) this.restoreAnchor(anchors[this.lastScrolled]);
+        else for (const kind of ["source", "result"]) this.restoreAnchor(anchors[kind], kind);
+      } });
+    }
     this.queueMeasure();
     if (this.editing) this.mountEditor();
     this.requestUpdate();
@@ -207,14 +249,19 @@ class CM6Prototype extends LitElement {
     this.intrinsic = { source: [], result: [] };
     this.heights = estimateHeights(this.plan.rows, width);
     this.rebuildOffsets();
-    for (const [kind, { view }] of Object.entries(this.presentations)) {
-      view.setState(this.projectionState(kind));
-      this.expectedScroll[kind] = view.scrollDOM.scrollTop;
-    }
+    this.resetProjectionGeometry();
     this.pendingAnchor = anchors[this.lastScrolled];
     this.pendingIndependent = anchors;
     this.measurePass = 0;
     this.queueMeasure();
+  }
+  resetProjectionGeometry() {
+    // Native height maps also cache offscreen widget measurements. Clear both
+    // only when shared heights actually change; ordinary transfers retain views.
+    for (const [kind, { view }] of Object.entries(this.presentations)) {
+      view.setState(this.projectionState(kind));
+      this.expectedScroll[kind] = view.scrollDOM.scrollTop;
+    }
   }
   rebuildOffsets() {
     this.offsets = [];
@@ -231,8 +278,8 @@ class CM6Prototype extends LitElement {
   queueMeasure() {
     if (this.measureFrame || !this.proposed || !this.included || this.editing) return;
     const generation = this.viewGeneration;
-    this.measureFrame = requestAnimationFrame(() => {
-      this.measureFrame = 0;
+    const ticket = requestAnimationFrame(() => {
+      if (this.measureFrame === ticket) this.measureFrame = 0;
       if (generation !== this.viewGeneration || this.measurePass >= 3) return;
       this.measurePass++;
       const observations = { source: /* @__PURE__ */ new Map(), result: /* @__PURE__ */ new Map() };
@@ -253,10 +300,7 @@ class CM6Prototype extends LitElement {
       }
       if (changed) {
         this.rebuildOffsets();
-        for (const [kind, { view }] of Object.entries(this.presentations)) {
-          view.setState(this.projectionState(kind));
-          this.expectedScroll[kind] = view.scrollDOM.scrollTop;
-        }
+        this.resetProjectionGeometry();
       }
       if (!this.linked && !this.editing) {
         for (const kind of ["source", "result"]) this.restoreAnchor(independent[kind], kind);
@@ -265,6 +309,7 @@ class CM6Prototype extends LitElement {
       this.pendingIndependent = null;
       if (changed) this.queueMeasure();
     });
+    this.measureFrame = ticket;
   }
   selectBlock(key) {
     let kind;
@@ -482,8 +527,11 @@ class CM6Prototype extends LitElement {
     this.requests.cancel();
     this.generation++;
     cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = 0;
     cancelAnimationFrame(this.releaseScrollFrame);
+    this.releaseScrollFrame = 0;
     cancelAnimationFrame(this.measureFrame);
+    this.measureFrame = 0;
     this.rowObserver?.disconnect();
     this.viewGeneration++;
     for (const [element, name, handler] of this.scrollListeners || []) element.removeEventListener(name, handler);

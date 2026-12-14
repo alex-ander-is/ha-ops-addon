@@ -162,7 +162,7 @@ def test_native_git_timeout_output_failure_and_cleanup(tmp_path, monkeypatch):
 def test_node_session_contract():
     import subprocess
     script = Path(__file__).resolve().parents[1] / 'frontend/test/cm6-prototype.test.mjs'
-    subprocess.run(['node', str(script)], check=True, timeout=30)
+    subprocess.run(['node', str(script), '--universal-fixture'], input=json.dumps(cm6.snapshot('universal')), text=True, check=True, timeout=30)
 
 
 def test_prototype_tokens_never_authorize_native_http_or_ws_commands(save_fixture):
