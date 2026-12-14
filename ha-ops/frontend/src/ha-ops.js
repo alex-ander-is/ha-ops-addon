@@ -2917,7 +2917,7 @@ if (location.hash !== '#cm6-prototype') {
   const controller = new AbortController();
   let timer;
   const load = async () => {
-    const response = await fetch(new URL('__dev_harness__/cm6-snapshot', base), {cache:'no-store',signal:controller.signal});
+    const response = await fetch(new URL('__dev_harness__/cm6-snapshot?case=universal', base), {cache:'no-store',signal:controller.signal});
     if (!response.ok) throw Error('Fixture unavailable');
     const snapshot = await response.json();
     if (snapshot.capability !== 'cm6-fixture-v1') throw Error('Fixture unavailable');

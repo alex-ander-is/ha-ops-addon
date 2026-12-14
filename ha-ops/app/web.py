@@ -874,9 +874,9 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
-POST_ENDPOINTS = ("/__dev_harness__/cm6-review", "/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
+POST_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-review", "/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
     "/generate-key",
     "/clear-display-state",
@@ -1229,7 +1229,7 @@ def create_handler(ctx):
                     self.send_json(result,status=200 if result['ok'] else 409)
                 except (ValueError,TypeError,direct_access.Refused):self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
                 return
-            if route == "/__dev_harness__/cm6-review":
+            if route in {"/__dev_harness__/cm6-review", "/__dev_harness__/cm6-scenario"}:
                 # Fence this exact fixture route before the generic unbounded body reader.
                 if getattr(ctx, "dev_harness_handle_post", None) is None:
                     self.send_json(dict(ok=False, message="Not found"), status=404)
@@ -1237,7 +1237,7 @@ def create_handler(ctx):
                 lengths = self.headers.get_all('Content-Length', [])
                 try:
                     if (len(lengths) != 1 or not 1 <= len(lengths[0]) <= 6 or not lengths[0].isascii() or not lengths[0].isdigit()
-                            or not 0 < int(lengths[0]) <= 400000
+                            or not 0 < int(lengths[0]) <= (2048 if route.endswith('cm6-scenario') else 400000)
                             or self.headers.get('Transfer-Encoding')
                             or self.headers.get('Content-Type', '').split(';')[0] != 'application/json'
                             or parsed.query):

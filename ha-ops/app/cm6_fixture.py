@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import threading
 from pathlib import Path
 
 MAX_BYTES = 65536
@@ -40,6 +41,11 @@ def text_policy(value):
 
 
 def snapshot(case='representative'):
+    if case == 'universal':
+        g = 'title: Home configuration\nkeep: target-only\n\nlight: off\n' + ''.join(f'context_{i}: unchanged\n' for i in range(1, 13)) + 'obsolete: remove me\n' + ''.join(f'context_{i}: unchanged\n' for i in range(13, 29)) + 'name: Old room\n' + ''.join(f'context_{i}: unchanged\n' for i in range(29, 37)) + 'message: "Привет 😀"\nwrapped: ' + 'one bounded wrapped line ' * 12 + '\n'
+        h = g.replace('light: off', 'light: on').replace('obsolete: remove me\n', '').replace('name: Old room', 'name: New room').replace('context_20: unchanged\n', 'context_20: unchanged\nnew_helper: included addition\n')
+        identity = hashlib.sha256(json.dumps([case, 'universal.yaml', h, g, POLICY], ensure_ascii=False).encode()).hexdigest()
+        return dict(ok=True, capability='cm6-fixture-v1', identity=identity, case=case, path='universal.yaml', H=h, G=g, metadata_policy=POLICY, max_bytes=MAX_BYTES, max_lines=MAX_LINES)
     if case not in {'representative', 'large', 'wrapped', 'crlf', 'bom', 'empty', 'json'}:
         raise ValueError('Unknown fixed synthetic fixture. No filesystem paths are accepted.')
     count = 180 if case == 'representative' else 2000 if case == 'large' else 60
@@ -65,6 +71,42 @@ def snapshot(case='representative'):
     identity = hashlib.sha256(json.dumps([case, path, h, g, POLICY], ensure_ascii=False).encode()).hexdigest()
     return dict(ok=True, capability='cm6-fixture-v1', identity=identity, case=case, path=path, H=h, G=g,
                 metadata_policy=POLICY, max_bytes=MAX_BYTES, max_lines=MAX_LINES)
+
+
+class UniversalStore:
+    """One atomic synthetic file pair per owned harness; GET never changes it."""
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.generation = 0
+        self.current = snapshot('universal')
+
+    def read(self):
+        with self.lock:
+            return dict(self.current)
+
+    def mutate(self, body):
+        if not isinstance(body, dict) or set(body) != {'scenario'} or body['scenario'] not in {'baseline', 'independent', 'overlap', 'source-overlap', 'source-disjoint', 'combined'}:
+            raise ValueError('Exact predefined universal scenario required.')
+        with self.lock:
+            fresh = snapshot('universal')
+            mode = body['scenario']
+            if mode in {'independent', 'combined'}:
+                fresh['G'] = fresh['G'].replace('keep: target-only', 'keep: refreshed target')
+            if mode == 'overlap':
+                fresh['G'] = fresh['G'].replace('light: off', 'light: external target')
+            if mode == 'source-overlap':
+                fresh['H'] = fresh['H'].replace('light: on', 'light: newer source')
+            if mode in {'source-disjoint', 'combined'}:
+                fresh['H'] = fresh['H'].replace('Привет', 'Здравствуйте')
+            self.generation += 1
+            fresh['identity'] = hashlib.sha256(json.dumps([fresh['H'], fresh['G'], POLICY, self.generation], ensure_ascii=False).encode()).hexdigest()
+            self.current = fresh
+            return dict(ok=True, identity=fresh['identity'], generation=self.generation)
+
+    def assert_current(self, identity):
+        with self.lock:
+            if self.current['identity'] != identity:
+                raise ValueError('File changed during review; Reload File before reviewing again.')
 
 
 def syntax_check(path, result):
@@ -136,10 +178,12 @@ def native_diff(before, after, *, timeout=DIFF_TIMEOUT, output_limit=MAX_DIFF):
                 raise
 
 
-def review(body):
+def review(body, store=None):
     if not isinstance(body, dict) or set(body) != {'identity', 'case', 'direction', 'revision', 'result'}:
         raise ValueError('Exact reviewed-draft fields are required.')
-    source = snapshot(body['case'])
+    if body['case'] == 'universal' and store is None:
+        raise ValueError('Universal review requires its current harness file.')
+    source = store.read() if body['case'] == 'universal' else snapshot(body['case'])
     if (body['identity'] != source['identity'] or body['direction'] not in DIRECTIONS
             or type(body['revision']) is not int or not 0 <= body['revision'] <= 1000000):
         raise ValueError('Stale or invalid fixture review identity. Refresh explicitly; draft preserved.')
@@ -148,6 +192,8 @@ def review(body):
     target = source['G'] if body['direction'] == 'ha-to-git' else source['H']
     before, _ = text_policy(target)
     noop, diff = native_diff(before, raw)
+    if body['case'] == 'universal':
+        store.assert_current(source['identity'])
     digest = hashlib.sha256(raw).hexdigest()
     binding = [source['identity'], body['direction'], source['path'], POLICY, body['revision'], digest]
     review_id = 'draft-review:' + hashlib.sha256(json.dumps(binding, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()

@@ -198,3 +198,46 @@ def test_body_total_deadline_refuses_even_a_trickling_stream():
         status, raw, req = request(fixture_context(), 'POST', '/__dev_harness__/cm6-review',
             headers=[('Content-Type', 'application/json'), ('Content-Length', '10')], stream=Trickle())
     assert status == 400 and req.close_connection and b'Invalid bounded' in raw
+
+
+def test_universal_store_is_atomic_stable_and_per_instance():
+    first, second = cm6.UniversalStore(), cm6.UniversalStore()
+    initial = first.read()
+    assert first.read() == initial == second.read()
+    first.mutate({'scenario': 'source-overlap'})
+    assert first.read()['identity'] != initial['identity']
+    assert first.read()['G'] == initial['G'] and first.read()['H'] != initial['H']
+    assert second.read() == initial
+    with pytest.raises(ValueError):
+        first.mutate({'scenario': 'overlap', 'path': '/homeassistant/configuration.yaml'})
+
+
+def test_universal_review_requires_current_pair_before_and_after_git(monkeypatch):
+    store = cm6.UniversalStore()
+    initial = store.read()
+    body = dict(identity=initial['identity'], case='universal', direction='ha-to-git', revision=0, result=initial['G'])
+    assert cm6.review(body, store)['noop']
+    native = cm6.native_diff
+    def racing(before, after):
+        result = native(before, after)
+        store.mutate({'scenario': 'independent'})
+        return result
+    monkeypatch.setattr(cm6, 'native_diff', racing)
+    with pytest.raises(ValueError, match='changed during'):
+        cm6.review(body, store)
+    with pytest.raises(ValueError, match='Stale'):
+        cm6.review(body, store)
+
+
+def test_bounded_universal_scenario_route_never_claims_or_reaches_production():
+    ctx = fixture_context()
+    ctx.cm6_fixture_store = cm6.UniversalStore()
+    for prefix in ('', '/api/hassio_ingress/fixture'):
+        path = prefix + '/__dev_harness__/cm6-scenario'
+        raw = json.dumps({'scenario': 'overlap'}).encode()
+        assert request(ctx, 'POST', path, raw)[0] == 200
+        assert request(SimpleNamespace(), 'POST', path, raw)[0] == 404
+        assert request(ctx, 'POST', path, b'{"scenario":"overlap","command_id":"native_apply"}')[0] == 400
+        assert request(ctx, 'POST', path, b'{"scenario":"overlap","scenario":"baseline"}')[0] == 400
+        assert request(ctx, 'POST', path, headers=[('Content-Type','application/json'),('Content-Length','2049')])[0] == 400
+    ctx.claim_command.assert_not_called()

@@ -970,3 +970,17 @@ representative/large/wrapped timing measurements separately. The owner closes it
 MCP tabs and harness process/root after preserving evidence. The manual physical
 Android/iOS/Companion matrix and explicit qualification block are in
 `docs/cm6-prototype.md`. Desktop emulation cannot clear that block.
+
+## Proposed / Included one-file workflow
+
+The current isolated CM6 route uses one universal YAML and two read-only unified
+diffs. Edit result replaces the lower diff, preserving the retained native state.
+The existing Node contract now adds canonical proposal/inverse ownership, grouped
+one-event history, source-only and combined reload conflicts in both directions,
+compatible target rebasing, exact filter-independent rebase seeding, stale actions,
+Reset consent and deferred request ownership. Legacy session/byte/fuzz proofs remain.
+`test_cm6_prototype.py` also checks independent atomic universal stores, stable GET,
+bounded exact scenario mutation and current identity before/after real Git review.
+The Shared-MCP-only browser function now exercises actual local move/inverse,
+source conflict, Cancel/Reset and stacked widths. Owner scenario commands and the
+physical-device block are documented in `docs/cm6-prototype.md`.

@@ -645,6 +645,8 @@ class DevHarnessContext(app_context.AppContext):
             config_dir=Path(root)/"homeassistant", addon_configs_dir=Path(root)/"addon_configs")
         self.dev_harness_root = fixture["root"]
         self.dev_harness_enabled = True
+        import cm6_fixture
+        self.cm6_fixture_store = cm6_fixture.UniversalStore()
         self.fake_supervisor = FakeSupervisor()
         self.harness_controller = HarnessScenarioController()
         self.dev_harness_backend_version = None
@@ -781,7 +783,8 @@ class DevHarnessContext(app_context.AppContext):
             try:
                 if set(query) - {'case'} or any(len(v) != 1 for v in query.values()):
                     raise ValueError('Exact fixed fixture query required.')
-                return cm6_fixture.snapshot(query.get('case', ['representative'])[0])
+                case = query.get('case', ['representative'])[0]
+                return self.cm6_fixture_store.read() if case == 'universal' else cm6_fixture.snapshot(case)
             except (ValueError, TypeError) as exc:
                 return dict(ok=False, status=400, message=str(exc))
         if route == "/__dev_harness__/diagnostics":
@@ -857,10 +860,15 @@ class DevHarnessContext(app_context.AppContext):
             supervisor_calls=calls, forbidden_calls=[call for call in calls if call.get("forbidden") or call["method"] != "GET"])
 
     def dev_harness_handle_post(self, route, body):
+        if route == "/__dev_harness__/cm6-scenario":
+            try:
+                return self.cm6_fixture_store.mutate(body)
+            except (ValueError, TypeError) as exc:
+                return dict(ok=False, status=400, message=str(exc))
         if route == "/__dev_harness__/cm6-review":
             import cm6_fixture
             try:
-                return cm6_fixture.review(body)
+                return cm6_fixture.review(body, getattr(self, 'cm6_fixture_store', None))
             except Exception as exc:
                 # No operation was attempted: this is an ordinary retryable read failure.
                 return dict(ok=False, status=400, message=str(exc)[:500])
