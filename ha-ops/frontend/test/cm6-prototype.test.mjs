@@ -100,17 +100,56 @@ for(const direction of ['ha-to-git','git-to-ha']){
  const empty=new ProposedSession(pair('new: source\ntail: keep\n','tail: keep\n','empty',direction),direction);apply(empty,{changes:{from:0,insert:'manual: keep\n'},userEvent:'input.type'});const retained=serialize(empty.state);empty.reload(pair('new: changed\ntail: keep\n','tail: keep\n','new-empty',direction));assert.ok(empty.conflict);assert.equal(serialize(empty.state),retained);
  const equal=new ProposedSession(pair('x: 1\n','x: 0\n','equal',direction),direction);apply(equal,{changes:{from:3,to:4,insert:'2'},userEvent:'input.type'});const exactState=equal.state;equal.reload(pair('x: 2\n','x: 0\n','equal-new',direction));assert.equal(equal.conflict,'');assert.equal(equal.state,exactState);
 }
-// A→B native focus updates one active range without replacing widgets, text or scroll.
-const {Decoration}=await import('@codemirror/view');const {StateEffect}=await import('@codemirror/state');const activeMark=StateEffect.define();
-const selectBlock=uiMethod('selectBlock(key)','linkScroll(kind)');
-const widgetDOM=eval('({'+sourceUI.slice(sourceUI.indexOf('\n  toDOM()'),sourceUI.indexOf('\n  ignoreEvent()'))+'})').toDOM;
-const virtualNode=()=>{const classes=new Set(),listeners={};return {dataset:{},children:[],classes,listeners,set className(value){classes.clear();for(const name of value.split(' '))if(name)classes.add(name);},classList:{add:name=>classes.add(name),toggle:(name,on)=>on?classes.add(name):classes.delete(name)},addEventListener:(name,fn)=>listeners[name]=fn,append(node){this.children.push(node);}};};
-const priorDocument=globalThis.document;globalThis.document={createElement:()=>virtualNode()};
-try{
- const doc=EditorState.create({doc:'first\nsecond\n'}).doc,boxes=[],deleted=[{node:virtualNode(),position:0},{node:virtualNode(),position:6}];let mutations=0,marks;
- const blockA={key:'A',parts:[{from:0,to:5,insert:'FIRST'}]},blockB={key:'B',parts:[{from:6,to:12,insert:'SECOND'}]};
- const view={state:{doc},scrollDOM:{scrollTop:137},dom:{querySelectorAll:()=>deleted.map(x=>x.node)},posAtDOM:node=>deleted.find(x=>x.node===node).position,dispatch:spec=>{if(spec.changes)mutations++;marks=spec.effects.value;},requestMeasure:request=>request.write(request.read(view))};
- const owner={active:'A',session:{conflict:''},renderRoot:{querySelectorAll:()=>boxes},presentations:{source:{view,model:[blockA,blockB],actual:[{...blockA.parts[0],start:0,end:5},{...blockB.parts[0],start:6,end:12}]}},selectBlock(key){return selectBlock.call(this,key);}};
- const boxA=widgetDOM.call({owner,kind:'source',block:blockA}),boxB=widgetDOM.call({owner,kind:'source',block:blockB});boxes.push(boxA,boxB);const buttonA=boxA.children[0],buttonB=boxB.children[0];
- buttonA.listeners.focus();assert.equal(boxes.filter(x=>x.classes.has('active')).length,1);buttonB.listeners.focus();assert.equal(owner.active,'B');assert.equal(boxes.filter(x=>x.classes.has('active')).length,1);assert.equal(boxA.classes.has('active'),false);assert.equal(boxB.classes.has('active'),true);assert.equal(deleted.filter(x=>x.node.classes.has('active-block')).length,1);assert.equal(deleted[0].node.classes.has('active-block'),false);assert.equal(marks.size,1);assert.equal(view.scrollDOM.scrollTop,137);assert.equal(view.state.doc,doc);assert.equal(mutations,0);assert.equal(boxB.children[0],buttonB);assert.equal(boxA.children[0],buttonA);
-}finally{globalThis.document=priorDocument;}
+// Paired displays are disposable typed rows; they never become authoritative R.
+const {pairedRows,resolveAnchor,commonHeights,MAX_DISPLAY_ROWS,MAX_DISPLAY_BYTES}=await import('../src/cm6-paired.js');
+const {PairedRow,textSegments,estimateHeights}=await import('../src/cm6-paired-view.js');
+const display=s=>pairedRows(s.targetText,s.proposedText,s.state.doc.toString(),s.proposedBlocks,s.includedBlocks);
+const realText=(plan,kind)=>plan.rows.filter(row=>['neutral','added'].includes(row[kind].status)).map(row=>row[kind].raw).join('');
+for(const [targetText,sourceText,resultText]of [
+ ['','',''],['','x\n',''],['x\n','','x\n'],['\n','','\n'],['a','a\n','a'],['a\n','a','a\n'],
+ ['one\ntwo\nthree\n','ONE\ntwo\nthree\n','one\ntwo\nTHREE\n'],
+ ['same\nrepeat\nrepeat','new\nsame\nrepeat\nrepeat\n','same\nrepeat'],
+ ['alpha: old\nbeta: old\n','alpha: source\nbeta: old\n','alpha: manual\nbeta: new\n']
+]){
+ const s=new ProposedSession(pair(sourceText,targetText));apply(s,s.replacement(resultText));const before=serialize(s.state),state=s.state,plan=display(s);
+ assert.equal(realText(plan,'source'),s.proposedText);assert.equal(realText(plan,'result'),resultText);assert.equal(new Set(plan.rows.map(row=>row.key)).size,plan.rows.length);
+ assert.equal(plan.rows.filter(row=>row.key.startsWith('t:')).length,EditorState.create({doc:targetText}).doc.lines);
+ assert.equal(EditorState.create({doc:plan.displayDoc}).doc.lines,plan.rows.length);assert.equal(serialize(s.state),before);assert.equal(s.state,state);
+ assert.ok(plan.rows.length<=MAX_DISPLAY_ROWS&&plan.bytes<=MAX_DISPLAY_BYTES);
+ for(const row of plan.rows)for(const kind of ['source','result'])if(row[kind].status==='alignment'){assert.equal(row.targetLine,null);assert.deepEqual(row[kind].owners,[]);}
+ if(s.proposedText==='')assert.equal(plan.rows.filter(row=>row.source.status==='added').length,0);
+}
+const sameLine='alpha value: 000'+' middle padding text now '.padEnd(25,' ')+'111 omega\n';assert.equal(sameLine.indexOf('000'),13);assert.equal(sameLine.indexOf('111'),41);
+const multi=new ProposedSession(pair(sameLine,sameLine));apply(multi,{changes:[{from:13,to:16,insert:'ABC'},{from:41,to:44,insert:'XYZ'}],userEvent:'input.type'});
+assert.equal(multi.includedBlocks.length,2);const multiPlan=display(multi),keys=multi.includedBlocks.map(block=>block.key),owned=multiPlan.rows.find(row=>row.result.status==='added');assert.equal(owned.result.owners.length,2);
+for(const key of keys){assert.ok(multiPlan.blockRows.result.get(key).length);const content=textSegments(owned.result).filter(segment=>segment.keys.includes(key)).map(segment=>owned.result.text.slice(segment.from,segment.to)).join('');assert.ok(['ABC','XYZ'].includes(content));}
+const second=multi.includedBlocks[1];apply(multi,multi.moveBlock('result',second.key,multi.token()));assert.equal(serialize(multi.state),sameLine.replace('000','ABC'));undo(target(multi));assert.equal(serialize(multi.state),sameLine.replace('000','ABC').replace('111','XYZ'));
+let pairedSeed=111;const pairedRandom=n=>(pairedSeed=(Math.imul(pairedSeed,1664525)+1013904223)>>>0)%n;
+for(let sample=0;sample<1200;sample++){
+ const text=()=>Array.from({length:pairedRandom(12)},()=>['a','b','😀','repeat',''][pairedRandom(5)]).join('\n')+(pairedRandom(2)?'\n':'');
+ const H=text(),G=text(),R=text(),s=new ProposedSession(pair(H,G));apply(s,s.replacement(R));const plan=display(s);
+ assert.equal(realText(plan,'source'),s.proposedText);assert.equal(realText(plan,'result'),R);
+ for(const kind of ['source','result'])for(const block of (kind==='source'?s.proposedBlocks:s.includedBlocks))assert.ok(plan.blockRows[kind].has(block.key));
+}
+assert.deepEqual(commonHeights([20,140,20],[80,40,20]),[80,140,20]);assert.deepEqual(commonHeights([20],[20]),[20]);
+const anchorRows=[{key:'t:1',boundary:0},{key:'b:1:0',boundary:1},{key:'t:2',boundary:1}];assert.equal(resolveAnchor(anchorRows,{key:'t:2',boundary:1}),2);assert.equal(resolveAnchor(anchorRows,{key:'gone',boundary:1}),1);
+const exactState=multi.state,exactR=serialize(exactState),planForView=display(multi),firstRow=planForView.rows[0],activeKey=keys[0],owner={active:activeKey,selectBlock(){}};
+const widgetA=new PairedRow(owner,'result',firstRow,0,20,activeKey),widgetB=new PairedRow(owner,'result',firstRow,0,20,activeKey);assert.equal(widgetA.eq(widgetB),true);assert.equal(widgetA.estimatedHeight,20);assert.equal(Object.hasOwn(widgetA,'signature'),false);assert.equal(serialize(multi.state),exactR);assert.equal(multi.state,exactState);
+assert.ok(estimateHeights(planForView.rows,390).every(height=>height>=20));
+// Actual header selection and anchor methods update presentation only.
+const selectBlock=uiMethod('selectBlock(key)','navigateBlock(kind, step)');
+const control={active:'A',selected:{source:'A'},presentations:{source:{model:[{key:'A'},{key:'B'}]}},updateRows(){this.decorationsChanged=true;},requestUpdate(){},session:{state:exactState}};selectBlock.call(control,'B');assert.equal(control.active,'B');assert.equal(control.selected.source,'B');assert.equal(control.session.state,exactState);assert.ok(control.decorationsChanged);
+const restoreAnchor=uiMethod('restoreAnchor(anchor, kind = this.lastScrolled)','refresh()');
+const scrollView=()=>({scrollDOM:{scrollHeight:1000,clientHeight:240,scrollTop:0}}),upper=scrollView(),lower=scrollView();
+const alignment={plan:{rows:anchorRows},linked:true,editing:false,proposed:upper,included:lower,offsets:[0,20,100],heights:[20,80,40],lastScrolled:'source'};
+restoreAnchor.call(alignment,{key:'t:2',boundary:1,offset:10});assert.equal(upper.scrollDOM.scrollTop,110);assert.equal(lower.scrollDOM.scrollTop,110);
+alignment.linked=false;lower.scrollDOM.scrollTop=500;restoreAnchor.call(alignment,{key:'b:1:0',boundary:1,offset:2},'source');assert.equal(upper.scrollDOM.scrollTop,22);assert.equal(lower.scrollDOM.scrollTop,500);
+alignment.linked=true;alignment.editing=true;lower.scrollDOM.clientHeight=0;lower.scrollDOM.scrollHeight=0;restoreAnchor.call(alignment,{key:'t:2',boundary:1,offset:10},'source');assert.equal(upper.scrollDOM.scrollTop,110);assert.equal(lower.scrollDOM.scrollTop,500);
+const insertedText=Array.from({length:3000},(_,i)=>'item_'+i+': x').join('\n');
+const bigProjection=new ProposedSession(pair(insertedText,'')),bigPlan=display(bigProjection);assert.ok(bigPlan.rows.length<MAX_DISPLAY_ROWS);assert.equal(realText(bigPlan,'source'),insertedText);assert.ok(bigPlan.bytes<MAX_DISPLAY_BYTES);
+assert.throws(()=>pairedRows('', 'x'.repeat(MAX_BYTES+1), ''),/exceeds/);
+const invalidBlock={key:'invalid',parts:[{from:0,to:0,insert:'wrong'}]};assert.throws(()=>pairedRows('same','same','same',[invalidBlock],[]),/ownership/);
+selectBlock.call(control,'stale missing block');assert.equal(control.active,'B');assert.equal(control.session.state,exactState);
+// A second leading FEFF is literal file content after the transport BOM is decoded.
+const literalBom=new ProposedSession(pair('\ufeff\ufeffvalue: new\n','\ufeff\ufeffvalue: old\n'));
+const literalBefore=serialize(literalBom.state),literalPlan=display(literalBom);assert.ok(literalBom.targetText.startsWith('\ufeff'));assert.equal(realText(literalPlan,'source'),literalBom.proposedText);assert.equal(realText(literalPlan,'result'),literalBom.state.doc.toString());assert.equal(serialize(literalBom.state),literalBefore);assert.ok(literalBefore.startsWith('\ufeff\ufeff'));

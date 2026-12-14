@@ -984,3 +984,17 @@ bounded exact scenario mutation and current identity before/after real Git revie
 The Shared-MCP-only browser function now exercises actual local move/inverse,
 source conflict, Cancel/Reset and stacked widths. Owner scenario commands and the
 physical-device block are documented in `docs/cm6-prototype.md`.
+
+## Paired display row alignment
+
+The CM6 Node contract retains the unchanged domain/history/Reload/review guards
+and adds typed paired-row reconstruction, 1,200 random normalized projections,
+empty/EOF/newline boundaries, same-line multi-owner selection/inverse, bounded
+large insertion, shared heights/anchors and independent/edit scrolling. The browser
+function now measures actual shared row keys, relative tops/heights and equal
+max scroll across 390→1200→390, both scroll leaders and changed/wrapped/EOF regions;
+equal scrollTop alone is insufficient. It also checks equal Edit viewport, external
+header controls/navigation, transfer focus gating and exact R/Undo/Redo. The helper
+preserves CM6 virtualization by retaining newline boundaries between inline row
+replacements. Check newly added paired modules with `git diff --no-index --check`
+against `/dev/null` as well as tracked/staged whitespace guards.

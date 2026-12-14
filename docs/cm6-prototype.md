@@ -10,10 +10,26 @@ The single `universal.yaml` example contains independent source replacements,
 insertions/removals, retained target material, Cyrillic/emoji and wrapping. The
 only selector is Direction. HA → Git starts from Git; Git → HA starts from HA.
 Proposed displays outstanding original target-to-source changes. Included displays
-target-to-exact-result changes, including manual edits. Both use public CM6 unified
-merge presentation with native merge controls disabled. Local Vaadin **To Included**
-and **To Proposed** actions apply certified character changes as one native history
-event. Active outlines, explicit −/+ signs and red/green colors identify changes.
+target-to-exact-result changes, including manual edits. Both are read-only paired
+display projections derived from certified public CM6 changes. Every real target
+line has the same row in both panes; real added text occupies shared insertion
+slots, with explicitly unnumbered blank alignment cells on the other side. Target
+gutters never number a button, inserted line or alignment cell. Display documents
+are disposable presentation state and never become the authoritative result or
+candidate review input.
+
+Each pane has an equal-height header with native Vaadin **Previous**, **Next** and
+**To Included** / **To Proposed**. These controls sit outside the editor scrollers
+and consume no code-row height. Navigation reaches every precise block, including
+multiple owners on one line, and reveals its stable target anchor. A code click
+selects its exact owner where distinguishable; ambiguous clicks retain a valid
+owner or select deterministically without changing text. The header identifies the
+block and its target line/column or empty boundary. Row outlines plus precise
+underlined spans distinguish selection. Transfers use the existing certified model
+as one native history transaction; inactive pane transfers stay disabled until
+explicit code selection or Previous/Next navigation. This prevents a repeated Enter
+from applying a different unseen source block after a move.
+
 An inverse partitions accepted source ownership from unrelated manual changes;
 uncertifiable coalesced overlaps refuse. Old callbacks cannot choose a newer block.
 
@@ -21,10 +37,18 @@ uncertifiable coalesced overlaps refuse. Old callbacks cannot choose a newer blo
 visible. Its retained EditorState owns text, selection and native Undo/Redo,
 including when editing is hidden. Presentation views never authorize candidate
 bytes or mutate the result through their original-document controls. Linked
-scrolling uses public geometry only at certified common-target unchanged anchors.
-Deleted widgets and ambiguous changed regions stay independent with an explanation.
-Edit result scrolls independently; linking resumes in diff mode. The left strip
-scrolls the page. Physical mobile qualification remains BLOCKED.
+scrolling follows a shared row key and offset within the row from either pane.
+Both panes use the same measured maximum row height for legitimate changes and
+wrapping, including insertion/deletion slots and EOF. Public CM6 inline replacement
+widgets retain newline boundaries and viewport virtualization; no private spacer
+algorithm or documentTop comparison is used. Width/font changes clear both display
+height maps, preserving logical anchors, the real draft and review. Measurements
+read natural inner text height, so imposed common heights do not inflate successive
+passes. Work is generation-fenced and limited to three settling passes; only
+current bounded row caches survive. Empty, populated and editable viewports use one
+responsive height variable. Unlink preserves each pane's independent anchor;
+relink adopts the last human-scrolled pane. Edit result scrolls independently.
+The left strip scrolls the page. Physical mobile qualification remains BLOCKED.
 
 **Reload File** always reads only this example. Compatible source-only changes
 preserve the exact result state and history. Disjoint target changes receive a
@@ -78,3 +102,20 @@ selection, delete/Enter, native Undo/Redo, virtual keyboard resize, touch scroll
 dictation and focus changes. Reproduce upstream issues 1816 and 1780, including
 whole-document selection and paragraph loss. Record expected/actual bytes. A
 reachable text-loss defect blocks production readiness; no device result is claimed.
+
+## Paired display bounds and measured cost
+
+Each admitted target, proposed and result input remains bounded by 64 KiB and
+4,096 lines. The derived union is limited to 12,288 rows and 286,720 combined UTF-8
+display bytes; excess refuses without truncation. Full-line expansion is certified
+by reconstructing both intended projections. Character ownership remains separate
+from row geometry. Near-linear interval sweeps and per-row ownership indexes avoid
+row-by-part quadratic work. Large domain keys remain shared in-memory references,
+not per-row JSON or DOM attributes. Common-height estimates keep offscreen maps
+paired, while real text is measured only in virtualized visible rows.
+
+One desktop Node sample with 3,001 target lines and 429 precise blocks planned
+3,430 rows / 55,912 display bytes in 17.7 ms after 36.6 ms of existing model setup.
+The owned Chromium stand rendered 26 of 3,060 rows per pane (~30 ms mount and
+~91 ms through six frames); a separate ~55 KiB insertion also stayed virtualized.
+These are individual diagnostic samples, not guarantees or mobile qualification.
