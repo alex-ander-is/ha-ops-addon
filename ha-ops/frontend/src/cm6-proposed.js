@@ -1,7 +1,7 @@
 import { Chunk } from "@codemirror/merge";
-import { Text } from "@codemirror/state";
-import { isolateHistory } from "@codemirror/commands";
-import { DraftSession, decodeText, serialize, makeState } from "./cm6-session.js";
+import { Text, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { isolateHistory, invertedEffects } from "@codemirror/commands";
+import { DraftSession, decodeText, serialize, makeState, metadata, recovery } from "./cm6-session.js";
 function codePointBoundary(text, position2) {
   if (position2 <= 0 || position2 >= text.length) return true;
   const before = text.charCodeAt(position2 - 1), after = text.charCodeAt(position2);
@@ -101,11 +101,69 @@ function apply(text, edits) {
   return text;
 }
 const policy = (raw) => JSON.stringify(decodeText(raw).policy);
+const contextEffect = StateEffect.define();
+const contextField = StateField.define({ create: () => null, update(value, tr) {
+  for (const e of tr.effects) if (e.is(contextEffect)) return e.value;
+  return value;
+} });
+function contextExtensions(snapshot) {
+  return [contextField.init(() => ({ snapshot: Object.freeze({ ...snapshot }), conflict: "" })), invertedEffects.of((tr) => tr.effects.some((e) => e.is(contextEffect)) ? [contextEffect.of(tr.startState.field(contextField))] : [])];
+}
 class ProposedSession extends DraftSession {
   constructor(snapshot, direction, extensions = [], onRefusal) {
-    super(snapshot, direction, extensions, onRefusal);
+    super(snapshot, direction, [...contextExtensions(snapshot), ...extensions], onRefusal);
     this.latestSnapshot = Object.freeze({ ...snapshot });
     this.conflict = "";
+  }
+  currentContext() {
+    return { snapshot: this.snapshot, conflict: this.conflict };
+  }
+  syncContext() {
+    this.state = this.state.update({ effects: contextEffect.of(this.currentContext()), annotations: Transaction.addToHistory.of(false) }).state;
+  }
+  useContext(context) {
+    this.snapshot = context.snapshot;
+    this.conflict = context.conflict;
+    this.documents = { H: decodeText(this.snapshot.H), G: decodeText(this.snapshot.G) };
+    this.target = this.snapshot[this.direction === "ha-to-git" ? "G" : "H"];
+    this.chunkCache = null;
+  }
+  update(tr) {
+    const transition = tr.effects.some((e) => e.is(contextEffect));
+    const revision = this.revision;
+    super.update(tr);
+    if (transition) {
+      if (this.revision === revision) {
+        this.revision++;
+        this.events++;
+        this.review = null;
+      }
+      this.useContext(this.state.field(contextField));
+      const latest = this.latestSnapshot;
+      if (latest.identity !== this.snapshot.identity) {
+        const target = latest[this.direction === "ha-to-git" ? "G" : "H"];
+        if (target !== this.target || latest.path !== this.snapshot.path || latest.metadata_policy !== this.snapshot.metadata_policy) this.conflict = "Historical draft uses an older target; Clean All Changes to use the latest loaded pair.";
+        else this.reload(latest);
+      }
+      this.syncContext();
+    }
+  }
+  clean(token) {
+    if (token.session !== this || token.revision !== this.revision || token.identity !== this.snapshot.identity || token.latest !== this.latestSnapshot.identity) throw Error("Draft or loaded file changed; confirm Clean All Changes again.");
+    const snapshot = this.latestSnapshot, raw = snapshot[this.direction === "ha-to-git" ? "G" : "H"], parsed = decodeText(raw);
+    if (raw === serialize(this.state) && snapshot.identity === this.snapshot.identity && !this.conflict) return {};
+    return { changes: { from: 0, to: this.state.doc.length, insert: parsed.text }, effects: [metadata.of({ policy: parsed.policy, touched: [] }), contextEffect.of({ snapshot, conflict: "" })], annotations: [isolateHistory.of("full"), recovery.of(true)], userEvent: "input.accept" };
+  }
+  includeAll(token = this.token()) {
+    if (token.session !== this || token.revision !== this.revision || token.identity !== this.snapshot.identity || this.conflict) throw Error("Draft authority changed; bulk inclusion refused.");
+    const pending = this.proposed;
+    if (!pending.length) return {};
+    const specs = pending.map((part) => this.move("source", part.key, token).changes).sort((a, b) => a.from - b.from || a.to - b.to);
+    for (let i = 1; i < specs.length; i++) if (specs[i].from < specs[i - 1].to || specs[i].from === specs[i - 1].to && (specs[i].from === specs[i].to || specs[i - 1].from === specs[i - 1].to)) throw Error("Overlapping bulk changes; draft preserved.");
+    const next = specs.slice().reverse().reduce((text, c) => text.slice(0, c.from) + c.insert + text.slice(c.to), this.state.doc.toString());
+    const parsed = decodeText(serialize(this.state));
+    decodeText((parsed.policy.bom ? "\uFEFF" : "") + next.replace(/\n/g, parsed.policy.eol));
+    return { changes: specs, annotations: isolateHistory.of("full"), userEvent: "input.accept" };
   }
   get sourceRaw() {
     return this.snapshot[this.direction === "ha-to-git" ? "H" : "G"];
@@ -122,13 +180,19 @@ class ProposedSession extends DraftSession {
   key(kind, c) {
     return JSON.stringify([this.snapshot.identity, kind, c.from, c.to, c.insert]);
   }
-  get proposed() {
+  get sourceParts() {
     const local = this.local;
     return this.canonical.map((c) => {
       const overlaps = local.filter((x) => touches(c, x));
       const included = overlaps.length === 1 && same(c, overlaps[0]);
       return { ...c, key: this.key("source", c), included, blocked: !included && overlaps.length > 0 };
-    }).filter((c) => !c.included);
+    });
+  }
+  get proposed() {
+    return this.sourceParts.filter((part) => !part.included);
+  }
+  get sourceBlocks() {
+    return this.blocks(this.sourceParts, "source").map((block) => ({ ...block, accepted: block.parts.every((part) => part.included) }));
   }
   get included() {
     const canonical = this.canonical;
@@ -152,9 +216,9 @@ class ProposedSession extends DraftSession {
     return this.blocks(this.included, "result");
   }
   moveBlock(kind, key, token) {
-    const block = (kind === "source" ? this.proposedBlocks : this.includedBlocks).find((b) => b.key === key);
+    const block = (kind === "source" ? this.sourceBlocks : this.includedBlocks).find((b) => b.key === key);
     if (!block || block.blocked) throw Error("Block is ambiguous or changed; draft preserved.");
-    const specs = block.parts.flatMap((part) => {
+    const specs = block.parts.filter((part) => kind !== "source" || !part.included).flatMap((part) => {
       const spec = this.move(kind, part.key, token);
       return Array.isArray(spec.changes) ? spec.changes : [spec.changes];
     });
@@ -218,15 +282,17 @@ class ProposedSession extends DraftSession {
         this.chunkCache = null;
         this.conflict = "";
         this.review = null;
+        this.syncContext();
         return this;
       }
       const next = new ProposedSession(fresh, this.direction, extensions, onRefusal), text = apply(newT, retained);
       const expected = (decodeText(targetRaw).policy.bom ? "\uFEFF" : "") + text.replace(/\n/g, decodeText(targetRaw).policy.eol);
-      next.state = makeState(expected, extensions, onRefusal);
+      next.state = makeState(expected, [...contextExtensions(fresh), ...extensions], onRefusal);
       if (serialize(next.state) !== expected) throw Error("Rebased result was refused; exact old draft preserved.");
       return next;
     } catch (error) {
       this.conflict = error.message;
+      this.syncContext();
       this.review = null;
       return this;
     }

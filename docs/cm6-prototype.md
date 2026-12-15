@@ -1,4 +1,4 @@
-# Proposed / Included synthetic prototype
+# Proposed / Result synthetic prototype
 
 Open an owned `ha-ops/dev_harness.py --root <owned-child> --port 0 --print-json`
 stand at its printed ingress URL plus `#cm6-prototype`. The real App bundle probes
@@ -9,8 +9,10 @@ fixture read/review/scenario routes; there is no Save/Apply integration.
 The single `universal.yaml` example contains independent source replacements,
 insertions/removals, retained target material, Cyrillic/emoji and wrapping. The
 only selector is Direction. HA → Git starts from Git; Git → HA starts from HA.
-Proposed displays outstanding original target-to-source changes. Included displays
-target-to-exact-result changes, including manual edits. Both are read-only paired
+Proposed always displays the full original target-to-source changes, including
+accepted additions and removals. Accepted parts retain their signs and code, with
+fainter red/green backgrounds derived from the exact current draft. Result displays
+target-to-exact-draft changes, including manual edits. Both are read-only paired
 display projections derived from certified public CM6 changes. Every real target
 line has the same row in both panes; real added text occupies shared insertion
 slots, with explicitly unnumbered blank alignment cells on the other side. Target
@@ -18,13 +20,16 @@ gutters never number a button, inserted line or alignment cell. Display document
 are disposable presentation state and never become the authoritative result or
 candidate review input.
 
-Each pane has an equal-height header with native Vaadin **Previous**, **Next** and
-**To Included** / **To Proposed**. These controls sit outside the editor scrollers
-and consume no code-row height. Navigation reaches every precise block, including
+Each attached pane header identifies its direction-dependent origin/destination:
+**Live HA version** / **To be committed to Git**, or **Git version** /
+**To be applied to live HA**, under **Proposed** / **Result**. Headers contain native
+Vaadin **Previous**, **Next** and **To Include** / **To Proposed**. These controls sit outside the editor scrollers
+and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
+It reaches every precise block, including
 multiple owners on one line, and reveals its stable target anchor. A code click
 selects its exact owner where distinguishable; ambiguous clicks retain a valid
 owner or select deterministically without changing text. The header identifies the
-block and its target line/column or empty boundary. Row outlines plus precise
+block and its target line/column or empty boundary. A continuous geometry-neutral gray outer frame plus precise
 underlined spans distinguish selection. Transfers use the existing certified model
 as one native history transaction; inactive pane transfers stay disabled until
 explicit code selection or Previous/Next navigation. This prevents a repeated Enter
@@ -59,11 +64,24 @@ the exact result/history and records conflict outside YAML. The newest successfu
 validated pair is cached separately. Review and ambiguous moves remain blocked.
 A late response cannot overwrite edits made during the request.
 
-**Reset Diff** confirms discarding all included/manual edits and conflict against
-the latest successfully loaded pair, including a cached conflict pair. It performs
-no implicit read. Consent binds session, revision, latest identity, direction and
-request generation; newer edits or reads require another confirmation. Cancel is
-inert. Clean direction changes are immediate; dirty/conflicted changes confirm.
+**Include All Changes** preflights every pending source part against the same draft
+and includes them in one native history transaction. Disjoint manual edits remain;
+a genuine overlap refuses the whole operation. One Undo reverses the bulk action.
+
+**Clean All Changes** is the sole clear/reset control. Confirmation clears both
+accepted and manual changes to the latest successfully loaded target, including a
+cached conflict pair, without an implicit read. One native Undo restores the whole
+pre-Clean draft, byte policy and historical comparison context. Latest successful
+read knowledge never rewinds: a recovered historical target remains fenced from
+Review/transfers, while certified compatible source-only evolution can be adopted.
+Consent binds session, revision, latest identity, direction and request generation;
+newer edits or reads require another confirmation. Cancel is inert.
+
+Clean direction changes are immediate. Dirty/conflicted direction changes use the
+separate **Change Direction?** confirmation with **Discard draft and switch**. It
+explicitly discards that draft and its history and starts the other direction;
+this operation does not promise Undo. Cancel preserves the original direction,
+draft and history. Edits made while confirming reject the stale switch.
 Dirty drafts request the browser's available beforeunload protection. All draft
 state is memory-only; mobile/crash recovery is not guaranteed.
 

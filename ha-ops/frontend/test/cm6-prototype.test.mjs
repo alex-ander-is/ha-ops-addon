@@ -65,11 +65,11 @@ for(const direction of ['ha-to-git','git-to-ha']){
  for(const manual of [false,true]){
   const oldT='x: 0\ncontext: keep\ny: 0\n',oldS='x: 1\ncontext: keep\ny: 0\n',c=new ProposedSession(pair(oldS,oldT,'one',direction),direction);
   if(manual)apply(c,{changes:{from:3,to:4,insert:'2'},userEvent:'input.type'});else apply(c,c.move('source',c.proposed[0].key,c.token()));
-  const exact=serialize(c.state),state=c.state,depth=undoDepth(c.state),fresh=pair('x: 3\ncontext: keep\ny: 0\n',oldT,'two',direction);assert.equal(c.reload(fresh),c);assert.ok(c.conflict);assert.equal(serialize(c.state),exact);assert.equal(c.state,state);assert.equal(undoDepth(c.state),depth);assert.equal(c.latestSnapshot.identity,'two');
+  const exact=serialize(c.state),state=c.state,depth=undoDepth(c.state),fresh=pair('x: 3\ncontext: keep\ny: 0\n',oldT,'two',direction);assert.equal(c.reload(fresh),c);assert.ok(c.conflict);assert.equal(serialize(c.state),exact);assert.equal(c.state.doc,state.doc);assert.equal(undoDepth(c.state),depth);assert.equal(c.latestSnapshot.identity,'two');
   c.reload({...fresh,identity:'three'});assert.equal(serialize(c.state),exact);assert.equal(c.latestSnapshot.identity,'three');const reset=c.reset(c.resetToken());assert.equal(serialize(reset.state),oldT);assert.equal(reset.conflict,'');assert.equal(reset.included.length,0);assert.equal(reset.snapshot.identity,'three');
  }
  const d=new ProposedSession(pair('x: 1\ncontext: keep\ny: 0\n','x: 0\ncontext: keep\ny: 0\n','a',direction),direction);apply(d,d.move('source',d.proposed[0].key,d.token()));const original=d.state;
- assert.equal(d.reload(pair('x: 1\ncontext: keep\ny: 3\n',d.target,'b',direction)),d);assert.equal(d.conflict,'');assert.equal(d.state,original);assert.equal(d.proposed.length,1);
+ assert.equal(d.reload(pair('x: 1\ncontext: keep\ny: 3\n',d.target,'b',direction)),d);assert.equal(d.conflict,'');assert.equal(d.state.doc,original.doc);assert.equal(d.proposed.length,1);
  const rebased=d.reload(pair('x: 1\ncontext: keep\ny: 3\n','x: 0\ncontext: keep\ny: 4\n','c',direction));assert.equal(rebased.conflict,'');assert.ok(serialize(rebased.state).includes('x: 1'));assert.ok(serialize(rebased.state).includes('y: 4'));
  const choice=rebased.resetToken();apply(rebased,{changes:{from:0,insert:'edit: newer\n'},userEvent:'input.type'});assert.throws(()=>rebased.reset(choice),/confirm/);
 }
@@ -96,9 +96,9 @@ try{
  const success=ui();apply(success.session,success.session.move('source',success.session.proposed[0].key,success.session.token()));globalThis.fetch=async()=>({ok:true,json:async()=>pair(S,T.replace('manual: base','manual: fresh'),'new')});await reloadFile.call(success);assert.equal(success.busy,false);assert.ok(serialize(success.session.state).includes('light: on'));assert.ok(serialize(success.session.state).includes('manual: fresh'));
 }finally{globalThis.fetch=priorFetch;}
 for(const direction of ['ha-to-git','git-to-ha']){
- const oldT='word: original\ncontext: keep\n',oldS='word: replacement\ncontext: keep\n',c=new ProposedSession(pair(oldS,oldT,'inside',direction),direction);apply(c,c.moveBlock('source',c.proposedBlocks[0].key,c.token()));const exact=serialize(c.state),state=c.state;c.reload(pair('word: rePLACEDment\ncontext: keep\n',oldT,'inside-new',direction));assert.ok(c.conflict);assert.equal(c.state,state);assert.equal(serialize(c.state),exact);
+ const oldT='word: original\ncontext: keep\n',oldS='word: replacement\ncontext: keep\n',c=new ProposedSession(pair(oldS,oldT,'inside',direction),direction);apply(c,c.moveBlock('source',c.proposedBlocks[0].key,c.token()));const exact=serialize(c.state),state=c.state;c.reload(pair('word: rePLACEDment\ncontext: keep\n',oldT,'inside-new',direction));assert.ok(c.conflict);assert.equal(c.state.doc,state.doc);assert.equal(serialize(c.state),exact);
  const empty=new ProposedSession(pair('new: source\ntail: keep\n','tail: keep\n','empty',direction),direction);apply(empty,{changes:{from:0,insert:'manual: keep\n'},userEvent:'input.type'});const retained=serialize(empty.state);empty.reload(pair('new: changed\ntail: keep\n','tail: keep\n','new-empty',direction));assert.ok(empty.conflict);assert.equal(serialize(empty.state),retained);
- const equal=new ProposedSession(pair('x: 1\n','x: 0\n','equal',direction),direction);apply(equal,{changes:{from:3,to:4,insert:'2'},userEvent:'input.type'});const exactState=equal.state;equal.reload(pair('x: 2\n','x: 0\n','equal-new',direction));assert.equal(equal.conflict,'');assert.equal(equal.state,exactState);
+ const equal=new ProposedSession(pair('x: 1\n','x: 0\n','equal',direction),direction);apply(equal,{changes:{from:3,to:4,insert:'2'},userEvent:'input.type'});const exactState=equal.state;equal.reload(pair('x: 2\n','x: 0\n','equal-new',direction));assert.equal(equal.conflict,'');assert.equal(equal.state.doc,exactState.doc);
 }
 // Paired displays are disposable typed rows; they never become authoritative R.
 const {pairedRows,resolveAnchor,commonHeights,MAX_DISPLAY_ROWS,MAX_DISPLAY_BYTES}=await import('../src/cm6-paired.js');
@@ -197,3 +197,72 @@ try{
  owner.viewGeneration=2;owner.measureFrame=0;queueMeasure.call(owner);assert.equal(owner.measureFrame,2);
  callbacks[0]();assert.equal(owner.measureFrame,2);callbacks[1]();assert.equal(owner.measureFrame,0);
 }finally{globalThis.requestAnimationFrame=priorRAF;}
+
+// Full source intent, atomic bulk and native context-history recovery.
+for(const direction of ['ha-to-git','git-to-ha']){
+ const s=new ProposedSession(pair(S,T,'result-base',direction),direction);
+ const full=()=>pairedRows(s.targetText,decodeText(s.sourceRaw).text,s.state.doc.toString(),s.sourceBlocks,s.includedBlocks);
+ const initialSource=realText(full(),'source');apply(s,s.moveBlock('source',s.sourceBlocks[0].key,s.token()));
+ assert.equal(realText(full(),'source'),initialSource);assert.ok(s.sourceParts.some(p=>p.included));
+ apply(s,{changes:{from:s.state.doc.length,insert:'tail: manual\n'},userEvent:'input.type'});
+ const preBulk=serialize(s.state),bulkDepth=undoDepth(s.state);apply(s,s.includeAll());
+ assert.ok(serialize(s.state).includes('tail: manual'));assert.equal(s.proposed.length,0);assert.equal(undoDepth(s.state),bulkDepth+1);
+ undo(target(s));assert.equal(serialize(s.state),preBulk);redo(target(s));const whole=serialize(s.state),depth=undoDepth(s.state);
+ apply(s,s.clean(s.resetToken()));assert.equal(serialize(s.state),T);assert.equal(undoDepth(s.state),depth+1);
+ undo(target(s));assert.equal(serialize(s.state),whole);redo(target(s));assert.equal(serialize(s.state),T);
+ const revision=s.revision;apply(s,s.clean(s.resetToken()));assert.equal(s.revision,revision);
+ const overlap=new ProposedSession(pair(S,T,'blocked',direction),direction);apply(overlap,{changes:{from:7,to:9,insert:'MANUAL'},userEvent:'input.type'});
+ const before=serialize(overlap.state),beforeDepth=undoDepth(overlap.state);assert.throws(()=>overlap.includeAll(),/Overlapping/);assert.equal(serialize(overlap.state),before);assert.equal(undoDepth(overlap.state),beforeDepth);
+ for(const sourceOnly of [false,true]){
+  const c=new ProposedSession(pair(S,T,'old',direction),direction);apply(c,c.moveBlock('source',c.sourceBlocks[0].key,c.token()));const draft=serialize(c.state);
+  c.reload(pair(sourceOnly?S.replace('light: on','light: NEW'):S,sourceOnly?T:T.replace('light: off','light: TARGET'),'latest',direction));assert.ok(c.conflict);
+  apply(c,c.clean(c.resetToken()));assert.equal(c.snapshot.identity,'latest');assert.equal(c.conflict,'');
+  undo(target(c));assert.equal(serialize(c.state),draft);assert.equal(c.latestSnapshot.identity,'latest');assert.ok(c.conflict);assert.throws(()=>c.includeAll());
+  redo(target(c));assert.equal(c.conflict,'');assert.equal(c.snapshot.identity,'latest');
+ }
+ for(const overlaps of [false,true]){
+  const c=new ProposedSession(pair(S,T,'checkpoint',direction),direction);apply(c,c.moveBlock('source',c.sourceBlocks[0].key,c.token()));const draft=serialize(c.state);apply(c,c.clean(c.resetToken()));
+  c.reload(pair(overlaps?S.replace('light: on','light: newer'):S.replace('manual: base','manual: fresh'),T,'source-new',direction));
+  undo(target(c));assert.equal(serialize(c.state),draft);assert.equal(c.latestSnapshot.identity,'source-new');assert.equal(!!c.conflict,overlaps);if(!overlaps)assert.equal(c.snapshot.identity,'source-new');
+ }
+ for(const raw of ['\ufeffa\r\n','a','a\n']){
+  const c=new ProposedSession(pair('b\n',raw,'policy',direction),direction);apply(c,c.replacement('invalid: [\n'));const exact=serialize(c.state);c.events=300;apply(c,c.clean(c.resetToken()));assert.equal(serialize(c.state),raw);undo(target(c));assert.equal(serialize(c.state),exact);redo(target(c));assert.equal(serialize(c.state),raw);
+ }
+}
+
+// Effect-only authority cleanup is native history; newest knowledge never rewinds.
+const effectOnly=new ProposedSession(pair('x: 1\n','x: 0\n','effect-old'));
+effectOnly.latestSnapshot=pair('x: 2\n','x: 0\n','effect-new');effectOnly.conflict='Fresh source conflict';effectOnly.syncContext();
+const effectRevision=effectOnly.revision;apply(effectOnly,effectOnly.clean(effectOnly.resetToken()));assert.equal(effectOnly.revision,effectRevision+1);assert.equal(undoDepth(effectOnly.state),1);
+undo(target(effectOnly));assert.equal(effectOnly.latestSnapshot.identity,'effect-new');assert.equal(effectOnly.snapshot.identity,'effect-new');assert.equal(serialize(effectOnly.state),'x: 0\n');
+// A real newer target cannot be forgotten even when recovered draft bytes match it.
+const historical=new ProposedSession(pair('x: 1\n','x: 0\n','historic'));
+apply(historical,historical.moveBlock('source',historical.sourceBlocks[0].key,historical.token()));
+historical.latestSnapshot=pair('x: 2\n','x: 1\n','new-target');apply(historical,historical.clean(historical.resetToken()));
+undo(target(historical));assert.equal(serialize(historical.state),'x: 1\n');assert.ok(historical.conflict);assert.equal(historical.target,'x: 0\n');assert.equal(historical.latestSnapshot.identity,'new-target');
+// Installed pinned CM6 bounds native event branches; context effects share it.
+const boundedHistory=new ProposedSession(pair('x: 1\n','x: 0\n','history-0'));
+for(let i=1;i<=360;i++){boundedHistory.latestSnapshot=pair('x: '+i+'\n','x: 0\n','history-'+i);apply(boundedHistory,boundedHistory.clean(boundedHistory.resetToken()));}
+assert.ok(undoDepth(boundedHistory.state)<=321);const newest=boundedHistory.latestSnapshot.identity;undo(target(boundedHistory));assert.equal(boundedHistory.latestSnapshot.identity,newest);
+// Actual confirmation methods keep destructive direction switching distinct.
+const openReset=uiMethod('openReset()','cancelConfirmation()'),cancelConfirmation=uiMethod('cancelConfirmation()','confirmReset()');
+for(const direction of ['ha-to-git','git-to-ha'])for(const conflict of [false,true]){
+ const c=ui();c.direction=direction;c.session=new ProposedSession(pair(S,T,'direction',direction),direction);c.snapshot=c.session.snapshot;
+ c.openReset=()=>openReset.call(c);c.dispatch=spec=>{const before=c.session.revision;apply(c.session,spec);return c.session.revision!==before;};
+ apply(c.session,{changes:{from:0,insert:'manual: KEEP\n'},userEvent:'input.type'});
+ if(conflict){c.session.conflict='External overlap';c.session.syncContext();}
+ const other=direction==='ha-to-git'?'git-to-ha':'ha-to-git',session=c.session,state=c.session.state,exact=serialize(state),depth=undoDepth(state);
+ const choose=()=>changeDirection.call(c,{detail:{value:other},target:{value:other}});
+ choose();assert.equal(c.pendingDirection,other);assert.equal(c.resetChoice.nextDirection,other);
+ cancelConfirmation.call(c);assert.equal(c.direction,direction);assert.equal(c.session,session);assert.equal(c.session.state,state);assert.equal(undoDepth(c.session.state),depth);assert.equal(c.pendingDirection,null);
+ choose();apply(c.session,{changes:{from:0,insert:'newer: edit\n'},userEvent:'input.type'});const newer=serialize(c.session.state);confirmReset.call(c);assert.equal(c.direction,direction);assert.equal(serialize(c.session.state),newer);assert.match(c.message,/changed/);
+ choose();confirmReset.call(c);assert.equal(c.direction,other);assert.notEqual(c.session,session);assert.equal(undoDepth(c.session.state),0);assert.match(c.message,/discarded/);assert.doesNotMatch(c.message,/Undo/);
+ const direct=ui();direct.openReset=()=>openReset.call(direct);direct.dispatch=spec=>apply(direct.session,spec);apply(direct.session,{changes:{from:0,insert:'manual: recover\n'},userEvent:'input.type'});const whole=serialize(direct.session.state);direct.openReset();assert.equal(direct.resetChoice.nextDirection,null);confirmReset.call(direct);undo(target(direct.session));assert.equal(serialize(direct.session.state),whole);
+}
+assert.match(sourceUI,/Change Direction\?/);assert.match(sourceUI,/Discard draft and switch/);
+
+// No-op Clean must not advertise Undo or consume earlier native history.
+const alreadyClean=ui();alreadyClean.openReset=()=>openReset.call(alreadyClean);alreadyClean.dispatch=spec=>{const revision=alreadyClean.session.revision;apply(alreadyClean.session,spec);return revision!==alreadyClean.session.revision;};
+apply(alreadyClean.session,alreadyClean.session.replacement(S));apply(alreadyClean.session,alreadyClean.session.replacement(T));
+const cleanState=alreadyClean.session.state,cleanDepth=undoDepth(cleanState),cleanRevision=alreadyClean.session.revision;
+alreadyClean.openReset();confirmReset.call(alreadyClean);assert.equal(alreadyClean.message,'Draft already clean.');assert.equal(alreadyClean.session.state.doc,cleanState.doc);assert.equal(undoDepth(alreadyClean.session.state),cleanDepth);assert.equal(alreadyClean.session.revision,cleanRevision);

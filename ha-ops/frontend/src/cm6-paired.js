@@ -30,7 +30,7 @@ function own(cell, part, from, to, start, end) {
   if (from < end && to > start || from === to && from >= start && from <= end) {
     const a = Math.max(0, Math.min(cell.text.length, from - start));
     const b = Math.max(a, Math.min(cell.text.length, to - start));
-    cell.spans.push({ key: part.key, from: a, to: b, targetFrom: part.from, targetTo: part.to });
+    cell.spans.push({ key: part.key, from: a, to: b, targetFrom: part.from, targetTo: part.to, accepted: !!part.included });
   }
 }
 function panePlan(target, text, blocks) {
@@ -107,7 +107,10 @@ function panePlan(target, text, blocks) {
   return { targetCells, slots, blocks };
 }
 function pairedRows(target, source, result, sourceBlocks = [], resultBlocks = []) {
-  for (const text of [target, source, result]) {decodeText(text);if(text.includes("\r"))throw Error("Display requires normalized text.");}
+  for (const text of [target, source, result]) {
+    decodeText(text);
+    if (text.includes("\r")) throw Error("Display requires normalized text.");
+  }
   const panes = { source: panePlan(target, source, sourceBlocks), result: panePlan(target, result, resultBlocks) };
   const count = records(target).lines.length, rows = [];
   const finish = (cell) => {

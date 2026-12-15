@@ -3,10 +3,10 @@ import { EditorState, StateEffect, StateField } from "@codemirror/state";
 import { EditorView, Decoration, lineNumbers, keymap } from "@codemirror/view";
 import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { ProposedSession, changes } from "./cm6-proposed.js";
-import { DraftSession, serialize, decodeText, undo, redo, undoDepth, redoDepth, RequestFence, MAX_EVENTS } from "./cm6-session.js";
+import { DraftSession, serialize, decodeText, undo, redo, undoDepth, redoDepth, RequestFence, MAX_EVENTS, recovery } from "./cm6-session.js";
 import { pairedRows, resolveAnchor } from "./cm6-paired.js";
 import { rowDecorations, estimateHeights, ROW_HEIGHT } from "./cm6-paired-view.js";
-const theme = EditorView.theme({ "&": { height: "100%", backgroundColor: "var(--ha-card-bg,#fff)", color: "var(--ha-text,#222)" }, ".cm-scroller": { overflowY: "scroll", scrollbarGutter: "stable", fontFamily: "monospace", fontSize: "13px", lineHeight: "20px" }, ".cm-content": { padding: "4px 0", minWidth: "0", width: "100%" }, ".cm-line": { padding: "0" }, ".paired-row": { position: "relative", boxSizing: "border-box", paddingLeft: "62px", paddingRight: "4px", lineHeight: "20px", overflow: "hidden" }, ".paired-row-text": { display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere", minHeight: "20px", tabSize: "4" }, ".paired-number": { position: "absolute", left: "0", top: "0", width: "40px", textAlign: "right", color: "var(--ha-muted,#777)" }, ".paired-sign": { position: "absolute", left: "44px", top: "0", width: "14px" }, ".paired-row.removed": { backgroundColor: "color-mix(in srgb,#d33 18%,var(--ha-card-bg,#fff))" }, ".paired-row.added": { backgroundColor: "color-mix(in srgb,#198c35 26%,var(--ha-card-bg,#fff))" }, ".paired-row.alignment": { backgroundColor: "var(--ha-code-bg,rgba(127,127,127,.05))" }, ".active-block": { outline: "2px solid var(--ha-primary,#0388cc)", outlineOffset: "-2px" }, ".selected-span": { textDecoration: "underline", textDecorationThickness: "2px", backgroundColor: "color-mix(in srgb,var(--ha-primary,#0388cc) 18%,transparent)" } });
+const theme = EditorView.theme({ "&": { height: "100%", backgroundColor: "var(--ha-card-bg,#fff)", color: "var(--ha-text,#222)" }, ".cm-scroller": { overflowY: "scroll", scrollbarGutter: "stable", fontFamily: "monospace", fontSize: "13px", lineHeight: "20px" }, ".cm-content": { padding: "4px 0", minWidth: "0", width: "100%" }, ".cm-line": { padding: "0" }, ".paired-row": { position: "relative", boxSizing: "border-box", paddingLeft: "62px", paddingRight: "4px", lineHeight: "20px", overflow: "hidden" }, ".paired-row-text": { display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere", minHeight: "20px", tabSize: "4" }, ".paired-number": { position: "absolute", left: "0", top: "0", width: "40px", textAlign: "right", color: "var(--ha-muted,#777)" }, ".paired-sign": { position: "absolute", left: "44px", top: "0", width: "14px" }, ".paired-row.removed": { backgroundColor: "color-mix(in srgb,#d33 18%,var(--ha-card-bg,#fff))" }, ".paired-row.added": { backgroundColor: "color-mix(in srgb,#198c35 26%,var(--ha-card-bg,#fff))" }, ".paired-row.alignment": { backgroundColor: "var(--ha-code-bg,rgba(127,127,127,.05))" }, ".active-block": { boxShadow: "inset 2px 0 #888, inset -2px 0 #888" }, ".frame-top": { borderTop: "none", backgroundImage: "linear-gradient(#888,#888)", backgroundSize: "100% 2px", backgroundRepeat: "no-repeat" }, ".frame-bottom::after": { content: '""', position: "absolute", left: "0", right: "0", bottom: "0", height: "2px", background: "#888" }, ".paired-row.source-pane.removed": { backgroundColor: "color-mix(in srgb,#d33 9%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.added": { backgroundColor: "color-mix(in srgb,#198c35 13%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.removed.accepted, .source-pane.removed .accepted-part": { backgroundColor: "color-mix(in srgb,#d33 4.5%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.added.accepted, .source-pane.added .accepted-part": { backgroundColor: "color-mix(in srgb,#198c35 6.5%,var(--ha-card-bg,#fff))" }, ".selected-span": { textDecoration: "underline", textDecorationThickness: "2px", backgroundColor: "transparent" } });
 const mark = StateEffect.define();
 const decorations = StateField.define({ create: () => Decoration.none, update: (value, tr) => {
   for (const effect of tr.effects) if (effect.is(mark)) return effect.value;
@@ -14,7 +14,7 @@ const decorations = StateField.define({ create: () => Decoration.none, update: (
 }, provide: (field) => EditorView.decorations.from(field) });
 class CM6Prototype extends LitElement {
   static properties = { snapshot: { attribute: false }, message: { state: true }, busy: { state: true }, direction: { state: true }, editing: { state: true }, linked: { state: true }, reviewResult: { state: true }, confirmOpen: { state: true } };
-  static styles = css`:host{--comparison-height:280px;display:block;max-width:1100px;margin:auto;padding:12px 12px 70px 28px;color:var(--ha-text,#222);font-family:system-ui;box-sizing:border-box}.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pane{height:var(--comparison-height);border:1px solid var(--ha-border,#888);margin:4px 0 12px;overflow:hidden;box-sizing:border-box}.pane-head{min-height:84px}.pane-head h2{margin:8px 0 4px;font-size:1.05rem}.pane-actions{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:4px}.pane-actions vaadin-button{height:32px;min-height:32px;font-size:13px;line-height:20px;padding:0 6px;box-sizing:border-box}.block-status{height:32px;font-size:.75rem;line-height:16px;overflow:hidden;overflow-wrap:anywhere}h1{font-size:1.3rem;margin:0 0 6px}p{margin:6px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}vaadin-select{width:160px}vaadin-button[disabled]{background:#eee!important;color:#666!important;border:1px solid #bbb!important}.conflict{padding:10px;border:2px solid #b33}@media(max-width:500px){:host{--comparison-height:240px;padding:8px 8px 70px 24px}.pane-actions vaadin-button{font-size:13px;padding:0 5px}}`;
+  static styles = css`:host{--comparison-height:280px;display:block;max-width:1100px;margin:auto;padding:12px 12px 70px 28px;color:var(--ha-text,#222);font-family:system-ui;box-sizing:border-box}.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pane{height:var(--comparison-height);border:1px solid var(--ha-border,#888);margin:4px 0 12px;overflow:hidden;box-sizing:border-box}.pane-head{min-height:84px;border:1px solid var(--ha-border,#888);border-bottom:0;padding:6px;box-sizing:border-box}.pane-caption{font-size:.75rem}.pane{margin-top:0}.pane-head h2{margin:8px 0 4px;font-size:1.05rem}.pane-actions{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:4px}.pane-actions vaadin-button{height:32px;min-height:32px;font-size:13px;line-height:20px;padding:0 6px;box-sizing:border-box}.block-status{height:32px;font-size:.75rem;line-height:16px;overflow:hidden;overflow-wrap:anywhere}h1{font-size:1.3rem;margin:0 0 6px}p{margin:6px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}vaadin-select{width:160px}vaadin-button[disabled]{background:#eee!important;color:#666!important;border:1px solid #bbb!important}.conflict{padding:10px;border:2px solid #b33}@media(max-width:500px){:host{--comparison-height:240px;padding:8px 8px 70px 24px}.pane-actions vaadin-button{font-size:13px;padding:0 5px}}`;
   constructor() {
     super();
     this.direction = "ha-to-git";
@@ -30,17 +30,13 @@ class CM6Prototype extends LitElement {
     this.lastScrolled = "source";
   }
   render() {
-    return html`<h1>Proposed / Included</h1><p><strong>${this.snapshot?.path}</strong> · ${this.session?.dirty ? "Modified draft" : "Unchanged target"}</p><div class="controls"><vaadin-select label="Direction" .value=${this.direction} .items=${[{ label: "HA \u2192 Git", value: "ha-to-git" }, { label: "Git \u2192 HA", value: "git-to-ha" }]} @value-changed=${this.changeDirection}></vaadin-select><vaadin-button ?disabled=${this.busy} @click=${this.reloadFile}>Reload File</vaadin-button><vaadin-button @click=${() => {
+    return html`<h1>Proposed / Result</h1><p><strong>${this.snapshot?.path}</strong> · ${this.session?.dirty ? "Modified draft" : "Unchanged target"}</p><div class="controls"><vaadin-select label="Direction" .value=${this.direction} .items=${[{ label: "HA \u2192 Git", value: "ha-to-git" }, { label: "Git \u2192 HA", value: "git-to-ha" }]} @value-changed=${this.changeDirection}></vaadin-select><vaadin-button ?disabled=${this.busy} @click=${this.reloadFile}>Reload File</vaadin-button><vaadin-button ?disabled=${this.busy || !!this.session?.conflict || !this.pendingCount} @click=${() => this.includeAll()}>Include All Changes</vaadin-button><vaadin-button @click=${() => {
       this.pendingDirection = null;
       this.openReset();
-    }}>Reset Diff</vaadin-button><vaadin-checkbox label="Linked scrolling" ?disabled=${this.editing} .checked=${this.linked} @checked-changed=${(e) => {
+    }}>Clean All Changes</vaadin-button><vaadin-checkbox label="Linked scrolling" ?disabled=${this.editing} .checked=${this.linked} @checked-changed=${(e) => {
       this.linked = e.detail.value;
       if (this.linked) this.linkScroll(this.lastScrolled);
-    }}></vaadin-checkbox><vaadin-checkbox label="Edit result" .checked=${this.editing} @checked-changed=${this.toggleEdit}></vaadin-checkbox><vaadin-button ?disabled=${!this.session || !undoDepth(this.session.state)} @click=${() => this.history(undo)}>Undo</vaadin-button><vaadin-button ?disabled=${!this.session || !redoDepth(this.session.state)} @click=${() => this.history(redo)}>Redo</vaadin-button><vaadin-button ?disabled=${this.busy || !!this.session?.conflict} @click=${this.review}>Review draft</vaadin-button></div>${this.session?.conflict ? html`<p class="conflict" role="alert">Conflict: ${this.session.conflict} Exact draft and history preserved. Reload again or confirm Reset Diff to the latest successfully loaded pair.</p>` : ""}<p role="status">${this.message}</p>${this.paneHeader("source", "Proposed")}<div id="proposed" class="pane"></div>${this.paneHeader("result", this.editing ? "Included \u2014 Edit result" : "Included")}<div id="included" class="pane" ?hidden=${this.editing}></div><div ?hidden=${!this.editing}><div id="edit" class="pane"></div></div><p>Synthetic YAML only; memory-only draft, no Save/Apply. Physical mobile qualification: BLOCKED. <span data-scroll-mode>${this.editing ? "Independent scrolling while editing the result." : this.linked ? "Linked by shared target rows." : "Independent scrolling; Linked scrolling is off."}</span> Inserted and removed cells share target-referenced alignment slots; blank cells have no file-line number. Left strip scrolls the page. Reload may create a new history baseline; source-only reload preserves history. Limits: 64 KiB, 4,096 lines, 300 transactions.</p>${this.reviewResult ? html`<p>Reviewed draft: ${this.reviewResult.noop ? "no changes" : "changes"}. ${this.reviewResult.policy}. Syntax only; HA semantics/includes unavailable.</p><pre>${this.reviewResult.diff}</pre>` : ""}<vaadin-confirm-dialog header="Reset Diff?" .opened=${this.confirmOpen || false} cancel-button-visible confirm-text="Reset Diff" @cancel=${() => {
-      this.confirmOpen = false;
-      this.resetChoice = null;
-      this.pendingDirection = null;
-    }} @confirm=${this.confirmReset}>Discard every included/manual edit and conflict using the latest successfully loaded file pair. Cancel keeps the draft.</vaadin-confirm-dialog>`;
+    }}></vaadin-checkbox><vaadin-checkbox label="Edit result" .checked=${this.editing} @checked-changed=${this.toggleEdit}></vaadin-checkbox><vaadin-button ?disabled=${!this.session || !undoDepth(this.session.state)} @click=${() => this.history(undo)}>Undo</vaadin-button><vaadin-button ?disabled=${!this.session || !redoDepth(this.session.state)} @click=${() => this.history(redo)}>Redo</vaadin-button><vaadin-button ?disabled=${this.busy || !!this.session?.conflict} @click=${this.review}>Review draft</vaadin-button></div>${this.session?.conflict ? html`<p class="conflict" role="alert">Conflict: ${this.session.conflict} Exact draft and history preserved. Reload again or confirm Clean All Changes to the latest successfully loaded pair.</p>` : ""}<p role="status">${this.message}</p>${this.paneHeader("source", "Proposed")}<div id="proposed" class="pane"></div>${this.paneHeader("result", this.editing ? "Result \u2014 Edit result" : "Result")}<div id="included" class="pane" ?hidden=${this.editing}></div><div ?hidden=${!this.editing}><div id="edit" class="pane"></div></div><p>Synthetic YAML only; memory-only draft, no Save/Apply. Physical mobile qualification: BLOCKED. <span data-scroll-mode>${this.editing ? "Independent scrolling while editing the result." : this.linked ? "Linked by shared target rows." : "Independent scrolling; Linked scrolling is off."}</span> Inserted and removed cells share target-referenced alignment slots; blank cells have no file-line number. Left strip scrolls the page. Reload may create a new history baseline; source-only reload preserves history. Limits: 64 KiB, 4,096 lines, 300 transactions.</p>${this.reviewResult ? html`<p>Reviewed draft: ${this.reviewResult.noop ? "no changes" : "changes"}. ${this.reviewResult.policy}. Syntax only; HA semantics/includes unavailable.</p><pre>${this.reviewResult.diff}</pre>` : ""}<vaadin-confirm-dialog header=${this.pendingDirection ? "Change Direction?" : "Clean All Changes?"} .opened=${this.confirmOpen || false} cancel-button-visible confirm-text=${this.pendingDirection ? "Discard draft and switch" : "Clean All Changes"} @cancel=${this.cancelConfirmation} @confirm=${this.confirmReset}>${this.pendingDirection ? "Discard the current draft and its history, then start the other direction from the latest loaded file pair. Cancel keeps the current direction and draft." : "Clear accepted and manual draft changes using the latest loaded file pair. One Undo restores the whole draft. Cancel keeps it."}</vaadin-confirm-dialog>`;
   }
   firstUpdated() {
     this.beforeUnload = (e) => {
@@ -57,7 +53,7 @@ class CM6Prototype extends LitElement {
     this.install(new ProposedSession(this.snapshot, this.direction, this.extensions(), (message) => this.message = message));
   }
   extensions() {
-    return [theme, lineNumbers(), EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap]), EditorState.transactionFilter.of((tr) => tr.docChanged && this.session?.events >= MAX_EVENTS && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") ? [] : tr)];
+    return [theme, lineNumbers(), EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap]), EditorState.transactionFilter.of((tr) => tr.docChanged && this.session?.events >= MAX_EVENTS && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") && !tr.annotation(recovery) ? [] : tr)];
   }
   install(session) {
     this.controller?.abort();
@@ -75,11 +71,11 @@ class CM6Prototype extends LitElement {
   }
   paneHeader(kind, title) {
     const model = this.presentations?.[kind]?.model || [], key = this.selected?.[kind], block = model.find((block2) => block2.key === key), index = block ? model.indexOf(block) : -1, token = this.session?.token();
-    return html`<section class="pane-head" data-pane-header=${kind}><h2>${title}</h2><div class="pane-actions"><vaadin-button data-action="previous" data-pane=${kind} aria-label=${`Previous ${kind === "source" ? "Proposed" : "Included"} block`} ?disabled=${!model.length || kind === "result" && this.editing} @click=${() => this.navigateBlock(kind, -1)}>Previous</vaadin-button><vaadin-button data-action="next" data-pane=${kind} aria-label=${`Next ${kind === "source" ? "Proposed" : "Included"} block`} ?disabled=${!model.length || kind === "result" && this.editing} @click=${() => this.navigateBlock(kind, 1)}>Next</vaadin-button><vaadin-button data-action="transfer" data-pane=${kind} ?disabled=${!block || block.blocked || this.active !== block.key || !!this.session?.conflict || kind === "result" && this.editing} @focus=${() => {
+    return html`<section class="pane-head" data-pane-header=${kind}><h2>${title}</h2><span class="pane-caption">${kind === "source" ? this.direction === "ha-to-git" ? "Live HA version" : "Git version" : this.direction === "ha-to-git" ? "To be committed to Git" : "To be applied to live HA"}</span><div class="pane-actions"><vaadin-button data-action="previous" data-pane=${kind} aria-label=${`Previous ${kind === "source" ? "Proposed" : "Result"} block`} ?disabled=${!model.length || this.active === key && index <= 0 || kind === "result" && this.editing} @click=${() => this.navigateBlock(kind, -1)}>Previous</vaadin-button><vaadin-button data-action="next" data-pane=${kind} aria-label=${`Next ${kind === "source" ? "Proposed" : "Result"} block`} ?disabled=${!model.length || this.active === key && index >= model.length - 1 || kind === "result" && this.editing} @click=${() => this.navigateBlock(kind, 1)}>Next</vaadin-button><vaadin-button data-action="transfer" data-pane=${kind} ?disabled=${!block || block.blocked || block.accepted || this.active !== block.key || !!this.session?.conflict || kind === "result" && this.editing} @focus=${() => {
       if (block) this.selectBlock(block.key);
     }} @click=${() => {
       if (block) this.move(kind, block.key, token);
-    }}>${kind === "source" ? "To Included" : "To Proposed"}</vaadin-button></div><div class="block-status" data-selected-key=${key || ""}>${this.comparisonError || (this.editing && kind === "result" ? "Editing the real result; independent scrolling." : block ? `${this.active === block.key ? "" : "Select via Previous/Next \xB7 "}Block ${index + 1}/${model.length} \xB7 ${this.blockExtent(block)}` : "No changes in this pane.")}</div></section>`;
+    }}>${kind === "source" ? "To Include" : "To Proposed"}</vaadin-button></div><div class="block-status" data-selected-key=${key || ""}>${this.comparisonError || (this.editing && kind === "result" ? "Editing the real result; independent scrolling." : block ? `${this.active === block.key ? "" : "Select via Previous/Next \xB7 "}Block ${index + 1}/${model.length} \xB7 ${this.blockExtent(block)}` : "No changes in this pane.")}</div></section>`;
   }
   blockExtent(block) {
     const first = block.parts[0], last = block.parts.at(-1), doc = EditorState.create({ doc: this.session.targetText }).doc, a = doc.lineAt(first.from), b = doc.lineAt(last.to);
@@ -105,6 +101,8 @@ class CM6Prototype extends LitElement {
     }
   }
   refresh() {
+    this.snapshot = this.session.snapshot;
+    if (this.editor && this.editor.state !== this.session.state) this.editor.setState(this.session.state);
     const anchors = { source: this.captureAnchor("source"), result: this.captureAnchor("result") };
     const previous = this.plan, previousHeights = this.heights, previousIntrinsic = this.intrinsic;
     const oldViews = { source: this.proposed, result: this.included };
@@ -122,9 +120,9 @@ class CM6Prototype extends LitElement {
     this.comparisonError = "";
     let sourceBlocks = [], resultBlocks = [], source = this.session.targetText;
     try {
-      sourceBlocks = this.session.proposedBlocks;
+      sourceBlocks = this.session.sourceBlocks;
       resultBlocks = this.session.includedBlocks;
-      source = this.session.proposedText;
+      source = decodeText(this.session.sourceRaw).text;
       this.plan = pairedRows(this.session.targetText, source, this.session.state.doc.toString(), sourceBlocks, resultBlocks);
     } catch (error) {
       this.comparisonError = error.message;
@@ -137,7 +135,6 @@ class CM6Prototype extends LitElement {
     }
     const active = [...sourceBlocks, ...resultBlocks].find((block) => block.key === this.active);
     this.active = active?.key || this.selected.source || this.selected.result || "";
-    // Reuse is safe only when every placeholder and target identity agrees.
     const compatible = !!oldViews.source && !!oldViews.result && previous?.displayDoc === this.plan.displayDoc && previous.rows.length === this.plan.rows.length && previous.rows.every((row, index) => row.key === this.plan.rows[index].key);
     const estimated = estimateHeights(this.plan.rows, effectiveWidth);
     this.intrinsic = { source: [], result: [] };
@@ -157,6 +154,7 @@ class CM6Prototype extends LitElement {
     this.expectedScroll ??= {};
     this.presentations = {};
     this.initialScrollTargets = {};
+    this.pendingCount = sourceBlocks.flatMap((block) => block.parts).filter((part) => !part.included).length;
     const models = { source: this.comparisonError ? [] : sourceBlocks, result: this.comparisonError ? [] : resultBlocks };
     if (compatible) {
       this.proposed = oldViews.source;
@@ -179,7 +177,7 @@ class CM6Prototype extends LitElement {
     this.scrollListeners = [];
     for (const [kind, { view }] of Object.entries(this.presentations)) {
       view.scrollDOM.tabIndex = 0;
-      view.scrollDOM.setAttribute("aria-label", kind === "source" ? "Proposed code" : "Included code");
+      view.scrollDOM.setAttribute("aria-label", kind === "source" ? "Proposed code" : "Result code");
       this.expectedScroll[kind] = view.scrollDOM.scrollTop;
       const intent = () => {
         this.userIntentEpoch = (this.userIntentEpoch || 0) + 1;
@@ -256,8 +254,6 @@ class CM6Prototype extends LitElement {
     this.queueMeasure();
   }
   resetProjectionGeometry() {
-    // Native height maps also cache offscreen widget measurements. Clear both
-    // only when shared heights actually change; ordinary transfers retain views.
     for (const [kind, { view }] of Object.entries(this.presentations)) {
       view.setState(this.projectionState(kind));
       this.expectedScroll[kind] = view.scrollDOM.scrollTop;
@@ -323,7 +319,7 @@ class CM6Prototype extends LitElement {
   navigateBlock(kind, step) {
     const model = this.presentations?.[kind]?.model || [];
     if (!model.length) return;
-    const current = model.findIndex((block2) => block2.key === this.selected[kind]), index = (current + step + model.length) % model.length, block = model[index];
+    const current = model.findIndex((block2) => block2.key === this.selected[kind]), index = Math.max(0, Math.min(model.length - 1, current + step)), block = model[index];
     this.selectBlock(block.key);
     const row = this.plan.blockRows[kind].get(block.key)?.[0];
     if (row !== void 0) {
@@ -347,7 +343,10 @@ class CM6Prototype extends LitElement {
   dispatch(spec, refresh = true) {
     const before = this.session.revision, tr = this.session.state.update(spec);
     this.session.update(tr);
-    if (this.editor) this.editor.update([tr]);
+    if (this.editor) {
+      this.editor.update([tr]);
+      if (this.editor.state !== this.session.state) this.editor.setState(this.session.state);
+    }
     if (this.session.revision !== before) {
       if (refresh) this.refresh();
       return true;
@@ -357,12 +356,12 @@ class CM6Prototype extends LitElement {
   move(kind, key, token) {
     try {
       if (this.active !== key) throw Error("Select this block with Previous/Next or its code before transferring.");
-      const block = (kind === "source" ? this.session.proposedBlocks : this.session.includedBlocks).find((b) => b.key === key);
+      const block = (kind === "source" ? this.session.sourceBlocks : this.session.includedBlocks).find((b) => b.key === key);
       if (!block) throw Error("Block changed; choose again.");
       const first = block.parts[0];
       const changed = this.dispatch(this.session.moveBlock(kind, key, token), false);
       if (changed) {
-        const peers = kind === "source" ? this.session.includedBlocks : this.session.proposedBlocks;
+        const peers = kind === "source" ? this.session.includedBlocks : this.session.sourceBlocks;
         const peer = peers.find((b) => b.parts.some((p) => p.from === first.from));
         this.active = peer?.key || "";
         if (peer) this.selected[kind === "source" ? "result" : "source"] = peer.key;
@@ -373,14 +372,26 @@ class CM6Prototype extends LitElement {
       this.message = e.message;
     }
   }
+  includeAll() {
+    try {
+      const changed = this.dispatch(this.session.includeAll(this.session.token()));
+      this.message = changed ? "All pending changes included. Undo restores the draft." : "Draft unchanged.";
+    } catch (error) {
+      this.message = error.message;
+    }
+  }
   history(command) {
-    command({ get state() {
+    const changed = command({ get state() {
       return this.owner.session.state;
     }, owner: this, dispatch: (tr) => {
       this.session.update(tr);
-      if (this.editor) this.editor.update([tr]);
+      if (this.editor) {
+        this.editor.update([tr]);
+        if (this.editor.state !== this.session.state) this.editor.setState(this.session.state);
+      }
       this.refresh();
     } });
+    if (changed) this.message = command === undo ? "Undid the last draft change." : "Redid the last draft change.";
   }
   toggleEdit(e) {
     const value = e.detail.value;
@@ -406,7 +417,8 @@ class CM6Prototype extends LitElement {
     this.editor = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#edit"), state: this.session.state, dispatchTransactions: (trs) => {
       for (const tr of trs) this.session.update(tr);
       this.editor.update(trs);
-      if (trs.some((tr) => tr.docChanged)) this.refresh();
+      if (this.editor.state !== this.session.state) this.editor.setState(this.session.state);
+      if (trs.some((tr) => tr.docChanged) || this.editor.state !== trs.at(-1)?.state) this.refresh();
     } });
   }
   changeDirection(e) {
@@ -422,21 +434,30 @@ class CM6Prototype extends LitElement {
     this.openReset();
   }
   openReset() {
-    this.resetChoice = { ...this.session.resetToken(), generation: this.generation, direction: this.direction };
+    this.resetChoice = { ...this.session.resetToken(), generation: this.generation, direction: this.direction, nextDirection: this.pendingDirection || null };
     this.confirmOpen = true;
+  }
+  cancelConfirmation() {
+    this.confirmOpen = false;
+    this.resetChoice = null;
+    this.pendingDirection = null;
   }
   confirmReset() {
     this.confirmOpen = false;
     try {
       const choice = this.resetChoice;
-      if (!choice || choice.generation !== this.generation || choice.direction !== this.direction) throw Error("Loaded file changed; confirm Reset Diff again.");
-      const next = this.session.reset(choice, this.extensions(), (m) => this.message = m);
-      if (this.pendingDirection) {
-        this.direction = this.pendingDirection;
-        this.pendingDirection = null;
-        this.install(new ProposedSession(next.snapshot, this.direction, this.extensions(), (m) => this.message = m));
-      } else this.install(next);
-      this.message = "Diff reset to latest loaded file pair. History restarted.";
+      const switching = this.pendingDirection || null;
+      const token = this.session.resetToken();
+      if (!choice || choice.generation !== this.generation || choice.direction !== this.direction || choice.nextDirection !== switching || ["session", "revision", "identity", "latest"].some((key) => choice[key] !== token[key])) throw Error(switching ? "Draft or loaded file changed; choose the direction and confirm again." : "Draft or loaded file changed; confirm Clean All Changes again.");
+      if (switching) {
+        const next = new ProposedSession(this.session.latestSnapshot, switching, this.extensions(), (m) => this.message = m);
+        this.direction = switching;
+        this.install(next);
+        this.message = "Direction changed. Previous draft and history discarded.";
+      } else {
+        const changed = this.dispatch(this.session.clean(choice));
+        this.message = changed ? "Draft cleared. One Undo restores every draft change." : "Draft already clean.";
+      }
     } catch (e) {
       this.message = e.message;
     }
@@ -479,7 +500,7 @@ class CM6Prototype extends LitElement {
   async review() {
     if (this.stale) {
       this.reviewResult = null;
-      this.message = "Reload conflict. Use Reload File or confirmed Reset Diff before review.";
+      this.message = "Reload conflict. Use Reload File or confirmed Clean All Changes before review.";
       return;
     }
     const revision = this.session.revision, generation = ++this.generation, session = this.session, ticket = this.requests.begin(session);

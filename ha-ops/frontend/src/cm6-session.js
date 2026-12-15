@@ -1,4 +1,4 @@
-import { EditorState, StateEffect, StateField, Text } from "@codemirror/state";
+import { EditorState, StateEffect, StateField, Annotation, Text } from "@codemirror/state";
 import { history, isolateHistory, invertedEffects, undo, redo, undoDepth, redoDepth } from "@codemirror/commands";
 import { Chunk } from "@codemirror/merge";
 const MAX_BYTES = 65536;
@@ -14,6 +14,7 @@ function decodeText(raw) {
   if (content.replace(/\r\n/g, "").includes("\r") || crlf && content.replace(/\r\n/g, "").includes("\n")) throw Error("Mixed newline styles are unsupported.");
   return { text: content.replace(/\r\n/g, "\n"), policy: { bom, eol: crlf ? "\r\n" : "\n" } };
 }
+const recovery = Annotation.define();
 const metadata = StateEffect.define();
 const metaField = StateField.define({
   create: () => ({ policy: { bom: false, eol: "\n" }, touched: [] }),
@@ -188,6 +189,9 @@ export {
   RequestFence,
   decodeText,
   makeState,
+  metaField,
+  metadata,
+  recovery,
   redo,
   redoDepth,
   serialize,

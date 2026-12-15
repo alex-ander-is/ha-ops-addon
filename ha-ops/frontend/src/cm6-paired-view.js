@@ -24,20 +24,21 @@ function textSegments(cell) {
   return segments;
 }
 class PairedRow extends WidgetType {
-  constructor(owner, kind, row, index, height, active) {
+  constructor(owner, kind, row, index, height, active, frame = "") {
     super();
     Object.assign(this, { owner, kind, row, index, height, active: row[kind].owners.includes(active) ? active : "" });
     this.cell = row[kind];
+    this.frame = frame;
   }
   get estimatedHeight() {
     return this.height;
   }
   eq(other) {
-    return this.owner === other.owner && this.kind === other.kind && this.row.key === other.row.key && this.height === other.height && this.active === other.active && this.cell === other.cell;
+    return this.owner === other.owner && this.kind === other.kind && this.row.key === other.row.key && this.height === other.height && this.active === other.active && this.cell === other.cell && this.frame === other.frame;
   }
   toDOM() {
     const cell = this.row[this.kind], element = document.createElement("span");
-    element.className = `paired-row ${cell.status}${this.active ? " active-block" : ""}`;
+    element.className = `paired-row ${this.kind}-pane ${cell.status}${this.frame ? " active-block " + this.frame : ""}${this.kind === "source" && cell.spans.length && cell.spans.every((span) => span.accepted) ? " accepted" : ""}`;
     element.dataset.rowKey = this.row.key;
     element.dataset.rowKind = cell.status;
     element.dataset.targetLine = this.row.targetLine ?? "";
@@ -65,7 +66,8 @@ class PairedRow extends WidgetType {
         const key = keys.includes(this.owner.active) ? this.owner.active : keys[0];
         this.owner.selectBlock(key);
       });
-      if (keys.includes(this.active)) segment.className = "selected-span";
+      if (keys.includes(this.active)) segment.classList.add("selected-span");
+      if (this.kind === "source" && keys.length && cell.spans.filter((span) => span.from < to && span.to > from).every((span) => span.accepted)) segment.classList.add("accepted-part");
       text.append(segment);
     }
     if (!cell.text.length) text.setAttribute("aria-label", cell.status === "alignment" ? "Alignment space" : "Empty line");
@@ -84,7 +86,8 @@ class PairedRow extends WidgetType {
   }
 }
 function rowDecorations(owner, kind, plan, heights, active) {
-  return Decoration.set(plan.rows.map((row, index) => Decoration.replace({ widget: new PairedRow(owner, kind, row, index, heights[index], active), block: false }).range(index * 2, index * 2 + 1)), true);
+  const indices = plan.blockRows[kind].get(active) || [], first = indices[0], last = indices.at(-1);
+  return Decoration.set(plan.rows.map((row, index) => Decoration.replace({ widget: new PairedRow(owner, kind, row, index, heights[index], active, index >= first && index <= last ? `frame-side${index === first ? " frame-top" : ""}${index === last ? " frame-bottom" : ""}` : ""), block: false }).range(index * 2, index * 2 + 1)), true);
 }
 function estimateHeights(rows, width) {
   const columns = Math.max(8, Math.floor((width - 66) / 7.83));
