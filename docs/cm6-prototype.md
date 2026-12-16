@@ -23,7 +23,7 @@ candidate review input.
 Each attached pane header identifies its direction-dependent origin/destination:
 **Live HA version** / **To be committed to Git**, or **Git version** /
 **To be applied to live HA**, under **Proposed** / **Result**. Each version caption
-is a full-width theme-tinted strip below the controls and block status, directly
+is a full-width theme-tinted strip below the controls, directly
 against its editor border. It stays visible during internal code scrolling,
 including the lower **Edit result** view. Headers contain native
 Vaadin **Previous**, **Next** and **Include Change** / **Exclude Change**. These
@@ -32,8 +32,12 @@ and consume no code-row height. Navigation clamps at the first/last block and ca
 It reaches every precise block, including
 multiple owners on one line, and reveals its stable target anchor. A code click
 selects its exact owner where distinguishable; ambiguous clicks retain a valid
-owner or select deterministically without changing text. The header identifies the
-block and its target line/column or empty boundary. A continuous geometry-neutral gray outer frame plus precise
+owner or select deterministically without changing text. One shared status row
+between the Proposed editor and Result header identifies
+the active pane, actual block index/count and target line/column or empty boundary.
+It follows navigation and Include/Exclude; hidden Result blocks are not presented
+as active while editing, and genuine comparison errors remain visible. A continuous
+geometry-neutral gray outer frame plus precise
 underlined spans distinguish selection. Transfers use the existing certified model
 as one native history transaction; inactive pane transfers stay disabled until
 explicit code selection or Previous/Next navigation. This prevents a repeated Enter
@@ -99,7 +103,7 @@ changes versions. Separate harnesses and legacy lower-level cases are independen
 Universal candidate review resolves the current atomic pair before native Git and
 rechecks its identity afterward; historical/racing authority refuses.
 
-Review remains exact read-only native Git in bounded disposable scratch with
+**Review Draft** remains exact read-only native Git in bounded disposable scratch with
 isolated configuration. It validates strict response shape, metadata policy,
 case/path/direction/revision, SHA-256 of serialized result and complete draft
 binding, checking freshness after digest awaits. YAML uses parsing events without

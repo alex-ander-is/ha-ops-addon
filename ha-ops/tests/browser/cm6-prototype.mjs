@@ -4,6 +4,19 @@ async (page) => {
   const host=page.locator('ha-ops-cm6-prototype');await host.locator('.paired-row').first().waitFor();
   check(await host.evaluate(el=>!el.session.dirty&&!el.session.conflict),'Use a fresh coherent fixture; existing drafts are not test inputs.');
   check(await host.locator('vaadin-select').count()===1,'Only Direction selector remains.');
+  const assertSharedStatus=async expectedPane=>{
+    await page.waitForFunction(expectedPane=>{
+      const el=document.querySelector('ha-ops-cm6-prototype'),root=el?.shadowRoot;
+      if(!root)return false;
+      const rows=root.querySelectorAll('[data-shared-block-status]'),status=rows[0];
+      if(rows.length!==1||root.querySelector('[data-pane-header] .block-status')||status.previousElementSibling!==root.querySelector('#proposed')||status.nextElementSibling!==root.querySelector('[data-pane-header="result"]'))return false;
+      const rect=status.getBoundingClientRect(),upper=root.querySelector('#proposed').getBoundingClientRect(),lower=status.nextElementSibling.getBoundingClientRect();
+      if(rect.top<upper.bottom-.5||rect.bottom>lower.top+.5)return false;
+      if(expectedPane===null)return !status.textContent.trim().startsWith('Result · Block')&&status.textContent.includes('Editing result.');
+      const kind=expectedPane==='Proposed'?'source':'result',model=el.presentations[kind].model,index=model.findIndex(block=>block.key===el.active);
+      return index>=0&&status.textContent.trim()===`${expectedPane} · Block ${index+1}/${model.length} · ${el.blockExtent(model[index])}`;
+    },expectedPane,{timeout:5000});
+  };
   const resultControls = async page => {
   const host = page.locator("ha-ops-cm6-prototype");
   const check = (v, m) => { if (!v) throw Error(m); };
@@ -47,12 +60,14 @@ async (page) => {
   const before=await read();
   await nav("source","transfer").click();await settle();
   const after=await read();
+  await assertSharedStatus("Result");
   check(after.proposed.map(x=>x.sign).join()==="−,+","Moved source signs disappeared.");
   check(after.proposed.every((x,i)=>x.color!==before.proposed[i].color),"Accepted source did not fade.");
   check(after.result.map(x=>x.sign).join()==="−,+","Result does not show applied replacement.");
   check(after.heights[0]===after.heights[1],"Editor viewports have different heights.");
   check(after.offsets[0]===after.offsets[1],"Transfer broke linked offsets.");
   await checkbox("Edit result").click();await settle();
+  await assertSharedStatus(null);
   await host.evaluate(el=>{
     const line=el.editor.state.doc.line(2);
     el.editor.dispatch({changes:{from:line.to,insert:" # manual"},userEvent:"input.type"});
@@ -102,16 +117,18 @@ async (page) => {
           const header=el.shadowRoot.querySelector('[data-pane-header="'+kind+'"]'),strip=header.querySelector('.pane-caption');
           const view=kind==='source'?el.proposed:editing?el.editor:el.included;
           const a=strip.getBoundingClientRect(),b=view.scrollDOM.getBoundingClientRect(),pane=view.dom.parentElement.getBoundingClientRect();
-          const actions=header.querySelector('.pane-actions').getBoundingClientRect(),status=header.querySelector('.block-status').getBoundingClientRect();
-          return {kind,caption:strip.textContent.trim(),gap:b.top-a.bottom,belowControls:a.top>=Math.max(actions.bottom,status.bottom)-.5,
+          const actions=header.querySelector('.pane-actions').getBoundingClientRect();
+          return {kind,caption:strip.textContent.trim(),gap:b.top-a.bottom,belowControls:a.top>=actions.bottom-.5,
             fullWidth:Math.abs(a.left-pane.left-1)<=1&&Math.abs(a.right-pane.right+1)<=1,
             distinctFill:color(getComputedStyle(strip).backgroundColor)!==color(getComputedStyle(view.dom).backgroundColor),
             height:view.scrollDOM.clientHeight,stripTop:a.top,stripBottom:a.bottom,scrollTop:view.scrollDOM.scrollTop,
             labelsFit:[...header.querySelectorAll('vaadin-button')].every(button=>{const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect(),box=button.getBoundingClientRect();return text.left>=box.left&&text.right<=box.right&&getComputedStyle(button).whiteSpace==='nowrap';})};
         });
-        return {direction:el.direction,expectedDirection:direction,editing,panes,horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
+        const shared=el.shadowRoot.querySelectorAll('[data-shared-block-status]'),status=shared[0];
+        const sharedBetween=shared.length===1&&!el.shadowRoot.querySelector('[data-pane-header] .block-status')&&status.previousElementSibling===el.shadowRoot.querySelector('#proposed')&&status.nextElementSibling===el.shadowRoot.querySelector('[data-pane-header="result"]');
+        return {direction:el.direction,expectedDirection:direction,editing,panes,sharedBetween,horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
       },{direction,editing});
-      const assertAttached=facts=>check(facts.direction===direction&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
+      const assertAttached=facts=>check(facts.direction===direction&&facts.sharedBetween&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
       const before=await inspect(false);assertAttached(before);
       check(before.panes[0].caption===source&&before.panes[1].caption===result,'Direction captions stay exact.');
       await host.evaluate(el=>{el.proposed.scrollDOM.scrollTop=80;el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));});
@@ -326,10 +343,11 @@ async (page) => {
   await host.locator('[data-pane-header="source"] [data-action="next"]').click();
   await settled();
   await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');if(!el?.plan)return false;const row=el.plan.blockRows.source.get(el.selected.source)?.[0],key=el.plan.rows[row]?.key,element=[...el.proposed.dom.querySelectorAll('.paired-row')].find(node=>node.dataset.rowKey===key);if(!element||!element.classList.contains('active-block'))return false;const a=element.getBoundingClientRect(),b=el.proposed.scrollDOM.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom;},undefined,{timeout:5000});
-  await host.getByRole('button',{name:'Include Change',exact:true}).click();const accepted=await host.evaluate(el=>el.session.state.doc.toString());check(accepted!==initial,'Transfer changes only real R.');
+  await assertSharedStatus('Proposed');
+  await host.getByRole('button',{name:'Include Change',exact:true}).click();await assertSharedStatus('Result');const accepted=await host.evaluate(el=>el.session.state.doc.toString());check(accepted!==initial,'Transfer changes only real R.');
   check(await host.getByRole('button',{name:'Include Change',exact:true}).isDisabled(),'Old source action is inactive after transfer.');
   await page.keyboard.press('Enter');check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Repeated Enter cannot transfer an unselected source block.');
-  await settled();await host.getByRole('button',{name:'Exclude Change',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Inverse restores exact bytes.');await settled();
+  await settled();await host.getByRole('button',{name:'Exclude Change',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Inverse restores exact bytes.');await settled();await assertSharedStatus('Proposed');
   await host.getByRole('button',{name:'Undo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Native Undo retains transfer semantics.');
   await host.getByRole('button',{name:'Redo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Native Redo restores exact target result.');
   check(evidence.filter(sample=>sample.pageStrip!==undefined).every(sample=>sample.pageStrip>=24&&!sample.horizontalOverflow),'Left page-scroll strip and horizontal containment remain.');
@@ -343,11 +361,11 @@ async (page) => {
   await page.evaluate(async()=>{const response=await fetch('__dev_harness__/cm6-scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:'source-overlap'})});if(!response.ok)throw Error('Owned scenario failed.');});
   await host.getByRole('button',{name:'Reload File',exact:true}).click();await host.getByRole('alert').waitFor();
   check(await host.evaluate(el=>el.session.state.doc.toString())===beforeConflict,'Reload source overlap preserves exact draft.');
-  check(await host.getByRole('button',{name:'Review draft',exact:true}).isDisabled(),'Conflict blocks Review.');
+  check(await host.getByRole('button',{name:'Review Draft',exact:true}).isDisabled(),'Conflict blocks Review.');
   await host.getByRole('button',{name:'Clean All Changes',exact:true}).click();let dialog=page.getByRole('alertdialog',{name:'Clean All Changes?'});await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
   check(await host.evaluate(el=>el.session.state.doc.toString())===beforeConflict,'Reset Cancel is inert.');
   await host.getByRole('button',{name:'Clean All Changes',exact:true}).click();dialog=page.getByRole('alertdialog',{name:'Clean All Changes?'});await dialog.getByRole('button',{name:'Clean All Changes',exact:true}).click();
   check(await host.evaluate(el=>el.session.state.doc.toString()===el.session.target),'Reset uses newest target pair.');
-  await host.getByRole('button',{name:'Review draft',exact:true}).click();await page.waitForFunction(()=>document.querySelector('ha-ops-cm6-prototype')?.reviewResult?.noop===true,undefined,{timeout:5000});
+  await host.getByRole('button',{name:'Review Draft',exact:true}).click();await page.waitForFunction(()=>document.querySelector('ha-ops-cm6-prototype')?.reviewResult?.noop===true,undefined,{timeout:5000});
   return {ok:true,evidence,stableTransfer,resultControlsEvidence,directionCaptionEvidence,directionDiscardEvidence,physicalMobile:'BLOCKED'};
 }
