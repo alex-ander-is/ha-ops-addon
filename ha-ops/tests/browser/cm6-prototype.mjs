@@ -66,13 +66,13 @@ async (page) => {
   check(after.result.map(x=>x.sign).join()==="−,+","Result does not show applied replacement.");
   check(after.heights[0]===after.heights[1],"Editor viewports have different heights.");
   check(after.offsets[0]===after.offsets[1],"Transfer broke linked offsets.");
-  await checkbox("Edit result").click();await settle();
+  await checkbox("Edit Result").click();await settle();
   await assertSharedStatus(null);
   await host.evaluate(el=>{
     const line=el.editor.state.doc.line(2);
     el.editor.dispatch({changes:{from:line.to,insert:" # manual"},userEvent:"input.type"});
   });
-  await checkbox("Edit result").click();await settle();
+  await checkbox("Edit Result").click();await settle();
   const beforeBulk=await draft();
   check(beforeBulk.includes(" # manual"),"Manual edit was not saved in draft.");
   await button("Include All Changes").click();await settle();
@@ -134,13 +134,13 @@ async (page) => {
       await host.evaluate(el=>{el.proposed.scrollDOM.scrollTop=80;el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));});
       const scrolled=await inspect(false);assertAttached(scrolled);
       check(scrolled.panes[0].scrollTop>0&&scrolled.panes.every((pane,index)=>Math.abs(pane.stripTop-before.panes[index].stripTop)<.5),'Inner scrolling leaves both caption strips fixed.');
-      await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+      await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
       await host.locator('#edit .cm-editor').waitFor({state:'visible'});
       const editBefore=await inspect(true);assertAttached(editBefore);
       await host.evaluate(el=>{el.editor.scrollDOM.scrollTop=80;});
       const editScrolled=await inspect(true);assertAttached(editScrolled);
-      check(editScrolled.panes[1].scrollTop>0&&Math.abs(editScrolled.panes[1].stripTop-editBefore.panes[1].stripTop)<.5,'Edit result strip stays attached during native editor scrolling.');
-      await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+      check(editScrolled.panes[1].scrollTop>0&&Math.abs(editScrolled.panes[1].stripTop-editBefore.panes[1].stripTop)<.5,'Edit Result strip stays attached during native editor scrolling.');
+      await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
       evidence.push({width,before,scrolled,editBefore,editScrolled});
     }
   }
@@ -150,10 +150,10 @@ async (page) => {
   const directionDiscardEvidence=[];
   for(const direction of ['ha-to-git','git-to-ha']){
     check(await host.evaluate(el=>el.direction)===direction,'Direction regression starts from its clean expected direction.');
-    await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+    await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
     await host.locator('#edit .cm-editor').waitFor({state:'visible'});
     await host.evaluate(el=>el.editor.dispatch({changes:{from:0,insert:'# direction draft KEEP\n'},userEvent:'input.type'}));
-    await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+    await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
     await host.evaluate(el=>{el._directionProof={session:el.session,state:el.session.state,text:el.session.state.doc.toString()};});
     const option=direction==='ha-to-git'?'Git → HA':'HA → Git';
     const choose=async()=>{await host.locator('vaadin-select').click();await page.getByRole('option',{name:option,exact:true}).click();};
@@ -172,10 +172,44 @@ async (page) => {
     directionDiscardEvidence.push({direction,cancelPreserved:true,explicitDiscard:true});
   }
   const initial=await host.evaluate(el=>el.session.state.doc.toString());
+  // Exercise the real editable document at a scrolled deletion, not a projection.
+  check(await host.locator('.controls vaadin-checkbox').filter({hasText:'Edit Result'}).count()===0,'Edit Result belongs to the Result header.');
+  check(await host.locator('[data-pane-header="result"]').getByRole('checkbox',{name:'Edit Result',exact:true}).count()===1,'One native Result edit control.');
+  await page.setViewportSize({width:390,height:1100});
+  await host.locator('#proposed [data-row-key="t:17"] [data-row-text]').click();
+  await host.getByRole('button',{name:'Include Change',exact:true}).click();
+  await host.evaluate(el=>{el.included.scrollDOM.scrollTop=270;el.included.scrollDOM.dispatchEvent(new Event('scroll'));});
+  await host.evaluate(async el=>{for(let i=0;i<4;i++)await new Promise(r=>requestAnimationFrame(r));el._editProof={text:el.session.state.doc.toString(),revision:el.session.revision,anchor:el.captureAnchor('result')};});
+  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
+  await host.locator('#edit .cm-line').first().waitFor();
+  await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');return el.editor&&el.captureAnchor('result').key===el._editProof.anchor.key;},undefined,{timeout:5000});
+  check(await host.evaluate(el=>el.session.state===el.editor.state&&el.session.revision===el._editProof.revision&&el.session.state.doc.toString()===el._editProof.text),'Mode-only configuration preserves real bytes/revision and state ownership.');
+  check(await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).isEnabled(),'Linked Scrolling remains usable while editing.');
+  check(await host.locator('#edit .cm-gutter').count()===2,'Native number/sign gutters retain the shared62px lane.');
+  check(await host.locator('#edit .cm-deletedChunk').filter({hasText:'obsolete: remove me'}).count()>0,'Removed original remains visible and read-only.');
+  const editable=host.locator('#edit .cm-line').filter({hasText:'context_10: unchanged'});
+  await editable.click();await page.keyboard.press('End');await page.keyboard.type(' # edit regression');
+  check(await host.evaluate(el=>el.session.state===el.editor.state&&el.session.state.doc.toString().includes('context_10: unchanged # edit regression')),'Real keyboard input changes only authoritative YAML.');
+  check(await host.locator('#edit .cm-changedLine').count()>0,'Typed changes retain green comparison paint.');
+  await host.getByRole('button',{name:'Undo',exact:true}).click();
+  check(await host.evaluate(el=>el.session.state.doc.toString()===el._editProof.text),'Native Undo recovers exact pretyping draft.');
+  for(const kind of ['source','result']){
+    await host.evaluate((el,kind)=>{const view=kind==='source'?el.proposed:el.editor;view.scrollDOM.scrollTop=370;view.scrollDOM.dispatchEvent(new Event('scroll'));},kind);
+    await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');return el.captureAnchor('source').key===el.captureAnchor('result').key;},undefined,{timeout:5000});
+  }
+  await host.evaluate(el=>{el._editProof.exit=el.captureAnchor('result');});
+  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
+  await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');return !el.editor&&el.captureAnchor('result').key===el._editProof.exit.key;},undefined,{timeout:5000});
+  const revealResult=host.locator('[data-pane-header="result"] [data-action="previous"]');
+  if(await revealResult.isEnabled())await revealResult.click();
+  await host.getByRole('button',{name:'Exclude Change',exact:true}).click();
+  check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Exiting edit and inverse retain exact original bytes.');
+  await host.evaluate(el=>delete el._editProof);
+
   const mode=async(expected)=>page.waitForFunction(expected=>document.querySelector('ha-ops-cm6-prototype')?.shadowRoot.querySelector('[data-scroll-mode]')?.textContent===expected,expected,{timeout:5000});
   await mode('Linked by shared target rows.');
-  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();await mode('Independent scrolling; Linked scrolling is off.');
-  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();await mode('Linked by shared target rows.');
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode('Independent scrolling; Linked Scrolling is off.');
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode('Linked by shared target rows.');
   check(await host.locator('.cm-content vaadin-button').count()===0,'Transfer controls never generate code rows.');
   const settled=async()=>{
     await page.waitForFunction(()=>{
@@ -318,8 +352,8 @@ async (page) => {
     }
   }
   // Measuring a wrapped row in one unlinked pane must update both native maps.
-  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();
-  await mode('Independent scrolling; Linked scrolling is off.');
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();
+  await mode('Independent scrolling; Linked Scrolling is off.');
   await host.evaluate(el=>{
     el.included.scrollDOM.scrollTop=93;
     el.included.scrollDOM.dispatchEvent(new Event('scroll'));
@@ -333,13 +367,13 @@ async (page) => {
   },undefined,{timeout:5000});
   evidence.push(await host.evaluate(el=>({phase:'unlinked asymmetric wrapped EOF',proposed:el.proposed.scrollDOM.scrollTop,included:el.included.scrollDOM.scrollTop,maxima:[el.proposed,el.included].map(view=>view.scrollDOM.scrollHeight-view.scrollDOM.clientHeight)})));
   check(await host.evaluate(el=>Math.abs(el.included.scrollDOM.scrollTop-93)<1),'Measuring the other pane preserves the independent Included anchor.');
-  await host.getByRole('checkbox',{name:'Linked scrolling',exact:true}).click();
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();
   await mode('Linked by shared target rows.');await settled();
-  await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
   await host.locator('#edit .cm-editor').waitFor({state:'visible'});
-  await mode('Independent scrolling while editing the result.');
-  check(await host.evaluate(el=>el.editor.scrollDOM.clientHeight===el.proposed.scrollDOM.clientHeight),'Edit result has the same usable viewport.');
-  await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();await mode('Linked by shared target rows.');await settled();
+  await mode('Linked by corresponding target lines while editing.');
+  check(await host.evaluate(el=>el.editor.scrollDOM.clientHeight===el.proposed.scrollDOM.clientHeight),'Edit Result has the same usable viewport.');
+  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();await mode('Linked by shared target rows.');await settled();
   await host.locator('[data-pane-header="source"] [data-action="next"]').click();
   await settled();
   await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');if(!el?.plan)return false;const row=el.plan.blockRows.source.get(el.selected.source)?.[0],key=el.plan.rows[row]?.key,element=[...el.proposed.dom.querySelectorAll('.paired-row')].find(node=>node.dataset.rowKey===key);if(!element||!element.classList.contains('active-block'))return false;const a=element.getBoundingClientRect(),b=el.proposed.scrollDOM.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom;},undefined,{timeout:5000});

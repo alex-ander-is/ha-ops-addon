@@ -25,7 +25,7 @@ Each attached pane header identifies its direction-dependent origin/destination:
 **To be applied to live HA**, under **Proposed** / **Result**. Each version caption
 is a full-width theme-tinted strip below the controls, directly
 against its editor border. It stays visible during internal code scrolling,
-including the lower **Edit result** view. Headers contain native
+including the lower **Edit Result** view. Headers contain native
 Vaadin **Previous**, **Next** and **Include Change** / **Exclude Change**. These
 controls sit outside the editor scrollers
 and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
@@ -46,11 +46,17 @@ from applying a different unseen source block after a move.
 An inverse partitions accepted source ownership from unrelated manual changes;
 uncertifiable coalesced overlaps refuse. Old callbacks cannot choose a newer block.
 
-**Edit result** replaces the lower diff with the editable result; two panes remain
-visible. Its retained EditorState owns text, selection and native Undo/Redo,
+**Edit Result** sits in the Result header and replaces its display with the one
+real editable result; two panes remain visible. Native CM6 unified comparison
+keeps green current changes and red, uneditable original target widgets. The
+number/sign/text allocation remains 40/44/62px, with target-reference numbers
+and unnumbered inserted lines. Toggling preserves logical context and native
+selection/history; display configuration adds no document or history event. Its
+retained EditorState owns text, selection and native Undo/Redo,
 including when editing is hidden. Presentation views never authorize candidate
 bytes or mutate the result through their original-document controls. Linked
-scrolling follows a shared row key and offset within the row from either pane.
+scrolling in display mode follows a shared row key and offset within the row from
+either pane.
 Both panes use the same measured maximum row height for legitimate changes and
 wrapping, including insertion/deletion slots and EOF. Public CM6 inline replacement
 widgets retain newline boundaries and viewport virtualization; no private spacer
@@ -60,7 +66,20 @@ read natural inner text height, so imposed common heights do not inflate success
 passes. Work is generation-fenced and limited to three settling passes; only
 current bounded row caches survive. Empty, populated and editable viewports use one
 responsive height variable. Unlink preserves each pane's independent anchor;
-relink adopts the last human-scrolled pane. Edit result scrolls independently.
+relink adopts the last human-scrolled pane. **Linked Scrolling** stays available
+in Edit Result. Its certified target/result adapter synchronizes corresponding
+logical lines from either leader; deleted original or source-only regions snap
+to the deterministic nearest real result boundary. Native deletion/wrap geometry
+can differ in pixels from paired rows. It never makes deleted text editable or
+grants copy authority. If bounded comparison is imprecise, scrolling falls back
+to a clamped logical line only; comparison refusal remains visible and the
+real editable draft/history stays synchronized. No fallback authorizes a transfer
+or certifies a comparison. The edit original follows the effective historical target
+through Clean, Undo and Reload; latest-read conflict fences remain unchanged.
+Native CM6 folds original deletion blocks larger than 2,000 lines behind its
+explicit more-lines expansion. Full original text remains available; this is
+comparison presentation only. The number gutter marks the first target line for
+such folded blocks rather than inventing labels across hidden context.
 The left strip scrolls the page. Physical mobile qualification remains BLOCKED.
 
 **Reload File** always reads only this example. Compatible source-only changes

@@ -266,3 +266,57 @@ const alreadyClean=ui();alreadyClean.openReset=()=>openReset.call(alreadyClean);
 apply(alreadyClean.session,alreadyClean.session.replacement(S));apply(alreadyClean.session,alreadyClean.session.replacement(T));
 const cleanState=alreadyClean.session.state,cleanDepth=undoDepth(cleanState),cleanRevision=alreadyClean.session.revision;
 alreadyClean.openReset();confirmReset.call(alreadyClean);assert.equal(alreadyClean.message,'Draft already clean.');assert.equal(alreadyClean.session.state.doc,cleanState.doc);assert.equal(undoDepth(alreadyClean.session.state),cleanDepth);assert.equal(alreadyClean.session.revision,cleanRevision);
+// Native edit adapter maps only certified positions, never presentation bytes.
+const {editCompartment,editExtensions,editLineNumber,mapEditOffset,editPosition,editAnchor}=await import('../src/cm6-edit.js');
+const {getOriginalDoc}=await import('@codemirror/merge');
+const {Transaction}=await import('@codemirror/state');
+for(const [T,R]of [['a\nb\nc\n','a\nadded\nb\nc\n'],['a\nremoved\nb\n','a\nb\n'],['a\nold\nz','a\nnew\nz'],['',''],['last','last\nadded'],['a\n\nx\n','a\nx\n']]){
+ const s=new ProposedSession(pair(R,T));apply(s,s.replacement(R));const plan=pairedRows(s.targetText,decodeText(s.sourceRaw).text,s.state.doc.toString(),s.sourceBlocks,s.includedBlocks);
+ for(const row of plan.rows){const anchor={key:row.key,boundary:row.boundary,offset:8},position=editPosition(plan,anchor,T,R);assert.ok(position>=0&&position<=R.length);const back=editAnchor(plan,position,T,R);assert.ok(plan.rows.some(row=>row.key===back.key));}
+ const edits=changes(T,R);for(let pos=0;pos<=T.length;pos++)assert.ok(mapEditOffset(pos,edits)>=0&&mapEditOffset(pos,edits)<=R.length);
+}
+const native=new ProposedSession(pair('a\nnew\nz\n','a\nold\nz\n'),undefined,[editCompartment.of([])]),exactNative=serialize(native.state),nativeDepth=undoDepth(native.state),nativeRevision=native.revision;
+apply(native,{effects:editCompartment.reconfigure(editExtensions(native.targetText)),annotations:Transaction.addToHistory.of(false)});assert.equal(getOriginalDoc(native.state).toString(),native.targetText);assert.equal(serialize(native.state),exactNative);assert.equal(undoDepth(native.state),nativeDepth);assert.equal(native.revision,nativeRevision);
+assert.equal(editLineNumber(99,native.state),'99');assert.equal(editLineNumber(2,native.state),'2');
+apply(native,{changes:{from:2,insert:'inserted\n'},userEvent:'input.type'});assert.equal(editLineNumber(2,native.state),'');assert.equal(editLineNumber(3,native.state),'2');
+const configured=serialize(native.state),configuredDepth=undoDepth(native.state),configuredRevision=native.revision;
+apply(native,{effects:editCompartment.reconfigure(editExtensions('a\nLATEST\nz\n')),annotations:Transaction.addToHistory.of(false)});assert.equal(getOriginalDoc(native.state).toString(),'a\nLATEST\nz\n');assert.equal(serialize(native.state),configured);assert.equal(undoDepth(native.state),configuredDepth);assert.equal(native.revision,configuredRevision);
+// Actual component paint configuration follows historical target context.
+const configureEdit=uiMethod('configureEdit()','restoreEditing(anchor, kind, followersOnly = false)');
+const historicalEdit=new ProposedSession(pair('x: SOURCE\n','x: target\n','edit-old'),undefined,[editCompartment.of([])]),editOwner={session:historicalEdit,editDiff:editCompartment};
+configureEdit.call(editOwner);apply(historicalEdit,historicalEdit.moveBlock('source',historicalEdit.sourceBlocks[0].key,historicalEdit.token()));const editDraft=serialize(historicalEdit.state);
+historicalEdit.reload(pair('x: SOURCE\n','x: NEW TARGET\n','edit-new'));assert.ok(historicalEdit.conflict);
+apply(historicalEdit,historicalEdit.clean(historicalEdit.resetToken()));configureEdit.call(editOwner);assert.equal(getOriginalDoc(historicalEdit.state).toString(),historicalEdit.targetText);
+undo(target(historicalEdit));configureEdit.call(editOwner);assert.equal(serialize(historicalEdit.state),editDraft);assert.ok(historicalEdit.conflict);assert.equal(getOriginalDoc(historicalEdit.state).toString(),'x: target\n');
+redo(target(historicalEdit));configureEdit.call(editOwner);assert.equal(getOriginalDoc(historicalEdit.state).toString(),'x: NEW TARGET\n');const paintRevision=historicalEdit.revision,paintDepth=undoDepth(historicalEdit.state);configureEdit.call(editOwner);assert.equal(historicalEdit.revision,paintRevision);assert.equal(undoDepth(historicalEdit.state),paintDepth);
+// Native deletion folding retains every original byte at the admitted limit.
+const largeOriginal=Array.from({length:4095},(_,index)=>`old_${index}: x`).join('\n')+'\n';
+const folded=EditorState.create({doc:'',extensions:editExtensions(largeOriginal)});assert.equal(getOriginalDoc(folded).toString(),largeOriginal);assert.equal(folded.doc.toString(),'');assert.equal(undoDepth(folded),0);
+// Admitted dense imprecision is a comparison refusal, never a draft/view split.
+let denseSeed=91;const denseRandom=n=>(denseSeed=(Math.imul(denseSeed,1664525)+1013904223)>>>0)%n;
+const denseTarget=Array.from({length:30000},(_,i)=>i%80===79?'\n':'abcd'[denseRandom(4)]).join('');
+const denseResult=Array.from(denseTarget,(char,i)=>char==='\n'?char:i%2===0?'wxyz'[denseRandom(4)]:char).join('');
+assert.throws(()=>changes(denseTarget,denseResult),/Imprecise/);
+const denseSession=new ProposedSession(pair(denseTarget,denseTarget),undefined,[editCompartment.of(editExtensions(denseTarget))]),densePlan=pairedRows(denseTarget,denseTarget,denseTarget,[],[]);
+apply(denseSession,{changes:{from:0,to:denseTarget.length,insert:denseResult},userEvent:'input.paste'});
+const denseAnchor=editAnchor(densePlan,1000,denseTarget,denseResult);assert.equal(denseAnchor.approximate,true);assert.ok(editPosition(densePlan,denseAnchor,denseTarget,denseResult)<=denseResult.length);
+const captureEdit=uiMethod('captureAnchor(kind = this.lastScrolled)','restoreAnchor(anchor, kind = this.lastScrolled)'),updateEdit=uiMethod('updateEditor(transactions)','dispatch(spec, refresh = true)');
+let denseViewUpdates=0;const denseView={state:denseSession.state,scrollDOM:{scrollTop:0},elementAtHeight:()=>({from:0}),update(transactions){denseViewUpdates++;this.state=transactions.at(-1).state;}};
+const denseOwner={session:denseSession,editing:true,editor:denseView,plan:densePlan,captureAnchor(kind){return captureEdit.call(this,kind);}};
+for(const spec of [{changes:{from:denseSession.state.doc.length,insert:'next: edit\n'},userEvent:'input.type'},{changes:{from:0,insert:'# comment\n'},userEvent:'input.paste'}]){const tr=denseSession.state.update(spec);denseSession.update(tr);updateEdit.call(denseOwner,[tr]);assert.equal(denseView.state,denseSession.state);}
+assert.equal(denseViewUpdates,2);
+// Optional capture failures must not interrupt actual native document updates.
+denseOwner.captureAnchor=()=>{throw Error('Unavailable viewport');};const denseTr=denseSession.state.update({changes:{from:0,insert:'x'}});denseSession.update(denseTr);updateEdit.call(denseOwner,[denseTr]);assert.equal(denseView.state,denseSession.state);
+// A retained native editor renews the ticket after deferred off/on continuations.
+const toggleMode=uiMethod('toggleEdit(e)','mountEditor(anchor = this.captureAnchor("source"))');
+const mountStart=sourceUI.indexOf('\n  mountEditor('),mountEnd=sourceUI.indexOf('\n  changeDirection(e)');
+const compileMount=(EditorView)=>eval('({'+sourceUI.slice(mountStart,mountEnd)+'})').mountEditor;
+class StubEditorView{static scrollIntoView(pos){return {pos};}constructor(config){this.state=config.state;this.handlers={};this.scrollDOM={scrollTop:0,addEventListener:(name,f)=>this.handlers[name]=f,removeEventListener:name=>delete this.handlers[name]};}destroy(){this.destroyed=true;}}
+const mountMode=compileMount(StubEditorView),priorCancel=globalThis.cancelAnimationFrame;
+try{
+ globalThis.cancelAnimationFrame=()=>{};let linkedEvents=0;const firstAnchor={key:'t:1',boundary:0,offset:0};
+ const owner={editing:true,modeGeneration:1,session:{state:{doc:{toString:()=> 'line\n'}},targetText:'line\n'},plan:{rows:[{key:'t:1',targetLine:1,boundary:0,result:{}}]},captureAnchor:()=>firstAnchor,configureEdit(){},renderRoot:{querySelector:()=>({})},linked:true,lastScrolled:'source',linkScroll(){linkedEvents++;},updateComplete:Promise.resolve(),mountEditor(anchor){mountMode.call(this,anchor);}};
+ mountMode.call(owner,firstAnchor);const retained=owner.editor;
+ toggleMode.call(owner,{detail:{value:false}});toggleMode.call(owner,{detail:{value:true}});await owner.updateComplete;await Promise.resolve();
+ owner.editor.scrollDOM.scrollTop=160;owner.editor.handlers.scroll();assert.equal(owner.editor,retained);assert.equal(owner.lastScrolled,'result');assert.equal(linkedEvents,1);assert.equal(Object.keys(owner.editor.handlers).length,5);
+}finally{globalThis.cancelAnimationFrame=priorCancel;}
