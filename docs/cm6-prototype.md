@@ -22,8 +22,12 @@ candidate review input.
 
 Each attached pane header identifies its direction-dependent origin/destination:
 **Live HA version** / **To be committed to Git**, or **Git version** /
-**To be applied to live HA**, under **Proposed** / **Result**. Headers contain native
-Vaadin **Previous**, **Next** and **To Include** / **To Proposed**. These controls sit outside the editor scrollers
+**To be applied to live HA**, under **Proposed** / **Result**. Each version caption
+is a full-width theme-tinted strip below the controls and block status, directly
+against its editor border. It stays visible during internal code scrolling,
+including the lower **Edit result** view. Headers contain native
+Vaadin **Previous**, **Next** and **Include Change** / **Exclude Change**. These
+controls sit outside the editor scrollers
 and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
 It reaches every precise block, including
 multiple owners on one line, and reveals its stable target anchor. A code click

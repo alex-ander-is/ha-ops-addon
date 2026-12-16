@@ -90,25 +90,41 @@ async (page) => {
     await page.getByRole("option",{name:option,exact:true}).click();
     await sourceLabel(source).waitFor();
     await sourceLabel(result).waitFor();
-    for(const width of [390,1100]){
-      await page.setViewportSize({width,height:900});
-      const facts=await host.evaluate(async(el,{direction,source,result})=>{
+    for(const width of [360,390,1100]){
+      // Both editor rectangles are visible while checking their attached strips.
+      await page.setViewportSize({width,height:1100});
+      const inspect=async(editing)=>host.evaluate(async(el,{direction,editing})=>{
         await el.updateComplete;
-        for(let i=0;i<5;i++)await new Promise(r=>requestAnimationFrame(r));
-        const first=el.shadowRoot.querySelector("#proposed"),second=el.shadowRoot.querySelector("#included");
-        const label=text=>[...el.shadowRoot.querySelectorAll("*")].find(node=>node.childElementCount===0&&node.textContent.trim()===text);
-        return {
-          direction:el.direction,
-          expectedDirection:direction,
-          sourceBeforeCode:label(source)?.getBoundingClientRect().bottom<=first.getBoundingClientRect().top+1,
-          resultBeforeCode:label(result)?.getBoundingClientRect().bottom<=second.getBoundingClientRect().top+1,
-          sourceHeight:el.proposed.scrollDOM.clientHeight,
-          resultHeight:el.included.scrollDOM.clientHeight,
-          horizontalOverflow:document.documentElement.scrollWidth>innerWidth
-        };
-      },{direction,source,result});
-      check(facts.direction===direction&&facts.sourceBeforeCode&&facts.resultBeforeCode&&facts.sourceHeight===facts.resultHeight&&!facts.horizontalOverflow,JSON.stringify(facts));
-      evidence.push({width,...facts});
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const canvas=document.createElement('canvas'),context=canvas.getContext('2d');
+        const color=value=>{context.clearRect(0,0,1,1);context.fillStyle=value;context.fillRect(0,0,1,1);return [...context.getImageData(0,0,1,1).data].join();};
+        const panes=['source','result'].map(kind=>{
+          const header=el.shadowRoot.querySelector('[data-pane-header="'+kind+'"]'),strip=header.querySelector('.pane-caption');
+          const view=kind==='source'?el.proposed:editing?el.editor:el.included;
+          const a=strip.getBoundingClientRect(),b=view.scrollDOM.getBoundingClientRect(),pane=view.dom.parentElement.getBoundingClientRect();
+          const actions=header.querySelector('.pane-actions').getBoundingClientRect(),status=header.querySelector('.block-status').getBoundingClientRect();
+          return {kind,caption:strip.textContent.trim(),gap:b.top-a.bottom,belowControls:a.top>=Math.max(actions.bottom,status.bottom)-.5,
+            fullWidth:Math.abs(a.left-pane.left-1)<=1&&Math.abs(a.right-pane.right+1)<=1,
+            distinctFill:color(getComputedStyle(strip).backgroundColor)!==color(getComputedStyle(view.dom).backgroundColor),
+            height:view.scrollDOM.clientHeight,stripTop:a.top,stripBottom:a.bottom,scrollTop:view.scrollDOM.scrollTop,
+            labelsFit:[...header.querySelectorAll('vaadin-button')].every(button=>{const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect(),box=button.getBoundingClientRect();return text.left>=box.left&&text.right<=box.right&&getComputedStyle(button).whiteSpace==='nowrap';})};
+        });
+        return {direction:el.direction,expectedDirection:direction,editing,panes,horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
+      },{direction,editing});
+      const assertAttached=facts=>check(facts.direction===direction&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
+      const before=await inspect(false);assertAttached(before);
+      check(before.panes[0].caption===source&&before.panes[1].caption===result,'Direction captions stay exact.');
+      await host.evaluate(el=>{el.proposed.scrollDOM.scrollTop=80;el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));});
+      const scrolled=await inspect(false);assertAttached(scrolled);
+      check(scrolled.panes[0].scrollTop>0&&scrolled.panes.every((pane,index)=>Math.abs(pane.stripTop-before.panes[index].stripTop)<.5),'Inner scrolling leaves both caption strips fixed.');
+      await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+      await host.locator('#edit .cm-editor').waitFor({state:'visible'});
+      const editBefore=await inspect(true);assertAttached(editBefore);
+      await host.evaluate(el=>{el.editor.scrollDOM.scrollTop=80;});
+      const editScrolled=await inspect(true);assertAttached(editScrolled);
+      check(editScrolled.panes[1].scrollTop>0&&Math.abs(editScrolled.panes[1].stripTop-editBefore.panes[1].stripTop)<.5,'Edit result strip stays attached during native editor scrolling.');
+      await host.getByRole('checkbox',{name:'Edit result',exact:true}).click();
+      evidence.push({width,before,scrolled,editBefore,editScrolled});
     }
   }
   return evidence;
@@ -310,10 +326,10 @@ async (page) => {
   await host.locator('[data-pane-header="source"] [data-action="next"]').click();
   await settled();
   await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');if(!el?.plan)return false;const row=el.plan.blockRows.source.get(el.selected.source)?.[0],key=el.plan.rows[row]?.key,element=[...el.proposed.dom.querySelectorAll('.paired-row')].find(node=>node.dataset.rowKey===key);if(!element||!element.classList.contains('active-block'))return false;const a=element.getBoundingClientRect(),b=el.proposed.scrollDOM.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom;},undefined,{timeout:5000});
-  await host.getByRole('button',{name:'To Include',exact:true}).click();const accepted=await host.evaluate(el=>el.session.state.doc.toString());check(accepted!==initial,'Transfer changes only real R.');
-  check(await host.getByRole('button',{name:'To Include',exact:true}).isDisabled(),'Old source action is inactive after transfer.');
+  await host.getByRole('button',{name:'Include Change',exact:true}).click();const accepted=await host.evaluate(el=>el.session.state.doc.toString());check(accepted!==initial,'Transfer changes only real R.');
+  check(await host.getByRole('button',{name:'Include Change',exact:true}).isDisabled(),'Old source action is inactive after transfer.');
   await page.keyboard.press('Enter');check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Repeated Enter cannot transfer an unselected source block.');
-  await settled();await host.getByRole('button',{name:'To Proposed',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Inverse restores exact bytes.');await settled();
+  await settled();await host.getByRole('button',{name:'Exclude Change',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Inverse restores exact bytes.');await settled();
   await host.getByRole('button',{name:'Undo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Native Undo retains transfer semantics.');
   await host.getByRole('button',{name:'Redo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Native Redo restores exact target result.');
   check(evidence.filter(sample=>sample.pageStrip!==undefined).every(sample=>sample.pageStrip>=24&&!sample.horizontalOverflow),'Left page-scroll strip and horizontal containment remain.');
@@ -322,7 +338,7 @@ async (page) => {
   for(let index=0;index<currentIndex;index++)await host.locator('[data-pane-header="source"] [data-action="previous"]').click();
   await settled();
   check(await host.evaluate(el=>el.presentations.source.model.find(block=>block.key===el.selected.source)?.parts[0].from<el.session.targetText.indexOf('context_1')),'Select the light proposal before the source-overlap scenario.');
-  await host.getByRole('button',{name:'To Include',exact:true}).click();
+  await host.getByRole('button',{name:'Include Change',exact:true}).click();
   const beforeConflict=await host.evaluate(el=>el.session.state.doc.toString());
   await page.evaluate(async()=>{const response=await fetch('__dev_harness__/cm6-scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:'source-overlap'})});if(!response.ok)throw Error('Owned scenario failed.');});
   await host.getByRole('button',{name:'Reload File',exact:true}).click();await host.getByRole('alert').waitFor();
