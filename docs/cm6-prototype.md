@@ -25,7 +25,8 @@ Each attached pane header identifies its direction-dependent origin/destination:
 **To be applied to live HA**, under **Proposed** / **Result**. Each version caption
 is a full-width theme-tinted strip below the controls, directly
 against its editor border. It stays visible during internal code scrolling,
-including the lower **Edit Result** view. Headers contain native
+including the lower **Edit Result** view. The stable **Result** title and
+right-aligned **Edit Result** checkbox share one fixed-height title row. Headers contain native
 Vaadin **Previous**, **Next** and **Include Change** / **Exclude Change**. These
 controls sit outside the editor scrollers
 and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
@@ -35,7 +36,9 @@ selects its exact owner where distinguishable; ambiguous clicks retain a valid
 owner or select deterministically without changing text. One shared status row
 between the Proposed editor and Result header identifies
 the active pane, actual block index/count and target line/column or empty boundary.
-It follows navigation and Include/Exclude; hidden Result blocks are not presented
+The status stays one fixed-height line; full status/error text remains available
+through its accessible label and tooltip. It follows navigation and Include/Exclude;
+hidden Result blocks are not presented
 as active while editing, and genuine comparison errors remain visible. A continuous
 geometry-neutral gray outer frame plus precise
 underlined spans distinguish selection. Transfers use the existing certified model
@@ -50,8 +53,8 @@ uncertifiable coalesced overlaps refuse. Old callbacks cannot choose a newer blo
 real editable result; two panes remain visible. Native CM6 unified comparison
 keeps green current changes and red, uneditable original target widgets. The
 number/sign/text allocation remains 40/44/62px, with target-reference numbers
-and unnumbered inserted lines. Toggling preserves logical context and native
-selection/history; display configuration adds no document or history event. Its
+and unnumbered inserted lines. Toggling preserves logical context, exact intra-row pixel offset for mapped text,
+and native selection/history; display configuration adds no document or history event. Its
 retained EditorState owns text, selection and native Undo/Redo,
 including when editing is hidden. Presentation views never authorize candidate
 bytes or mutate the result through their original-document controls. Linked

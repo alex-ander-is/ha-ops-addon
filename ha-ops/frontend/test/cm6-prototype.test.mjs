@@ -267,7 +267,7 @@ apply(alreadyClean.session,alreadyClean.session.replacement(S));apply(alreadyCle
 const cleanState=alreadyClean.session.state,cleanDepth=undoDepth(cleanState),cleanRevision=alreadyClean.session.revision;
 alreadyClean.openReset();confirmReset.call(alreadyClean);assert.equal(alreadyClean.message,'Draft already clean.');assert.equal(alreadyClean.session.state.doc,cleanState.doc);assert.equal(undoDepth(alreadyClean.session.state),cleanDepth);assert.equal(alreadyClean.session.revision,cleanRevision);
 // Native edit adapter maps only certified positions, never presentation bytes.
-const {editCompartment,editExtensions,editLineNumber,mapEditOffset,editPosition,editAnchor}=await import('../src/cm6-edit.js');
+const {editCompartment,editExtensions,editLineNumber,mapEditOffset,editPosition,editAnchor,setEditScrollHandler,editLineTop}=await import('../src/cm6-edit.js');
 const {getOriginalDoc}=await import('@codemirror/merge');
 const {Transaction}=await import('@codemirror/state');
 for(const [T,R]of [['a\nb\nc\n','a\nadded\nb\nc\n'],['a\nremoved\nb\n','a\nb\n'],['a\nold\nz','a\nnew\nz'],['',''],['last','last\nadded'],['a\n\nx\n','a\nx\n']]){
@@ -311,12 +311,41 @@ denseOwner.captureAnchor=()=>{throw Error('Unavailable viewport');};const denseT
 const toggleMode=uiMethod('toggleEdit(e)','mountEditor(anchor = this.captureAnchor("source"))');
 const mountStart=sourceUI.indexOf('\n  mountEditor('),mountEnd=sourceUI.indexOf('\n  changeDirection(e)');
 const compileMount=(EditorView)=>eval('({'+sourceUI.slice(mountStart,mountEnd)+'})').mountEditor;
-class StubEditorView{static scrollIntoView(pos){return {pos};}constructor(config){this.state=config.state;this.handlers={};this.scrollDOM={scrollTop:0,addEventListener:(name,f)=>this.handlers[name]=f,removeEventListener:name=>delete this.handlers[name]};}destroy(){this.destroyed=true;}}
+class StubEditorView{static scrollIntoView(pos){return {pos};}constructor(config){this.state=config.state;this.handlers={};this.scrollDOM={scrollTop:0,addEventListener:(name,f)=>this.handlers[name]=f,removeEventListener:name=>delete this.handlers[name]};}requestMeasure(){}destroy(){this.destroyed=true;}}
 const mountMode=compileMount(StubEditorView),priorCancel=globalThis.cancelAnimationFrame;
 try{
  globalThis.cancelAnimationFrame=()=>{};let linkedEvents=0;const firstAnchor={key:'t:1',boundary:0,offset:0};
- const owner={editing:true,modeGeneration:1,session:{state:{doc:{toString:()=> 'line\n'}},targetText:'line\n'},plan:{rows:[{key:'t:1',targetLine:1,boundary:0,result:{}}]},captureAnchor:()=>firstAnchor,configureEdit(){},renderRoot:{querySelector:()=>({})},linked:true,lastScrolled:'source',linkScroll(){linkedEvents++;},updateComplete:Promise.resolve(),mountEditor(anchor){mountMode.call(this,anchor);}};
+ const owner={editing:true,modeGeneration:1,session:{state:{doc:{toString:()=> 'line\n'}},targetText:'line\n'},plan:{rows:[{key:'t:1',targetLine:1,boundary:0,result:{}}]},captureAnchor:()=>firstAnchor,configureEdit(){},restoreEditing(){},renderRoot:{querySelector:()=>({})},linked:true,lastScrolled:'source',linkScroll(){linkedEvents++;},updateComplete:Promise.resolve(),mountEditor(anchor){mountMode.call(this,anchor);}};
  mountMode.call(owner,firstAnchor);const retained=owner.editor;
  toggleMode.call(owner,{detail:{value:false}});toggleMode.call(owner,{detail:{value:true}});await owner.updateComplete;await Promise.resolve();
  owner.editor.scrollDOM.scrollTop=160;owner.editor.handlers.scroll();assert.equal(owner.editor,retained);assert.equal(owner.lastScrolled,'result');assert.equal(linkedEvents,1);assert.equal(Object.keys(owner.editor.handlers).length,5);
 }finally{globalThis.cancelAnimationFrame=priorCancel;}
+
+// Actual toggle anchor geometry retains13px inside a row plus4px padding.
+const restoreEditPixels=uiMethod('restoreEditing(anchor, kind, followersOnly = false)','toggleEdit(e)');
+const pixelText=Array.from({length:40},(_,i)=>'line_'+i).join('\n'),pixelSession=new ProposedSession(pair(pixelText,pixelText),undefined,[editCompartment.of(editExtensions(pixelText))]);
+const pixelPlan=pairedRows(pixelText,pixelText,pixelText,[],[]),pixelDoc=pixelSession.state.doc,pixelOffsets=pixelPlan.rows.map((_,i)=>i*20);
+const pixelPair={documentPadding:{top:4},scrollDOM:{scrollTop:277,scrollHeight:1000,clientHeight:240},elementAtHeight:()=>({from:26})};
+const pixelEditor={state:pixelSession.state,documentPadding:{top:4},scrollDOM:{scrollTop:0,scrollHeight:1000,clientHeight:240},lineBlockAt:()=>({top:240}),elementAtHeight:()=>({from:pixelDoc.line(14).from})};
+const pixelOwner={plan:pixelPlan,session:pixelSession,editing:false,included:pixelPair,proposed:pixelPair,offsets:pixelOffsets,heights:pixelPlan.rows.map(()=>20),linked:false,lastScrolled:'result',expectedScroll:{}};
+const preserved=captureEdit.call(pixelOwner,'result');assert.equal(preserved.offset,13);assert.equal(preserved.key,'t:14');pixelOwner.editing=true;pixelOwner.editor=pixelEditor;
+restoreEditPixels.call(pixelOwner,preserved,'result');assert.equal(pixelEditor.scrollDOM.scrollTop,257);
+const returned=captureEdit.call(pixelOwner,'result');assert.equal(returned.offset,13);assert.equal(returned.key,preserved.key);pixelOwner.editing=false;
+restoreAnchor.call(pixelOwner,returned,'result');assert.equal(pixelPair.scrollDOM.scrollTop,277);
+
+// A native deleted-widget composite is anchored against its real Text member.
+const edgeT='before\nremoved\nafter\n',edgeR='before\nafter\n',edgeSession=new ProposedSession(pair(edgeR,edgeT),undefined,[editCompartment.of(editExtensions(edgeT))]);apply(edgeSession,edgeSession.replacement(edgeR));
+const edgePlan=pairedRows(edgeT,edgeR,edgeR,edgeSession.sourceBlocks,edgeSession.includedBlocks),edgePos=edgeR.indexOf('after');
+const edgePair={documentPadding:{top:4},scrollDOM:{scrollTop:37,scrollHeight:1000,clientHeight:240},elementAtHeight:()=>({from:2})};
+const edgeView={state:edgeSession.state,documentPadding:{top:4},scrollDOM:{scrollTop:0,scrollHeight:1000,clientHeight:240},elementAtHeight:()=>({from:edgePos}),lineBlockAt:()=>({top:20,type:[{from:0,to:edgePos,top:0,type:0},{from:edgePos,to:edgePos,top:20,type:0},{from:edgePos,to:edgePos,top:20,type:1},{from:edgePos,to:edgeR.length,top:40,type:0}]})};
+assert.equal(editLineTop(edgeView,edgePos),40);
+const edgeOwner={plan:edgePlan,session:edgeSession,editing:false,included:edgePair,proposed:edgePair,offsets:edgePlan.rows.map((_,i)=>i*20),heights:edgePlan.rows.map(()=>20),linked:false,lastScrolled:'result',expectedScroll:{}};
+const removedAnchor=captureEdit.call(edgeOwner,'result');assert.equal(removedAnchor.key,'t:2');assert.equal(removedAnchor.offset,13);edgeOwner.editing=true;edgeOwner.editor=edgeView;
+restoreEditPixels.call(edgeOwner,removedAnchor,'result');assert.equal(edgeView.scrollDOM.scrollTop,37);
+const signedAnchor=captureEdit.call(edgeOwner,'result');assert.equal(signedAnchor.key,'t:3');assert.equal(signedAnchor.offset,-7);edgeOwner.editing=false;restoreAnchor.call(edgeOwner,signedAnchor,'result');assert.equal(edgePair.scrollDOM.scrollTop,37);
+// The one-shot public scroll hook delegates superseding or unrelated targets.
+const {EditorView:ScrollView}=await import('@codemirror/view');const {EditorSelection}=await import('@codemirror/state');
+const pendingText='line\n'.repeat(100),pendingAnchor={key:'t:1',boundary:0,offset:13};
+const pendingOwner=()=>{let writes=0;const owner={modeGeneration:1,editing:true,session:{state:EditorState.create({doc:pendingText,extensions:editExtensions(pendingText)}),targetText:pendingText},plan:{rows:[{key:'t:1',boundary:0,targetLine:1,result:{}}]},configureEdit(){},renderRoot:{querySelector:()=>({})},captureAnchor:()=>pendingAnchor,restoreEditing(){writes++;},linked:true};mountMode.call(owner,pendingAnchor);return {owner,handler:owner.editor.state.facet(ScrollView.scrollHandler)[0],writes:()=>writes};};
+for(const reason of ['intent','range','options']){const {owner,handler,writes}=pendingOwner(),before=writes();if(reason==='intent')owner.editor.handlers.wheel();const range=EditorSelection.cursor(reason==='range'?450:0),options={y:reason==='options'?'nearest':'start',yMargin:0};assert.equal(handler(owner.editor,range,options),false);assert.equal(writes(),before);assert.equal(handler(owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),false);}
+const ownedPending=pendingOwner(),ownedBefore=ownedPending.writes();assert.equal(ownedPending.handler(ownedPending.owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),true);assert.equal(ownedPending.writes(),ownedBefore+1);

@@ -1,8 +1,21 @@
 import { Text, Compartment } from "@codemirror/state";
-import { EditorView, lineNumbers, gutter, GutterMarker, lineNumberWidgetMarker } from "@codemirror/view";
+import { EditorView, lineNumbers, gutter, GutterMarker, lineNumberWidgetMarker, BlockType } from "@codemirror/view";
 import { unifiedMergeView, getOriginalDoc, getChunks } from "@codemirror/merge";
 import { changes } from "./cm6-proposed.js";
 import { resolveAnchor } from "./cm6-paired.js";
+const pendingScrolls = /* @__PURE__ */ new WeakMap();
+function setEditScrollHandler(view, handler) {
+  pendingScrolls.set(view, handler);
+}
+function editLineTop(view, pos) {
+  const block = view.lineBlockAt(pos);
+  if (Array.isArray(block.type)) {
+    const texts = block.type.filter((part) => part.type === BlockType.Text);
+    const text = texts.find((part) => part.from === pos && part.to > pos) || texts.find((part) => part.from < pos && part.to > pos) || texts.filter((part) => part.from === pos).at(-1) || texts.at(-1);
+    if (text) return text.top;
+  }
+  return block.top;
+}
 function mapEditOffset(pos, edits, reverse = false) {
   let delta = 0;
   for (const c of edits) {
@@ -104,6 +117,7 @@ function editLineNumber(number, state) {
 }
 function editExtensions(target) {
   return [
+    EditorView.scrollHandler.of((view, range, options) => pendingScrolls.get(view)?.(range, options) || false),
     unifiedMergeView({ original: target, mergeControls: false, gutter: false, allowInlineDiffs: false, syntaxHighlightDeletions: false, highlightChanges: true, diffConfig: { scanLimit: 1e4, timeout: 30 } }),
     lineNumbers({ formatNumber: editLineNumber }),
     lineNumberWidgetMarker.of((view, widget, block) => {
@@ -125,6 +139,8 @@ export {
   editCompartment,
   editExtensions,
   editLineNumber,
+  editLineTop,
   editPosition,
-  mapEditOffset
+  mapEditOffset,
+  setEditScrollHandler
 };

@@ -17,6 +17,16 @@ async (page) => {
       return index>=0&&status.textContent.trim()===`${expectedPane} · Block ${index+1}/${model.length} · ${el.blockExtent(model[index])}`;
     },expectedPane,{timeout:5000});
   };
+  const pixelSnapshot=async(text,editing)=>host.evaluate((el,{text,editing})=>{
+    const view=editing?el.editor:el.included,root=el.shadowRoot,header=root.querySelector('[data-pane-header="result"]');
+    const line=[...view.dom.querySelectorAll(editing?'.cm-line':'.paired-row-text')].find(node=>node.textContent===text);
+    if(!line)throw Error('Pixel probe text not mounted: '+text);
+    const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);let node=walker.nextNode();while(node&&!node.textContent.length)node=walker.nextNode();
+    const range=document.createRange();range.setStart(node,0);range.setEnd(node,1);
+    const box=range.getBoundingClientRect(),scroll=view.scrollDOM.getBoundingClientRect(),h=header.getBoundingClientRect(),check=header.querySelector('vaadin-checkbox').getBoundingClientRect();
+    return {glyphY:box.top,glyphX:box.left-scroll.left,scrollerY:scroll.top,headerHeight:h.height,title:header.querySelector('h2').textContent,rightGap:h.right-check.right,outerScroll:window.scrollY,text:el.session.state.doc.toString(),revision:el.session.revision,selection:JSON.stringify(el.session.state.selection.toJSON())};
+  },{text,editing});
+  const assertStablePixels=(before,after)=>check(Math.abs(before.glyphY-after.glyphY)<=1&&Math.abs(before.glyphX-after.glyphX)<=1&&Math.abs(before.scrollerY-after.scrollerY)<=1&&before.headerHeight===after.headerHeight&&after.title==='Result'&&after.rightGap>=6&&after.rightGap<=8&&before.outerScroll===after.outerScroll&&before.text===after.text&&before.revision===after.revision&&before.selection===after.selection,JSON.stringify({before,after}));
   const resultControls = async page => {
   const host = page.locator("ha-ops-cm6-prototype");
   const check = (v, m) => { if (!v) throw Error(m); };
@@ -105,7 +115,7 @@ async (page) => {
     await page.getByRole("option",{name:option,exact:true}).click();
     await sourceLabel(source).waitFor();
     await sourceLabel(result).waitFor();
-    for(const width of [360,390,1100]){
+    for(const width of [360,400,1200]){
       // Both editor rectangles are visible while checking their attached strips.
       await page.setViewportSize({width,height:1100});
       const inspect=async(editing)=>host.evaluate(async(el,{direction,editing})=>{
@@ -126,9 +136,9 @@ async (page) => {
         });
         const shared=el.shadowRoot.querySelectorAll('[data-shared-block-status]'),status=shared[0];
         const sharedBetween=shared.length===1&&!el.shadowRoot.querySelector('[data-pane-header] .block-status')&&status.previousElementSibling===el.shadowRoot.querySelector('#proposed')&&status.nextElementSibling===el.shadowRoot.querySelector('[data-pane-header="result"]');
-        return {direction:el.direction,expectedDirection:direction,editing,panes,sharedBetween,horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
+        return {direction:el.direction,expectedDirection:direction,editing,panes,sharedBetween,sharedSingleLine:status.getBoundingClientRect().height===34&&status.getAttribute('aria-label')===status.textContent.trim(),horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
       },{direction,editing});
-      const assertAttached=facts=>check(facts.direction===direction&&facts.sharedBetween&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
+      const assertAttached=facts=>check(facts.direction===direction&&facts.sharedBetween&&facts.sharedSingleLine&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
       const before=await inspect(false);assertAttached(before);
       check(before.panes[0].caption===source&&before.panes[1].caption===result,'Direction captions stay exact.');
       await host.evaluate(el=>{el.proposed.scrollDOM.scrollTop=80;el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));});
@@ -141,7 +151,16 @@ async (page) => {
       const editScrolled=await inspect(true);assertAttached(editScrolled);
       check(editScrolled.panes[1].scrollTop>0&&Math.abs(editScrolled.panes[1].stripTop-editBefore.panes[1].stripTop)<.5,'Edit Result strip stays attached during native editor scrolling.');
       await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
-      evidence.push({width,before,scrolled,editBefore,editScrolled});
+      await host.evaluate(async el=>{el.included.scrollDOM.scrollTop=277;el.included.scrollDOM.dispatchEvent(new Event('scroll'));for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));});
+      const pixelBefore=await pixelSnapshot('context_10: unchanged',false);
+      for(let repeat=0;repeat<2;repeat++){
+        await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();await host.locator('#edit .cm-editor').waitFor({state:'visible'});
+        await host.evaluate(async()=>{for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));});
+        assertStablePixels(pixelBefore,await pixelSnapshot('context_10: unchanged',true));
+        await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();await host.evaluate(async el=>{await el.updateComplete;for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));});
+        assertStablePixels(pixelBefore,await pixelSnapshot('context_10: unchanged',false));
+      }
+      evidence.push({width,before,scrolled,editBefore,editScrolled,pixelBefore});
     }
   }
   return evidence;
@@ -178,6 +197,27 @@ async (page) => {
   await page.setViewportSize({width:390,height:1100});
   await host.locator('#proposed [data-row-key="t:17"] [data-row-text]').click();
   await host.getByRole('button',{name:'Include Change',exact:true}).click();
+  for(const width of [360,400,1200]){
+    await page.setViewportSize({width,height:1100});
+    for(const scrollTop of [337,357,377]){
+      await host.evaluate(async(el,scrollTop)=>{
+        el.included.scrollDOM.scrollTop=scrollTop;
+        el.included.scrollDOM.dispatchEvent(new Event('scroll'));
+        for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));
+      },scrollTop);
+      const changedPixels=await pixelSnapshot('context_14: unchanged',false);
+      for(let repeat=0;repeat<2;repeat++){
+        await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
+        await host.locator('#edit .cm-editor').waitFor({state:'visible'});
+        await host.evaluate(async()=>{for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));});
+        assertStablePixels(changedPixels,await pixelSnapshot('context_14: unchanged',true));
+        await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
+        await host.evaluate(async el=>{await el.updateComplete;for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));});
+        assertStablePixels(changedPixels,await pixelSnapshot('context_14: unchanged',false));
+      }
+    }
+  }
+  await page.setViewportSize({width:390,height:1100});
   await host.evaluate(el=>{el.included.scrollDOM.scrollTop=270;el.included.scrollDOM.dispatchEvent(new Event('scroll'));});
   await host.evaluate(async el=>{for(let i=0;i<4;i++)await new Promise(r=>requestAnimationFrame(r));el._editProof={text:el.session.state.doc.toString(),revision:el.session.revision,anchor:el.captureAnchor('result')};});
   await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
