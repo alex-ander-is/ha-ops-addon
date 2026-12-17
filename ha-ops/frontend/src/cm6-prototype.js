@@ -123,6 +123,11 @@ class CM6Prototype extends LitElement {
     for (const row of this.plan.rows) for (const kind of ["source", "result"]) max = Math.max(max, context.measureText(row[kind].text.replace(/\t/g, "    ")).width);
     return Math.ceil(max + 68);
   }
+  captureCandidate() {
+    if (!this.session || this.session.conflict || this.comparisonError || this.busy) throw Error("Reload or resolve this file before continuing.");
+    return Object.freeze({path:this.session.snapshot.path, identity:this.session.snapshot.identity,
+      revision:this.session.revision, result:serialize(this.session.state)});
+  }
   suspend() {
     if (!this.session) return this.restored || null;
     const anchors = { source: this.captureAnchor("source"), result: this.captureAnchor("result") };
@@ -208,6 +213,7 @@ class CM6Prototype extends LitElement {
     }
   }
   refresh() {
+    this.dispatchEvent(new CustomEvent("candidate-changed", {bubbles:true,composed:true}));
     this.snapshot = this.session.snapshot;
     const editAnchorBefore = this.editRestoreAnchor || (this.editing && this.editor ? this.captureAnchor("result") : null);
     this.editRestoreAnchor = null;
@@ -694,10 +700,16 @@ class CM6Prototype extends LitElement {
     this.busy = true;
     this.reviewResult = null;
     try {
-      const url = new URL("__dev_harness__/cm6-snapshot", this.base);
-      url.searchParams.set("case", this.session.snapshot.case);
-      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
-      const data = await response.json();
+      let data, response;
+      if (this.nativeRead) {
+        data = await this.nativeRead(controller.signal);
+        response = {ok:true};
+      } else {
+        const url = new URL("__dev_harness__/cm6-snapshot", this.base);
+        url.searchParams.set("case", this.session.snapshot.case);
+        response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        data = await response.json();
+      }
       if (generation !== this.generation || owner !== this.session || revision !== owner.revision || direction !== this.direction || controller.signal.aborted) {
         if (generation === this.generation) this.message = "Draft changed during Reload File; exact result preserved. Retry explicitly.";
         return;
@@ -709,6 +721,7 @@ class CM6Prototype extends LitElement {
         this.refresh();
       } else this.install(next);
       this.stale = !!this.session.conflict;
+      if (this.nativeRead) this.dispatchEvent(new CustomEvent("native-file-loaded", {detail:data,bubbles:true,composed:true}));
       this.message = this.stale ? "Reload conflict: exact draft preserved." : next === owner ? "File reloaded; result and history preserved." : "File reloaded with compatible edits; history baseline restarted.";
     } catch (e) {
       if (generation === this.generation) this.message = e.message + " Draft preserved; retry Reload File.";
@@ -796,7 +809,13 @@ function openPrototype(snapshot, base) {
   el.base = base;
   document.querySelector("ha-ops-app")?.replaceWith(el);
 }
+function validateNativeSnapshot(snapshot, direction) {
+  if(snapshot.capability!=="cm6-native-v1")throw Error("Expected a native file snapshot.");
+  new DraftSession(snapshot,direction);
+  return snapshot;
+}
 export {
   CM6Prototype,
+  validateNativeSnapshot,
   openPrototype
 };

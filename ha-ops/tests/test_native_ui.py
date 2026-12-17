@@ -960,21 +960,21 @@ def test_native_diff_row_independent_disclosure_and_safe_region_identity():
  const requests=[];n.loadFile=path=>requests.push(path);
  const row=fileRow(n,path);eventHandler(row,'change')({target:{checked:true}});
  assert(n.selectedFiles.has(path));assert(!n.openFiles.has(path));assert.equal(requests.length,0);
- const arrow=allTemplates(row).find(template=>template.strings.join('').includes('class="file-disclosure"'));
+ const arrow=allTemplates(row).find(template=>template.strings.join('').includes('class="candidate-disclosure"'));
  assert(arrow);assert.equal(valueAfter(arrow,'aria-expanded'),'false');
  const id=valueAfter(arrow,'aria-controls');assert.equal(id,n.fileRegionId(path));assert.match(id,/^[a-z0-9-]+$/);
  assert.notEqual(id,n.fileRegionId(other));assert.notEqual(id,new HaOpsNativePreview().fileRegionId(path));assert.equal(id,n.fileRegionId(path));
  eventHandler(arrow,'click')();assert(n.openFiles.has(path));assert(n.selectedFiles.has(path));assert.deepEqual(requests,[path]);
- const opened=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-disclosure"'));
+ const opened=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="candidate-disclosure"'));
  assert.equal(valueAfter(opened,'aria-expanded'),'true');assert.equal(valueAfter(opened,'aria-controls'),id);
  const region=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-content"'));
- assert.equal(valueAfter(region,'id'),id);assert.equal(valueAfter(region,'?hidden'),false);
+ assert.equal(valueAfter(region,'id'),id);
  eventHandler(opened,'click')();assert(!n.openFiles.has(path));assert.deepEqual(requests,[path]);
  const closedRegion=allTemplates(fileRow(n,path)).find(template=>template.strings.join('').includes('class="file-content"'));
- assert.equal(valueAfter(closedRegion,'?hidden'),true);
- assert(!allTemplates(fileRow(n,'homeassistant/big')).some(template=>template.strings.join('').includes('class="file-disclosure"')));
+ assert.equal(closedRegion,undefined);
+ assert.equal(valueAfter(allTemplates(fileRow(n,'homeassistant/big')).find(template=>template.strings.join('').includes('class="candidate-disclosure"')),'?disabled'),true);
  const templates=allTemplates(fileRow(n,path));
- assert(templates.some(template=>template.values.includes(path)&&template.strings.join('').includes('class="file-path"')));
+ assert(templates.some(template=>template.values.includes(path)&&template.strings.join('').includes('class="candidate-name"')));
  assert(!templates.some(template=>/<(?:section|code|div)[^>]*@(?:click|keydown)=/.test(template.strings.join(''))));
  assert(!templates.some(template=>template.strings.join('').includes('@opened-changed=')));
  """)
@@ -1261,8 +1261,8 @@ def test_change_tree_merges_real_directories_and_preserves_canonical_records():
    assert.equal(rows.find(row=>row.path==='homeassistant/ab/same.yaml').depth,2);
    assert.deepEqual(rows.filter(row=>row.patch).map(row=>row.patch).sort((a,b)=>a.path.localeCompare(b.path)),patches.slice().sort((a,b)=>a.path.localeCompare(b.path)));
    assert(rows.every(row=>!row.hidden));assert.equal(JSON.stringify(patches),unchanged);
-   const synthetic=n.fileRows().filter(t=>valueAfter(t,'data-group-path')!==null);assert.equal(synthetic.length,2);
-   assert(synthetic.every(t=>!allTemplates(t).some(child=>child.strings.join('').includes('<vaadin-checkbox'))));
+   assert.equal(n.fileRows().length,patches.length);assert.deepEqual(n.fileRows().map(t=>valueAfter(t,'data-file-path')),patches.map(row=>row.path));
+   for(const row of patches)n.fileDetails.set(row.path,{file:validFile(row.path),cm6Reason:'Whole-file fixture'});
    n.selectAllFiles(true);assert.deepEqual([...n.selectedFiles].sort(),patches.map(p=>p.path).sort());
    n.toggleChangeDirectory(directory.path);assert.equal(n.changeTreeRows().filter(row=>row.hidden).length,2);
    assert(!n.changeTreeRows().find(row=>row.path==='homeassistant/ab/same.yaml').hidden);
@@ -1291,61 +1291,27 @@ def test_change_hierarchy_collapse_preserves_pending_diff_and_fresh_result_fence
  """)
 
 
-def test_change_tree_bulk_disclosure_closes_nested_folders_and_preserves_selection():
+def test_changes_single_disclosure_preserves_selection():
     _diff_row_js("""
  const n=new HaOpsNativePreview();n.connection='http';
- const directory={path:'homeassistant/a',entry_kind:'directory',kind:'metadata'};
- const paths=['homeassistant/a/nested/file.yaml','homeassistant/ab/file.yaml'];
- n.result={ticket:'one',intent:'save',patches:[directory,...paths.map(path=>({path,kind:'modified'})),{path:'homeassistant/a/meta.yaml',kind:'metadata'},{path:'homeassistant/a/large.yaml',eligible:false}]};
- n.selectAllFiles(true);const selected=n.selectedFiles,patches=JSON.stringify(n.result.patches);
- const loaded=[];n.loadFile=path=>loaded.push(path);
- const disclosure=path=>allTemplates(n.fileRows().find(t=>valueAfter(t,'data-file-path')===path||valueAfter(t,'data-group-path')===path)).find(t=>t.strings.join('').includes('class="file-disclosure"'));
- for(let cycle=0;cycle<3;cycle++){
-   n.expandAllFiles(true);assert.deepEqual([...n.openFiles],paths);assert.equal(n.collapsedDirectories.size,0);
-   assert(n.changeTreeRows().every(row=>!row.hidden));
-   for(const path of ['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab',...paths])assert.equal(valueAfter(disclosure(path),'aria-expanded'),'true');
-   n.expandAllFiles(false);assert.equal(n.openFiles.size,0);
-   assert.deepEqual([...n.collapsedDirectories].sort(),['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab']);
-   assert(n.changeTreeRows().filter(row=>row.depth>0).every(row=>row.hidden));
-   for(const path of ['homeassistant','homeassistant/a','homeassistant/a/nested','homeassistant/ab',...paths])assert.equal(valueAfter(disclosure(path),'aria-expanded'),'false');
-   // Opening one ancestor must not reopen any nested folder or file diff.
-   n.toggleChangeDirectory('homeassistant');
-   assert.equal(n.changeTreeRows().find(row=>row.path==='homeassistant/a').hidden,false);
-   assert.equal(n.changeTreeRows().find(row=>row.path===paths[0]).hidden,true);
-   n.expandAllFiles(false);assert.equal(n.collapsedDirectories.has('homeassistant'),true);
-   assert.equal(n.selectedFiles,selected);assert.equal(JSON.stringify(n.result.patches),patches);
- }
- assert.deepEqual(loaded,[...paths,...paths,...paths]);
+ const paths=['homeassistant/a/file.yaml','homeassistant/b/file.yaml'];
+ n.result={ticket:'one',intent:'save',patches:paths.map(path=>({path,kind:'modified'}))};
+ n.loadFile=()=>{};n.selectAllFiles(true);const selected=[...n.selectedFiles];
+ n.expandFile(paths[0],true);assert.deepEqual([...n.openFiles],[paths[0]]);
+ n.expandFile(paths[1],true);assert.deepEqual([...n.openFiles],[paths[1]]);
+ assert.deepEqual([...n.selectedFiles],selected);
+ n.expandFile(paths[1],false);assert.equal(n.openFiles.size,0);assert.deepEqual([...n.selectedFiles],selected);
  """)
 
 
-def test_change_tree_bulk_buttons_work_without_content_diffs():
+def test_changes_has_no_bulk_disclosure_or_legacy_grid_controls():
     _diff_row_js("""
  const n=new HaOpsNativePreview();n.connection='http';n.saveTemplate=n.applyTemplate=()=>nothing;
- const button=label=>{
-   const template=allTemplates(n.render()).find(t=>t.strings.some(part=>part.includes('>'+label+'</vaadin-button>')));
-   const index=template.strings.findIndex(part=>part.includes('>'+label+'</vaadin-button>'));
-   return {disabled:template.values[index-2],click:template.values[index-1]};
- };
- const cases=[
-   [{path:'homeassistant/a/nested',entry_kind:'directory',kind:'metadata'}],
-   [{path:'homeassistant/a/meta.yaml',kind:'metadata'}],
-   [{path:'homeassistant/a/large.yaml',eligible:false,reason:'File is too large'}],
- ];
- for(const patches of cases){
+ for(const patches of [[],[{path:'homeassistant/a.yaml',kind:'modified'}],[{path:'folder',entry_kind:'directory',kind:'metadata'}]]){
    n.result={ticket:'one',intent:'save',patches,source:'head',policies:[],blocked:[],issues:[]};
-   n.selectAllFiles(true);const selected=n.selectedFiles;let reads=0;n.loadFile=()=>reads++;
-   assert.equal(button('Expand All').disabled,false);assert.equal(button('Collapse All').disabled,false);
-   button('Collapse All').click();assert(n.changeTreeRows().filter(row=>row.depth>0).every(row=>row.hidden));assert.equal(n.openFiles.size,0);
-   button('Expand All').click();assert(n.changeTreeRows().every(row=>!row.hidden));assert.equal(n.openFiles.size,0);
-   assert.equal(reads,0);assert.equal(n.selectedFiles,selected);
-   const actions=allTemplates(n.render()).find(t=>t.strings.join('').includes('>Expand All</vaadin-button>'));
-   // The next button after Collapse All is the content-only wrapping control.
-   assert.equal(actions.values[actions.strings.findIndex(part=>part.includes('>Collapse All</vaadin-button>'))],true);
- }
- for(const patches of [[],[{path:'metadata-only',kind:'metadata'}],[{path:'empty-folder',entry_kind:'directory',kind:'metadata'}]]){
-   n.result={ticket:'one',intent:'save',patches,source:'head',policies:[],blocked:[],issues:[]};
-   assert.equal(button('Expand All').disabled,true);assert.equal(button('Collapse All').disabled,true);
+   const text=allTemplates(n.render()).map(t=>t.strings.join('')).join('');
+   assert(!/Expand All|Collapse All|Select All|Select None|Unwrap All Lines|change-columns/.test(text));
+   assert.equal(n.openFiles.size,0);assert.equal(n.selectedFiles.size,0);
  }
  """)
 
@@ -1387,16 +1353,12 @@ def test_full_path_copy_is_exact_async_latest_only_and_has_manual_recovery():
  """)
 
 
-def test_change_details_single_line_retains_full_text_and_prioritizes_eligibility():
+def test_change_details_retains_refusal_and_exact_metadata():
     _diff_row_js("""
- const n=new HaOpsNativePreview();const path='homeassistant/.storage/ble_esl.01M6JZRPN2PBVHD7347NEGCJ2Z.images';
+ const n=new HaOpsNativePreview();const path='homeassistant/.storage/ble_esl.images';
  n.result={patches:[{path,kind:'metadata',eligible:false,reason:'File is too large',metadata:{before:{kind:'file',uid:1,gid:2,mode:'0644'},after:{kind:'file',uid:3,gid:4,mode:'0640'}}}]};
- const details=allTemplates(fileRow(n,path)).find(t=>t.strings.join('').includes('class="file-details"'));
- const full='File is too large • Metadata • UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640 • BLE ESL images';
- assert.equal(details.values[details.strings.findIndex(part=>part.includes('<div class="file-details" title='))],full);
- const spans=allTemplates(details).filter(t=>t.strings.some(part=>part.endsWith('<span class=')));
- assert.deepEqual(spans.map(t=>t.values.at(-1)),['File is too large','Metadata','UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640','BLE ESL images']);
- assert(spans.every(t=>!t.strings.join('').includes('aria-hidden')));
+ const values=allTemplates(fileRow(n,path)).flatMap(t=>t.values);
+ assert(values.includes('File is too large'));assert(values.includes('UID 1 → 3 • GID 2 → 4 • Mode 0644 → 0640'));assert(values.includes(path));
  """)
 
 
@@ -1467,13 +1429,13 @@ def test_save_honest_deltas_scope_effects_and_independent_directory_properties()
  const child={path:dir.path+'/child',kind:'modified'};
  n.result={intent:'save',patches:[dir,child]};
  const row=fileRow(n,dir.path),templates=allTemplates(row);
- const properties=templates.find(t=>t.strings.join('').includes('data-directory-properties='));assert(properties);
+ assert(templates.some(t=>t.values.includes('Mode 0755 → 0750')));
  const checks=templates.filter(t=>t.strings.join('').includes('<vaadin-checkbox'));assert.equal(checks.length,1);
- assert.match(valueAfter(checks[0],'aria-label'),/folder properties/);
+ assert.equal(valueAfter(checks[0],'label'),'Select '+dir.path);
  eventHandler(checks[0],'change')({target:{checked:true}});assert.deepEqual([...n.selectedFiles],[dir.path]);
  n.toggleFile(child.path,true);n.toggleFile(dir.path,false);assert.deepEqual([...n.selectedFiles],[child.path]);
  n.toggleChangeDirectory(dir.path);assert(n.changeTreeRows().find(r=>r.path===child.path).hidden);assert(!n.changeTreeRows().find(r=>r.path===dir.path).hidden);
- n.result={intent:'save',patches:[dir]};assert(allTemplates(fileRow(n,dir.path)).some(t=>t.strings.join('').includes('data-directory-properties=')));
+ n.result={intent:'save',patches:[dir]};assert.equal(valueAfter(fileRow(n,dir.path),'data-file-path'),dir.path);
  n.toggleFile(dir.path,true);let payload;n.runCommand=async(command,body)=>{payload=body;return {native_result:{review_id:'review'}};};await n.reviewSave();assert.deepEqual(payload.selected,[]);assert.deepEqual(payload.selected_directories,[dir.path]);
  n.result={intent:'save',patches:[{path:'deleted',kind:'deleted'}]};
  const review={review_id:'scope',scope_changed:true,exclusions:[],files:[{path:'deleted',patch:'-deleted'}],selected_directories:[],parent_changes:[],ambiguous_preserved:['keep <&>'],subject:n.saveSubject};
@@ -1500,4 +1462,77 @@ def test_save_transport_boundary_clears_dialog_before_parent_render_without_appl
  assert.equal(n.connection,'connected');assert.equal(n.saveConfirmation,null);
  assert.equal(n.applyReview,apply);assert.equal(n.applyConfirmOpen,true);assert(n.result);
  await n.confirmSave(context,{type:'confirm'});assert.equal(sends,0);
+ """)
+
+
+def test_exact_result_capture_fences_delayed_review_and_cached_selection():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const path='homeassistant/a.yaml';n.result={ticket:'one',intent:'save',patches:[{path,kind:'modified'}]};
+ n.selectedFiles.add(path);n.fileDetails.set(path,{snapshot:{path,identity:'native'}});
+ let revision=1,text='accepted: yes\\nmanual: keep\\n',nodes=[];
+ const editor={snapshot:{path},session:{direction:'ha-to-git'},captureCandidate:()=>Object.freeze({path,identity:'native',revision,result:text}),suspend:()=>({session:{nativeHistory:'retained',direction:'ha-to-git'}}),remove:()=>{nodes=[];}};
+ nodes=[editor];n.renderRoot={querySelectorAll:()=>nodes};
+ let finish,body;n.runCommand=async(command,payload)=>{body=payload;return new Promise(resolve=>finish=resolve);};
+ const waiting=n.reviewSave();assert.equal(body.candidates[0].result,text);
+ revision++;text+='newer: edit\\n';n.nativeCandidateChanged();finish({native_result:{review_id:'old'}});await waiting;
+ assert.equal(n.saveReview,null);assert.equal(n.applyBackupAck,false);
+ n.openFiles.add(path);n.cancelFile(path);assert.equal(nodes.length,0);assert.equal(n.nativeDrafts.get(n.nativeDraftKey(path)).session.nativeHistory,'retained');
+ assert.equal(n.captureCandidates()[0].result,text);
+ n.toggleFile(path,false);assert.deepEqual(n.captureCandidates(),[]);assert(n.nativeDrafts.has(n.nativeDraftKey(path)));
+ n.toggleFile(path,true);assert.equal(n.openFiles.size,0);assert.equal(n.captureCandidates()[0].revision,revision);
+ // Changes that escape the event handler still cannot pass a frozen confirmation.
+ n.saveReview={review_id:'new',source:'s',branch:'b',subject:n.saveSubject,files:[],selected_directories:[],parent_changes:[]};
+ n.openSaveConfirmation();const context=n.saveConfirmation;n.nativeDrafts.get(n.nativeDraftKey(path)).candidate={...n.nativeDrafts.get(n.nativeDraftKey(path)).candidate,revision:99};
+ let sent=false;n.runCommand=async()=>{sent=true;};await n.confirmSave(context,{type:'confirm'});assert.equal(sent,false);
+ """)
+
+
+def test_native_drafts_are_isolated_by_direction_and_capture_refuses_mismatch():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const path='homeassistant/a.yaml';
+ const show=intent=>{n.result={ticket:intent,intent,patches:[{path,kind:'modified'}]};n.selectedFiles.add(path);n.fileDetails.set(path,{snapshot:{path,identity:intent}});};
+ show('save');const saveKey=n.nativeDraftKey(path);n.nativeDrafts.set(saveKey,{session:{direction:'ha-to-git'},candidate:{path,identity:'save',revision:1,result:'save: cached'}});
+ show('apply');const applyKey=n.nativeDraftKey(path);assert.notEqual(saveKey,applyKey);
+ n.nativeDrafts.set(applyKey,{session:{direction:'git-to-ha'},candidate:{path,identity:'apply',revision:2,result:'apply: cached'}});
+ assert.equal(n.captureCandidates()[0].result,'apply: cached');
+ show('save');assert.equal(n.captureCandidates()[0].result,'save: cached');
+ show('apply');assert.equal(n.captureCandidates()[0].result,'apply: cached');
+ n.nativeDrafts.set(applyKey,n.nativeDrafts.get(saveKey));assert.throws(()=>n.captureCandidates(),/direction/);
+ """)
+
+
+def test_native_cached_dirty_result_retains_navigation_warning():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();let prevented=0;
+ const event=()=>({preventDefault(){prevented++;}});
+ n.warnNativeUnload(event());assert.equal(prevented,0);
+ n.nativeDrafts.set('closed',{session:{dirty:true}});n.warnNativeUnload(event());assert.equal(prevented,1);
+ n.nativeDrafts.clear();n.renderRoot={querySelectorAll:()=>[{session:{dirty:true}}]};n.warnNativeUnload(event());assert.equal(prevented,2);
+ n.renderRoot={querySelectorAll:()=>[]};n.nativeDrafts.set('processed',{session:{dirty:false}});n.warnNativeUnload(event());assert.equal(prevented,2);
+ """)
+
+
+def test_cached_result_never_silently_downgrades_to_whole_file():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const path='homeassistant/a.yaml';
+ for(const kind of ['modified','deleted','metadata']){
+   n.result={ticket:'one',intent:'save',patches:[{path,kind}]};n.selectedFiles.add(path);
+   n.fileDetails.set(path,{file:validFile(path),cm6Reason:'Full text is now unavailable'});
+   n.nativeDrafts.set(n.nativeDraftKey(path),{session:{dirty:true,direction:'ha-to-git'},candidate:{path,identity:'old',revision:3,result:'manual: keep'}});
+   assert.throws(()=>n.captureCandidates(),/cannot use whole-file fallback/);
+   n.nativeDrafts.clear();assert.deepEqual(n.captureCandidates(),[]);
+ }
+ """)
+
+
+def test_per_file_reload_updates_only_current_parent_detail_authority():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const path='homeassistant/a.yaml',other='homeassistant/b.yaml';
+ n.result={ticket:'one',intent:'save',patches:[{path},{path:other}]};n.selectedFiles.add(path);n.selectedFiles.add(other);
+ const a={snapshot:{path,identity:'old'}},b={snapshot:{path:other,identity:'untouched'}};n.fileDetails.set(path,a);n.fileDetails.set(other,b);
+ const fresh={path,ticket:'one',direction:'save',identity:'fresh'};
+ n.nativeSnapshotLoaded(path,fresh);assert.equal(n.fileDetails.get(path).snapshot,fresh);assert.equal(n.fileDetails.get(other),b);assert.equal(n.selectedFiles.size,2);
+ n.nativeSnapshotLoaded(path,{...fresh,ticket:'old'});assert.equal(n.fileDetails.get(path).snapshot,fresh);
+ n.nativeSnapshotLoaded(path,{...fresh,direction:'apply'});assert.equal(n.fileDetails.get(path).snapshot,fresh);
  """)

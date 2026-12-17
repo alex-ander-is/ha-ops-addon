@@ -942,3 +942,267 @@ def test_final_directory_witness_cannot_outlive_save_operation_authority(save_fi
     assert tip(remote)==before and w._index()==captured['index']
     assert w.git._raw(('for-each-ref','--format=%(refname) %(objectname)','refs/ha-ops/native-save/'))==captured['refs']
     assert ctx.read_state()['active_operation'] and folder.stat().st_mode&0o7777==0o750
+
+
+def candidate_review(ctx, path, result, direction='save', revision=1):
+    """Use the same native immutable reader and command boundary as the UI."""
+    preview = command(ctx, 'native_preview', {'direction': direction})
+    assert preview['ok'], preview
+    ticket = preview['native_result']['ticket']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=ticket, direction=direction, path=path))
+    assert read['ok'] and read.get('snapshot'), read
+    candidate = dict(path=path, identity=read['snapshot']['identity'], revision=revision, result=result)
+    payload = dict(selected=[path], preview_ticket=ticket, candidates=[candidate])
+    if direction == 'save':
+        payload['subject'] = 'Commit exact selected Result'
+    reviewed = command(ctx, 'native_review_' + direction, payload)
+    return reviewed, read['snapshot'], payload
+
+
+@pytest.mark.parametrize('result', ['accepted: yes\nmanual: keep\n', '\ufeffaccepted: yes\r\nmanual: keep', 'old\n'])
+def test_candidate_save_exact_result_no_source_fallback(save_fixture, result):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    (root / path).write_bytes(b'accepted: yes\nomitted: source only\n')
+    before = fingerprint(root)
+    reviewed, snapshot, payload = candidate_review(ctx, path, result)
+    assert reviewed['ok'], reviewed
+    # Caller payload changes cannot change the immutable reviewed candidate.
+    payload['candidates'][0]['result'] = 'forged: later\n'
+    outcome = save(ctx, reviewed['native_result'])
+    assert outcome['ok'], outcome
+    assert git(remote, 'show', tip(remote) + ':' + path) == result.encode()
+    assert fingerprint(root) == before
+    assert git(remote, 'show', tip(remote) + ':README.md') == b'repository only\n'
+    assert snapshot['H'] != result
+    assert not save(ctx, reviewed['native_result'])['ok']
+
+
+def test_candidate_save_stale_and_invalid_refuse_before_effect(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    baseline = tip(remote)
+    reviewed, snapshot, payload = candidate_review(ctx, path, 'valid: [\n')
+    assert not reviewed['ok'] and w.save.reviewed is None
+    assert path in reviewed['message'] and 'line' in reviewed['message'] and 'valid: [' not in reviewed['message']
+    payload['candidates'][0]['result'] = 'valid: true\n'
+    (root / path).write_text('newer: live\n')
+    stale = command(ctx, 'native_review_save', payload)
+    assert not stale['ok'] and tip(remote) == baseline
+    reviewed, _, _ = candidate_review(ctx, path, 'valid: true\n')
+    assert reviewed['ok'], reviewed
+    (root / path).write_text('changed: after review\n')
+    refused = save(ctx, reviewed['native_result'])
+    assert not refused['ok'] and tip(remote) == baseline
+    assert (root / path).read_text() == 'changed: after review\n'
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda c: dict(c, extra=True),
+    lambda c: dict(c, revision=True),
+    lambda c: dict(c, identity='fixture-forgery'),
+    lambda c: dict(c, result='a\r\nb\n'),
+    lambda c: dict(c, result='a' * 65537),
+    lambda c: dict(c, path='homeassistant/../outside.yaml'),
+])
+def test_candidate_exact_schema_and_bytes_refuse(save_fixture, mutate):
+    ctx, w, root, remote = save_fixture
+    reviewed, snapshot, payload = candidate_review(ctx, 'homeassistant/configuration.yaml', 'valid: true\n')
+    assert reviewed['ok'], reviewed
+    before, remote_before = fingerprint(root), tip(remote)
+    payload['candidates'] = [mutate(payload['candidates'][0])]
+    result = command(ctx, 'native_review_save', payload)
+    assert not result['ok'] and w.save.reviewed is None
+    assert fingerprint(root) == before and tip(remote) == remote_before
+
+
+def test_candidate_reader_is_immutable_bounded_and_no_effect(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    preview = command(ctx, 'native_preview', {'direction': 'save'})['native_result']
+    state = ctx.read_state(); before = fingerprint(root); index = w._index()
+    request = dict(ticket=preview['ticket'], direction='save', path=path)
+    read = web.dispatch_command(ctx, 'native_preview_file', request)
+    assert read['ok'] and read['snapshot']['H'] == (root / path).read_text()
+    assert read['snapshot']['G'] == git(remote, 'show', tip(remote) + ':' + path).decode()
+    assert ctx.read_state() == state and fingerprint(root) == before and w._index() == index
+    (root / path).write_text('newer: source\n')
+    assert not web.dispatch_command(ctx, 'native_preview_file', request)['ok']
+    # The candidate request parser rejects duplicates before any command claim.
+    with pytest.raises(ValueError):
+        json.loads('{"selected":[],"selected":[]}', object_pairs_hook=web.unique_json_fields)
+
+
+def test_candidate_uncertain_publication_inspects_exact_result_without_replay(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'; result = 'manual: exact reviewed Result\n'
+    reviewed, _, _ = candidate_review(ctx, path, result)
+    assert reviewed['ok'], reviewed
+    publish = w.git.publish_child; sent = []
+    def uncertain(*args, **kwargs):
+        sent.append(args)
+        publish(*args, **kwargs)
+        raise OSError('Owned lost publication response')
+    with mock.patch.object(w.git, 'publish_child', side_effect=uncertain):
+        outcome = save(ctx, reviewed['native_result'])
+    assert not outcome['ok'] and len(sent) == 1
+    assert git(remote, 'show', tip(remote) + ':' + path) == result.encode()
+    operation = ctx.read_state()['active_operation']
+    assert operation['evidence']['expected'] and operation['evidence']['review_digest']
+    inspected = command(ctx, 'native_inspect_save', dict(operation_id=operation['command_id']))
+    assert inspected['ok'], inspected
+    assert len(sent) == 1 and ctx.read_state()['active_operation'] is None
+
+
+def test_candidate_materialization_preserves_foreign_index(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'; result = 'manual: exact Result\n'
+    reviewed, _, _ = candidate_review(ctx, path, result)
+    assert reviewed['ok'], reviewed
+    before = tip(remote); raw = w.git._raw
+    foreign = raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=b'foreign: index owner\n').strip().decode()
+    armed = [True]
+    def mutate(command_args, **kwargs):
+        value = raw(command_args, **kwargs)
+        if armed[0] and command_args == ('hash-object', '-w', '--stdin', '--no-filters') and kwargs.get('input_bytes') == result.encode():
+            armed[0] = False
+            raw(('update-index', '--cacheinfo', '100644,' + foreign + ',' + path))
+        return value
+    with mock.patch.object(w.git, '_raw', side_effect=mutate):
+        outcome = save(ctx, reviewed['native_result'])
+    assert not outcome['ok'] and tip(remote) == before
+    assert foreign.encode() in raw(('ls-files', '--stage', '--', path))
+
+
+@pytest.mark.parametrize('wait', ['first_entries', 'final_entries', 'initial_index', 'final_index'])
+def test_candidate_staging_rechecks_owner_after_index_observations(save_fixture, wait):
+    ctx, w, root, remote = save_fixture
+    reviewed, _, _ = candidate_review(ctx, 'homeassistant/configuration.yaml', 'manual: selected\n')
+    assert reviewed['ok'], reviewed
+    before_index, before_remote = w._index(), tip(remote)
+    original_entries, original_index, raw = w.save._index_entries, w._index, w.git._raw
+    counts = dict(entries=0, index=0); revoked = [False]; mutations = []
+    def observe(kind, value):
+        if ctx.read_state().get('active_operation') and not revoked[0]:
+            counts[kind] += 1
+            chosen = ('entries', 1 if wait == 'first_entries' else 2) if wait.endswith('entries') else ('index', 1 if wait == 'initial_index' else 2)
+            if (kind, counts[kind]) == chosen:
+                ctx.operation_store.begin_repair()
+                revoked[0] = True
+        return value
+    def entries(*args):
+        return observe('entries', original_entries(*args))
+    def index():
+        return observe('index', original_index())
+    def spy(command_args, **kwargs):
+        if revoked[0] and (command_args[0] == 'update-index' or command_args[:2] == ('hash-object', '-w')):
+            mutations.append(command_args)
+        return raw(command_args, **kwargs)
+    with mock.patch.object(w.save, '_index_entries', side_effect=entries), mock.patch.object(w, '_index', side_effect=index), mock.patch.object(w.git, '_raw', side_effect=spy):
+        outcome = save(ctx, reviewed['native_result'])
+    assert revoked[0] and not outcome['ok']
+    assert mutations == []
+    assert w._index() == before_index and tip(remote) == before_remote
+
+
+def test_per_file_reload_refreshes_only_candidate_proof_and_rejects_later_change(save_fixture):
+    import copy
+    ctx, w, root, remote = save_fixture
+    path, other = 'homeassistant/configuration.yaml', 'homeassistant/new.yaml'
+    reviewed, old, payload = candidate_review(ctx, path, 'manual: preserved\n')
+    assert reviewed['ok'], reviewed
+    ticket = payload['preview_ticket']; original = w.display_previews[ticket]
+    frozen_details, frozen_evidence = copy.deepcopy(original['details']), copy.deepcopy(original['evidence'])
+    other_before = (root / other).read_bytes()
+    (root / path).write_text(old['H'] + 'external_disjoint: fresh\n')
+    assert not command(ctx, 'native_review_save', payload)['ok']
+    fresh = web.dispatch_command(ctx, 'native_reload_file', dict(ticket=ticket, direction='save', path=path))
+    assert fresh['ok'], fresh
+    fresh = fresh['snapshot']; assert fresh['H'].endswith('external_disjoint: fresh\n') and fresh['G'] == old['G']
+    assert original['details'] == frozen_details and original['evidence'] == frozen_evidence
+    assert set(original['candidate_files']) == {path} and (root / other).read_bytes() == other_before
+    payload['candidates'][0]['identity'] = fresh['identity']
+    accepted = command(ctx, 'native_review_save', payload); assert accepted['ok'], accepted
+    assert save(ctx, accepted['native_result'])['ok']
+    assert git(remote, 'show', tip(remote) + ':' + path) == b'manual: preserved\n'
+
+
+def test_per_file_reload_proof_does_not_authorize_later_live_change(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, old, payload = candidate_review(ctx, path, 'manual: selected\n')
+    (root / path).write_text('external: first\n')
+    read = web.dispatch_command(ctx, 'native_reload_file', dict(ticket=payload['preview_ticket'], direction='save', path=path))
+    assert read['ok'], read
+    payload['candidates'][0]['identity'] = read['snapshot']['identity']
+    (root / path).write_text('external: newer after Reload\n')
+    refused = command(ctx, 'native_review_save', payload)
+    assert not refused['ok'] and (root / path).read_text() == 'external: newer after Reload\n'
+
+
+@pytest.mark.parametrize('control', ['scope', 'permissions'])
+def test_candidate_save_control_hash_wait_rechecks_owner_before_cacheinfo(save_fixture, control):
+    ctx, w, root, remote = save_fixture
+    reviewed, _, _ = candidate_review(ctx, 'homeassistant/configuration.yaml', 'manual: selected\n')
+    assert reviewed['ok'], reviewed
+    record = w.save.reviewed
+    chosen = record['scope'] if control == 'scope' else record['permissions'][1]
+    raw = w.git._raw; before_remote = tip(remote); revoked = [False]; at_revoke = []; writes = []
+    def spy(command_args, **kwargs):
+        if revoked[0] and command_args[0] == 'update-index':
+            writes.append(command_args)
+        result = raw(command_args, **kwargs)
+        if not revoked[0] and command_args == ('hash-object', '-w', '--stdin', '--no-filters') and kwargs.get('input_bytes') == chosen:
+            at_revoke.append(w._index())
+            ctx.operation_store.begin_repair(); revoked[0] = True
+        return result
+    with mock.patch.object(w.git, '_raw', side_effect=spy):
+        outcome = save(ctx, reviewed['native_result'])
+    assert revoked[0] and not outcome['ok'] and writes == []
+    assert w._index() == at_revoke[0] and tip(remote) == before_remote
+
+
+@pytest.mark.parametrize('content_change', [False, True])
+def test_git_executable_delta_uses_whole_file_save_not_cm6(save_fixture, content_change):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    (root / path).write_text('changed: true\n' if content_change else 'old\n')
+    (root / path).chmod(0o755)
+    w.git._raw(('config', 'core.filemode', 'true'))
+    preview = command(ctx, 'native_preview', {'direction':'save'})['native_result']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=preview['ticket'],direction='save',path=path))
+    assert read['ok'] and 'snapshot' not in read
+    assert 'executable-mode change' in read['cm6_reason']
+    reviewed = review(ctx, [path])
+    assert save(ctx, reviewed)['ok']
+    assert git(remote, 'ls-tree', tip(remote), '--', path).startswith(b'100755 blob ')
+    assert git(remote, 'show', tip(remote) + ':' + path) == (root / path).read_bytes()
+    remaining = command(ctx, 'native_preview', {'direction':'save'})['native_result']['patches']
+    assert all(row['path'] != path for row in remaining)
+
+
+def test_ignored_exec_bit_does_not_invent_git_mode_delta(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    (root / path).write_text('changed: true\n'); (root / path).chmod(0o755)
+    w.git._raw(('config', 'core.filemode', 'false'))
+    preview = command(ctx, 'native_preview', {'direction':'save'})['native_result']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=preview['ticket'],direction='save',path=path))
+    assert read['ok'] and read.get('snapshot'), read
+    assert 'old mode' not in read['file']['patch']
+
+
+def test_cached_candidate_refuses_later_exec_mode_change_without_dropping_result(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, snapshot, payload = candidate_review(ctx, path, 'manual: retained\n')
+    assert reviewed['ok'], reviewed
+    (root / path).chmod(0o755)
+    request = dict(ticket=payload['preview_ticket'],direction='save',path=path)
+    refreshed = web.dispatch_command(ctx, 'native_reload_file', request)
+    assert not refreshed['ok'] and 'executable-mode change' in refreshed['message']
+    assert not command(ctx, 'native_review_save', payload)['ok']
+    assert payload['candidates'][0]['result'] == 'manual: retained\n'
+    fresh_ticket = command(ctx, 'native_preview', {'direction':'save'})['native_result']['ticket']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(request,ticket=fresh_ticket))
+    assert read['ok'] and 'snapshot' not in read and 'executable-mode' in read['cm6_reason']

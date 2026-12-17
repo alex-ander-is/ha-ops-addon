@@ -98,13 +98,13 @@ def test_invalid_syntax_cannot_receive_review(case, result):
 
 
 @pytest.mark.parametrize('prefix', ['', '/api/hassio_ingress/fixture'])
-def test_production_no_capability_asset_or_body_read(prefix):
+def test_production_no_fixture_capability_or_body_read(prefix):
     ctx = SimpleNamespace()
     class Unreadable:
         def read(self, *args):
             raise AssertionError('Production must refuse before reading a prototype body')
     assert request(ctx, 'GET', prefix + '/__dev_harness__/cm6-snapshot')[0] == 404
-    assert request(ctx, 'GET', prefix + '/assets/cm6-prototype.js')[0] == 404
+    assert request(ctx, 'GET', prefix + '/assets/cm6-prototype.js')[0] == 200  # Shared production editor code grants no fixture authority.
     assert request(ctx, 'POST', prefix + '/__dev_harness__/cm6-review', stream=Unreadable())[0] == 404
     assert web.dispatch_command(ctx, 'cm6_review', payload())['status'] == 404
 
@@ -240,4 +240,23 @@ def test_bounded_universal_scenario_route_never_claims_or_reaches_production():
         assert request(ctx, 'POST', path, b'{"scenario":"overlap","command_id":"native_apply"}')[0] == 400
         assert request(ctx, 'POST', path, b'{"scenario":"overlap","scenario":"baseline"}')[0] == 400
         assert request(ctx, 'POST', path, headers=[('Content-Type','application/json'),('Content-Length','2049')])[0] == 400
+    ctx.claim_command.assert_not_called()
+
+
+@pytest.mark.parametrize('route', ['/native-review-save', '/native-review-apply'])
+def test_native_candidate_http_bound_and_envelope_refuse_before_claim(route):
+    ctx = SimpleNamespace(claim_command=mock.Mock(side_effect=AssertionError('No command claim allowed')))
+    class Unreadable:
+        def read(self, *args):
+            raise AssertionError('Oversize candidate must refuse before reading')
+    assert request(ctx, 'POST', route, stream=Unreadable(), headers=[('Content-Type','application/json'),('Content-Length',str(64*1024*1024+1))])[0] == 400
+    # A fixture/body command never crosses into another operation's claim flow.
+    raw = json.dumps(dict(command='native_apply',command_id='not-a-review',generation=0,payload=dict(selected=[]))).encode()
+    assert request(ctx, 'POST', route, body=raw)[0] == 400
+    command = route[1:].replace('-', '_')
+    payload = dict(selected=[],unexpected=True)
+    if command.endswith('save'):
+        payload['subject'] = 'Rejected extra field'
+    raw = json.dumps(dict(command=command,command_id='not-a-review',generation=0,payload=payload)).encode()
+    assert request(ctx, 'POST', route, body=raw)[0] == 400
     ctx.claim_command.assert_not_called()

@@ -350,6 +350,8 @@ class NativeWorkflow:
 
     def preview_file(self, options, generation, version, ticket, direction, path):
         record = self.display_preview(options, generation, version, ticket, direction)
+        from native_candidate import file_proof
+        record = file_proof(record, path)
         self._check_display_path(record, path)
         saved = record['details'][path]
         if saved.get('entry_kind') == 'directory':raise GitFailure('Directories have no content diff')

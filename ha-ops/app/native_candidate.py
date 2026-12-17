@@ -1,0 +1,193 @@
+"""Bounded full-text candidates bound to current native Preview evidence.
+
+This adapter never writes source mounts, stages an index, or grants operation
+ownership. Native Save/Apply retain those responsibilities and acknowledgements.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import tempfile
+import time
+
+from native_git import GitFailure, PATCH_DIFF_OPTIONS, PATCH_RESULT_LIMIT
+from native_preview import _observe
+from native_paths import path_bytes
+
+LIMIT = 65536
+MAX_CANDIDATES = 2000
+TOTAL_LIMIT = PATCH_RESULT_LIMIT
+
+
+def text_bytes(value):
+    if not isinstance(value, str):
+        raise GitFailure('Candidate must be full UTF-8 text')
+    try:
+        raw = value.encode('utf8', 'strict')
+    except UnicodeError as error:
+        raise GitFailure('Candidate is not lossless UTF-8') from error
+    if len(raw) > LIMIT or value.count('\n') + 1 > 4096 or '\0' in value:
+        raise GitFailure('Candidate exceeds text limits')
+    content = value.removeprefix('\ufeff')
+    remaining = content.replace('\r\n', '')
+    if '\r' in remaining or '\r\n' in content and '\n' in remaining:
+        raise GitFailure('Mixed candidate line endings are unsupported')
+    return raw
+
+
+def syntax(path, value):
+    try:
+        if path.endswith('.json'):
+            def pairs(items):
+                result = {}
+                for key, value in items:
+                    if key in result:
+                        raise ValueError('Duplicate JSON key')
+                    result[key] = value
+                return result
+            def constant(value):
+                raise ValueError('Nonstandard JSON constant')
+            value = json.loads(value.removeprefix('\ufeff'), object_pairs_hook=pairs, parse_constant=constant)
+            pending = [(value, 0)]
+            while pending:
+                node, depth = pending.pop()
+                if depth > 100:
+                    raise ValueError('JSON nesting limit exceeded')
+                if isinstance(node, dict):
+                    pending.extend((child, depth + 1) for child in node.values())
+                elif isinstance(node, list):
+                    pending.extend((child, depth + 1) for child in node)
+        else:
+            import yaml
+            depth = 0
+            for event in yaml.parse(value):
+                if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                    depth += 1
+                    if depth > 100:
+                        raise ValueError('YAML nesting limit exceeded')
+                elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                    depth -= 1
+    except Exception as error:
+        # Never construct tagged objects or resolve include/secret paths.
+        mark = getattr(error, 'problem_mark', None)
+        line, column = (getattr(mark, 'line', None), getattr(mark, 'column', None)) if mark else (None, None)
+        if isinstance(error, json.JSONDecodeError):
+            line, column = error.lineno - 1, error.colno - 1
+        location = f' at line {line + 1}, column {column + 1}' if type(line) is int and type(column) is int and 0 <= line <= 4096 and 0 <= column <= LIMIT else ''
+        raise GitFailure(f'Candidate syntax validation failed for {path}{location}; draft preserved') from error
+
+
+def file_proof(display, path):
+    """Only candidate consumers may adopt a refreshed per-file proof."""
+    return display.get('candidate_files', {}).get(path, display)
+
+
+def reload_snapshot(workflow, options, generation, version, ticket, direction, path):
+    original = workflow.display_preview(options, generation, version, ticket, direction)
+    old = original['details'].get(path)
+    if not old or not old.get('eligible') or old.get('entry_kind') == 'directory':
+        raise GitFailure('The original Preview did not admit this file')
+    evidence = {}
+    preview = workflow.preview(options, exact_paths=[path], direction=direction, evidence=evidence)
+    row = next((row for row in preview['patches'] if row['path'] == path), None)
+    if not row or not row.get('eligible'):
+        raise GitFailure('Reload File is unavailable for this path; draft preserved')
+    proof = dict(binding=original['binding'], direction=direction, details={path: row},
+                 evidence=evidence, size=len(json.dumps(row).encode()) + evidence['display_size'])
+    fresh = snapshot(workflow, options, generation, version, ticket, direction, path, proof=proof)
+    # The read may yield; do not install authority into an expired/replaced ticket.
+    if workflow.display_preview(options, generation, version, ticket, direction) is not original:
+        raise GitFailure('Preview changed during Reload File')
+    workflow._check_display_path(proof, path)
+    proofs = dict(original.get('candidate_files', {}))
+    proofs[path] = proof
+    other_bytes = sum(item['size'] for record in workflow.display_previews.values() if record is not original
+                      for item in record.get('candidate_files', {}).values())
+    if len(proofs) > MAX_CANDIDATES or other_bytes + sum(item['size'] for item in proofs.values()) > TOTAL_LIMIT:
+        raise GitFailure('Per-file Reload proof budget exceeded; use fewer files')
+    original['candidate_files'] = proofs
+    return fresh
+
+
+def snapshot(workflow, options, generation, version, ticket, direction, path, proof=None):
+    if (direction not in {'save', 'apply'} or not isinstance(path, str)
+            or not re.fullmatch(r'homeassistant/[A-Za-z0-9_./-]+\.(?:yaml|yml|json)', path)
+            or '/.storage/' in path):
+        raise GitFailure('CM6 is unavailable for this path; use whole-file review')
+    original = workflow.display_preview(options, generation, version, ticket, direction)
+    if proof is None:
+        workflow.preview_file(options, generation, version, ticket, direction, path)
+    display = proof if proof is not None else file_proof(original, path)
+    workflow._check_display_path(display, path)
+    # Use Git's certified patch, which already honors core.filemode. Physical
+    # chmod bits alone would incorrectly reject content-only edits when false.
+    modes = re.search(r'^old mode (100644|100755)\nnew mode (100644|100755)$',
+                      display['details'][path].get('patch', ''), re.M)
+    if modes and modes[1] != modes[2]:
+        raise GitFailure('Git executable-mode change requires whole-file selection; CM6 text Result cannot represent it')
+    tree = workflow._tree(display['binding'][0]['source'])
+    key = path_bytes(path)
+    if key not in tree or tree[key][0] not in (b'100644', b'100755'):
+        raise GitFailure('CM6 requires an existing regular Git file; use whole-file review')
+    before = _observe(workflow.git.root, key)
+    if not before[1]:
+        raise GitFailure('CM6 requires an existing live file; use whole-file review')
+    live = workflow._read_bounded_file(workflow.git.root, key, False, LIMIT)
+    git = workflow.git._raw(('cat-file', 'blob', tree[key][1].decode()), blob_io_limit=LIMIT)
+    try:
+        H, G = live.decode('utf8', 'strict'), git.decode('utf8', 'strict')
+    except UnicodeError as error:
+        raise GitFailure('CM6 requires lossless UTF-8; use whole-file review') from error
+    text_bytes(H); text_bytes(G)
+    binding = workflow.display_binding(options, generation, version)
+    if _observe(workflow.git.root, key) != before or binding != display['binding']:
+        raise GitFailure('Preview is stale; run a fresh Preview.')
+    identity = hashlib.sha256(json.dumps([ticket, path, direction, binding, H, G], sort_keys=True).encode()).hexdigest()
+    return dict(ok=True, capability='cm6-native-v1', identity=identity, path=path,
+                H=H, G=G, ticket=ticket, direction=direction)
+
+
+def capture(workflow, options, generation, version, display, selected, candidates):
+    if candidates is None:
+        return {}
+    if (display is None or not isinstance(candidates, list) or len(candidates) > MAX_CANDIDATES):
+        raise GitFailure('Candidates require a current bounded Preview')
+    result = {}; total = 0
+    deadline = time.monotonic() + workflow.git.timeout
+    for item in candidates:
+        if time.monotonic() > deadline:
+            raise GitFailure('Candidate preparation timed out; choose fewer files')
+        if (not isinstance(item, dict) or set(item) != {'path', 'identity', 'revision', 'result'}
+                or type(item['revision']) is not int or item['revision'] < 0
+                or not isinstance(item['identity'], str) or item['path'] not in selected
+                or item['path'] in result):
+            raise GitFailure('Exact unique selected candidate schema required')
+        ticket = next((key for key, value in workflow.display_previews.items() if value is display), None)
+        snap = snapshot(workflow, options, generation, version, ticket, display['direction'], item['path'])
+        if item['identity'] != snap['identity']:
+            raise GitFailure('Candidate snapshot changed; Reload File')
+        raw = text_bytes(item['result']); total += len(raw)
+        if total > TOTAL_LIMIT:
+            raise GitFailure('Aggregate candidate byte limit exceeded')
+        syntax(item['path'], item['result'])
+        if time.monotonic() > deadline:
+            raise GitFailure('Candidate preparation timed out; choose fewer files')
+        result[item['path']] = dict(item, raw=raw, snapshot=snap,
+                                   sha256=hashlib.sha256(raw).hexdigest())
+    return result
+
+
+def patch(workflow, path, before, after, mode=0o644):
+    if before == after:
+        return b''
+    with tempfile.TemporaryDirectory(prefix='cm6-candidate-', dir=workflow.data) as name:
+        root = Path(name)
+        a, b = root / 'a' / path, root / 'b' / path
+        a.parent.mkdir(parents=True); b.parent.mkdir(parents=True)
+        a.write_bytes(before); b.write_bytes(after)
+        a.chmod(mode); b.chmod(mode)
+        # Same owned no-index construction as native historical Restore.
+        options = PATCH_DIFF_OPTIONS[:-2] + ('--src-prefix=', '--dst-prefix=')
+        return workflow.git._raw(('-C', str(root), 'diff', '--no-index') + options
+                                 + ('--', str(a.relative_to(root)), str(b.relative_to(root))),
+                                 framed=False, allowed_returncodes=(0, 1), discovery_ceiling=workflow.data)

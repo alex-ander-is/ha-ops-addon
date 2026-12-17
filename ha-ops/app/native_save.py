@@ -84,7 +84,7 @@ class NativeSave:
             result[path] = [observed, content_hash]
         return result
 
-    def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None):
+    def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None):
         w, g = self.workflow, self.workflow.git
         if (not isinstance(selected, list) or len(selected) > 2000 or any(not isinstance(p, str) for p in selected)
                 or len(set(selected)) != len(selected)):
@@ -94,8 +94,10 @@ class NativeSave:
             raise GitFailure('A single bounded commit subject is required')
         directories = w.selected_directories(selected, [] if selected_directories is None else selected_directories)
         prepared = w._prepared()
+        from native_candidate import capture, patch, file_proof
+        candidate_values = capture(w, options, generation, version, display, selected, candidates)
         if display is not None:
-            w.admit_display_paths(display, selected + list(directories))
+            w.admit_display_paths(display, [path for path in selected if path not in candidate_values] + list(directories))
         w.admit_files(selected)
         live_before = self._live(selected)
         evidence = {}
@@ -117,7 +119,14 @@ class NativeSave:
             if row['metadata']['deleted']:
                 expected.pop(key, None)
                 continue
-            oid = g._raw(('hash-object', '--path=' + path, '--', str(g.root / path))).strip()
+            if path in candidate_values:
+                candidate = candidate_values[path]
+                oid = g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=candidate['raw']).strip()
+                row['patch'] = patch(w, path, candidate['snapshot']['G'].encode(), candidate['raw'], int(tree[key][0], 8)).decode('utf8')
+                row.pop('intraline', None)
+                row['candidate'] = dict(revision=candidate['revision'], sha256=candidate['sha256'], noop=candidate['raw'] == candidate['snapshot']['G'].encode())
+            else:
+                oid = g._raw(('hash-object', '--path=' + path, '--', str(g.root / path))).strip()
             if not re.fullmatch(b'[0-9a-f]{40}', oid):
                 raise GitFailure('Expected selected Git blob identity')
             mode = tree[key][0] if key in tree else b'100644'
@@ -130,7 +139,7 @@ class NativeSave:
             # A new-file no-index patch may not share add's normalization. Do not
             # publish a normalized blob that the displayed raw patch did not show.
             hashes = re.findall(r'^index [0-9a-f]{40}\.\.([0-9a-f]{40})(?: |$)', row['patch'], re.M)
-            if (hashes and hashes[-1].encode() != oid
+            if path not in candidate_values and (hashes and hashes[-1].encode() != oid
                     or not hashes and (key not in tree or oid != tree[key][1])):
                 raise GitFailure('Git normalization/input differs from displayed patch; Save withheld')
             expected[key] = mode, oid
@@ -208,18 +217,22 @@ class NativeSave:
         if self._live(selected) != live:
             raise GitFailure('Selected input changed during Save review')
         if display is not None:
-            w.check_display_review(display, selected, rows, evidence['digests'])
+            for path in selected:
+                proof = file_proof(display, path) if path in candidate_values else display
+                w.check_display_review(proof, [path], rows, evidence['digests'])
             if w.display_binding(options, generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         return dict(public=public, signature=signature, selected=selected, selected_directories=list(directories), directories=directories, subject=subject.strip(),
                     scope=scope_raw, permissions=(preserved, included), expected=expected, source_tree=tree,
-                    prepared=prepared, live=live, generation=generation, version=version)
+                    prepared=prepared, live=live, generation=generation, version=version, candidates=candidates, candidate_values=candidate_values, display=display)
 
-    def review(self, options, selected, subject, generation, version, display=None, selected_directories=None):
+    def review(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None):
         self.clear_review()
         epoch = self.epoch
+        if candidates is not None:
+            candidates = json.loads(json.dumps(candidates))
         args = (options, selected, subject, generation, version)
-        record = self._build(*args, display=display, selected_directories=selected_directories)
+        record = self._build(*args, display=display, selected_directories=selected_directories, candidates=candidates)
         if self.epoch != epoch:
             raise GitFailure("Save review expired during inspection")
         record['nonce'] = secrets.token_urlsafe(32)
@@ -345,7 +358,7 @@ class NativeSave:
         if review['parent_required'] and not payload['parents_ack'] or review['scope_changed'] and not payload['scope_ack']:
             raise GitFailure('Required parent/folder control group must be explicitly reviewed')
         generation = ctx.read_state().get('operation_generation')
-        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version(), selected_directories=record['selected_directories'])
+        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version(), selected_directories=record['selected_directories'], candidates=record.get('candidates'), display=record.get('display'))
         if current['signature'] != record['signature']:
             raise GitFailure('Reviewed input changed; Review Save again')
         self._source_fresh(ctx, record['prepared'])
@@ -373,18 +386,41 @@ class NativeSave:
         self._operation(ctx, evidence)
         pushing = False
         try:
+            staged_expected = dict(record['source_tree'])
             for row in review['files']:
                 self._owner(ctx, evidence)
                 if row['metadata']['deleted']:
                     g._raw(('update-index', '--force-remove', '--', row['path']))
+                elif row['path'] in record.get('candidate_values', {}):
+                    candidate = record['candidate_values'][row['path']]
+                    if self._index_entries(record['prepared']['skip']) != staged_expected:
+                        raise GitFailure('Index changed before candidate staging; preserve foreign index')
+                    index_before = w._index()
+                    self._owner(ctx, evidence)
+                    oid = g._raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=candidate['raw']).strip()
+                    self._owner(ctx, evidence)
+                    if (self._live(record['selected']) != record['live'] or oid != expected[row['path'].encode()][1]):
+                        raise GitFailure('Candidate input changed before staging')
+                    self._owner(ctx, evidence)
+                    if w._index() != index_before or self._index_entries(record['prepared']['skip']) != staged_expected:
+                        raise GitFailure('Index changed during candidate materialization; preserve foreign index')
+                    mode = expected[row['path'].encode()][0].decode()
+                    self._owner(ctx, evidence)
+                    g._raw(('update-index', '--add', '--cacheinfo', mode + ',' + oid.decode() + ',' + row['path']))
                 else:
                     g._raw(('add', '--', row['path']))
+                key = row['path'].encode()
+                if key in expected:
+                    staged_expected[key] = expected[key]
+                else:
+                    staged_expected.pop(key, None)
             for path in review['exclusions']:
                 self._owner(ctx, evidence)
                 g._raw(('update-index', '--force-remove', '--', path))
             for path, raw in controls.items():
                 self._owner(ctx, evidence)
                 oid = g._raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=raw).strip().decode()
+                self._owner(ctx, evidence)
                 g._raw(('update-index', '--add', '--cacheinfo', '100644,' + oid + ',' + path))
             self.checkpoint('staged')
             self._source_fresh(ctx, record['prepared'])

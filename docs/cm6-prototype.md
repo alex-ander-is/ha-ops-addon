@@ -1,10 +1,40 @@
-# Proposed / Result synthetic prototype
+# Proposed / Result editor and synthetic harness
 
 Open an owned `ha-ops/dev_harness.py --root <owned-child> --port 0 --print-json`
 stand at its printed ingress URL plus `#cm6-prototype`. The real App bundle probes
 the harness capability before loading the separate editor asset. Successful
 prototype entry opens no native-workflow socket. Production returns 404 for
-fixture read/review/scenario routes; there is no Save/Apply integration.
+fixture read/review/scenario routes. The separate editor asset is shared with the
+normal native Changes workflow described below.
+
+Normal HA Ops Changes uses current native Preview evidence for existing regular
+ordinary YAML/JSON files admitted by CM6 (64KiB / 4,096 lines). Full H/G snapshots
+come from bounded, no-symlink native reads and Git blobs, tied to the exact current
+Preview ticket, source, scope, index, version, generation and content identity.
+Other eligible native files retain explicit whole-file selection and their
+existing lifecycle restrictions. A selected CM6 file contributes its exact Result;
+an unchanged Result is a content no-op and never substitutes the source version.
+
+Commit and Apply internally prepare an immutable native review of the selected
+Results and whole-file choices. Syntax validation reports only the affected path
+and bounded line/column; it never resolves HA include/secret tags. Native Save
+stages the exact reviewed Result blob without writing source mounts. Native Apply
+uses the native Git patch from the original live target to Result. Reload File refreshes only the current file through a fresh native per-file
+proof under the original Preview ticket. Other files retain their frozen evidence.
+Source/index/scope/generation/version changes still require a fresh Preview.
+Source-only Reload preserves Result and native history; compatible target changes
+use the existing rebase, while overlaps preserve the draft and require explicit
+Clean All Changes to the latest loaded pair. A further file mutation invalidates
+the per-file proof; no whole-file replacement of newer content occurs. Both retain native ownership, source/index/scope freshness,
+one-shot confirmation, metadata/parent approvals and recovery. Acknowledge is
+available only for the current Apply review's missing/stale backup warning;
+unavailable backups refuse. Editing, Undo, selection or review invalidation clears
+associated consent. Commit retains its existing actual Git publication semantics.
+
+Only one native CM6 component is mounted. Closed/deselected drafts keep view-free
+native state/history and are excluded while unchecked. After success, only the
+processed cached drafts are cleared. The fixture hash routes below remain isolated
+and never grant native operation authority.
 
 The tracked `#file-preview` route keeps the actual HA Ops App chrome on the
 verified synthetic harness and inserts its Changes file controller. Other App

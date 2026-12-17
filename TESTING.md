@@ -952,7 +952,7 @@ fixture roots and stop owned processes. No live HA or `/root/.ssh` is accessed.
 
 `ha-ops/tests/test_cm6_prototype.py` executes the real native-Git candidate diff,
 strict fixture identity/schema/body/resource limits, syntax-only HA-tag parsing,
-production 404/pre-read refusal, no command-claim/no-effect boundaries and the
+production fixture-route 404/pre-read refusal, no fixture command-claim/no-effect boundaries and the
 Node session contract. `ha-ops/frontend/test/cm6-prototype.test.mjs` directly tests
 CM6 native history, mixed-source/range mapping, manual-overlap refusal, exact byte
 policy and late-response fencing. Use the existing primary-GID owned TMPDIR and
@@ -1018,3 +1018,31 @@ content; Wrap on restores common row geometry and leaves exact bytes, revision,
 selection and native history unchanged. `#cm6-prototype` remains the standalone
 pixel/typing/history regression route. Unrelated normal-App controls are inert in
 file preview; only the synthetic harness may serve its fixture assets/read paths.
+
+## Native selected Result candidates
+
+The normal Changes card now loads CM6 snapshots through authenticated native
+Preview details; fixture hash routes remain synthetic. Focused native Save/Apply
+cases cover exact partial/manual Results, content no-ops, BOM/CRLF, immutable
+one-shot review, syntax/schema/staleness refusal, backup acknowledgement,
+foreign-index ownership, uncertain publication inspection and exact original-live
+rollback. Use the existing disposable `save_fixture` / `apply_fixture` tests in
+`test_native_save.py` and `test_native_apply.py`; never use live HA as a test.
+`test_native_ui.py` covers selected/current Result capture, delayed responses,
+direction-isolated view-free caches, deselection exclusion and dirty-cache unload
+warnings. Native candidate HTTP pre-read/envelope limits are covered in
+`test_cm6_prototype.py`. Unchanged native recovery proofs remain applicable.
+
+The foreman's normal-App Shared MCP run uses an owned real native harness/local
+bare remote and independently checks the committed blob and mounted Apply bytes.
+This differs from the isolated `#file-preview` demonstration and cannot be replaced
+with synthetic success messages. No local full suite is required for this bounded
+contour; run the affected tests with the primary-GID protected runner above.
+
+Per-file Reload regressions retain the original global Preview ticket while
+refreshing only exact selected-path native evidence. Both Save and Apply consume
+the refreshed proof, preserve other file evidence, and refuse a subsequent live
+mutation. The native Save ownership regression revokes authority on all four
+candidate index-observation returns and asserts no post-revocation object/index
+writes. Frontend contracts verify the parent detail follows the refreshed snapshot
+and source-only Reload preserves exact Result/history.

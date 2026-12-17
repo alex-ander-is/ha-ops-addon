@@ -301,7 +301,7 @@ class NativeApply:
                 return 'Folder permissions would prevent this worker from recovering the change'
         return ''
 
-    def review(self, ctx, selected, display=None, selected_directories=None):
+    def review(self, ctx, selected, display=None, selected_directories=None, candidates=None):
         self.clear_review()
         epoch=self.epoch;version=ctx.addon_version()
         directories=self.w.selected_directories(selected, [] if selected_directories is None else selected_directories)
@@ -323,7 +323,9 @@ class NativeApply:
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
         generation=ctx.read_state()['operation_generation']
-        if display is not None:self.w.admit_display_paths(display, selected + list(directories))
+        from native_candidate import capture, patch as candidate_patch, file_proof
+        candidate_values = capture(self.w, configuration, generation, version, display, selected, candidates)
+        if display is not None:self.w.admit_display_paths(display, [path for path in selected if path not in candidate_values] + list(directories))
         preview = self.w.preview(ctx.load_options(), exact_paths=selected)
         if preview['source']!=prepared['source']:raise GitFailure('Apply source changed during review')
         rows = {row['path']:row for row in preview['patches']}
@@ -347,8 +349,13 @@ class NativeApply:
                 parent_targets[parent['path']]=parent['before']
             options=PATCH_DIFF_OPTIONS
             patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_STREAM_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_STREAM_LIMIT))
+            if path in candidate_values:
+                candidate = candidate_values[path]
+                patch = candidate_patch(self.w, path, candidate['snapshot']['H'].encode(), candidate['raw'])
             if path.encode() in tree:
                 size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
+                if path in candidate_values:
+                    size = len(candidate_values[path]['raw'])
                 target_bytes+=size
                 if size>BLOB_LIMIT or target_bytes>TOTAL_CAPTURE_LIMIT:raise GitFailure('Apply target byte budget exceeded')
             patches.append(patch)
@@ -405,14 +412,17 @@ class NativeApply:
             for row in parent_rows:row.update(target=None,changes={})
         if display is not None:
             digests = {path: hashlib.sha256(raw).hexdigest() for path, raw in zip(sorted(selected), patches)}
-            self.w.check_display_review(display, selected, rows, digests)
+            for path in selected:
+                proof = file_proof(display, path) if path in candidate_values else display
+                native_digest = proof['evidence']['digests'][path] if path in candidate_values else digests[path]
+                self.w.check_display_review(proof, [path], rows, {path: native_digest})
             if self.w.display_binding(ctx.load_options(), generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         if self.w.selected_directories(selected, list(directories))!=directories:raise GitFailure('Directory changed during Apply Review')
-        record=dict(selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+        record=dict(candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],snapshot=c['snapshot']) for p,c in candidate_values.items()},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
-        payload = dict(review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
+        payload = dict(candidate_noops=[p for p,c in candidate_values.items() if c['raw']==c['snapshot']['H'].encode()],candidate_paths=list(candidate_values),review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
                     app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
         if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
             raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
@@ -956,6 +966,9 @@ class NativeApply:
         if not restore:self._check(review['patch'])
         self._guard(ctx,record)
         current=self._capture(record['paths']);self._guard(ctx,record)
+        for path, candidate in record.get('candidate_inputs', {}).items():
+            if current[path] is None or current[path]['raw'] != candidate['snapshot']['H'].encode():
+                raise GitFailure('Candidate live target changed; Reload File and review again')
         parents=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
         for row in record['attributes']:
             if (current[row['path']] is None)!=row['creation']:raise GitFailure('Apply existence precondition changed')
@@ -995,6 +1008,9 @@ class NativeApply:
             self._core_boundary(ctx,record,'running',check=prewrite_readback)
         self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
         applied_inputs=self._capture(record['paths'])
+        for path, candidate in record.get('candidate_inputs', {}).items():
+            if applied_inputs[path] is None or hashlib.sha256(applied_inputs[path]['raw']).hexdigest() != candidate['sha256']:
+                raise GitFailure('Candidate readback differs from exact reviewed Result; recovery retained')
         known_files=dict(applied_inputs)
         self._guard(ctx,record)
         for row in record['attributes']:

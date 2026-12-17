@@ -86,8 +86,28 @@ const inverse=new ProposedSession(pair(inverseS,inverseT));apply(inverse,inverse
 // Actual component async methods retain ownership around reload and confirmation.
 const {readFileSync}=await import('node:fs');const sourceUI=readFileSync(new URL('../src/cm6-prototype.js',import.meta.url),'utf8');
 const uiMethod=(name,next)=>eval('({'+sourceUI.slice(sourceUI.indexOf('\n  '+name),sourceUI.indexOf('\n  '+next))+'})')[name.split('(')[0].replace('async ','')];
+const captureCandidate=uiMethod('captureCandidate()','suspend()');
+const nativeSession=new DraftSession({...snapshot('source: omitted\n','\ufefftarget: retained\r\n'),capability:'cm6-native-v1'});
+apply(nativeSession,{changes:{from:nativeSession.state.doc.length,insert:'manual: selected\n'},userEvent:'input.type'});
+const candidateOwner={session:nativeSession,busy:false,comparisonError:''};
+const exactCandidate=captureCandidate.call(candidateOwner);
+assert.equal(exactCandidate.result,serialize(nativeSession.state));assert.equal(exactCandidate.revision,nativeSession.revision);assert(Object.isFrozen(exactCandidate));
+nativeSession.conflict='newer source overlap';assert.throws(()=>captureCandidate.call(candidateOwner),/resolve/);nativeSession.conflict='';
+assert.throws(()=>new DraftSession({...snapshot('x','y'),capability:'invented-native-authority'}));
 const reloadFile=uiMethod('async reloadFile()','async review()'),confirmReset=uiMethod('confirmReset()','async reloadFile()'),changeDirection=uiMethod('changeDirection(e)','openReset()');
 const ui=()=>{const c={direction:'ha-to-git',generation:0,busy:false,requests:new RequestFence(),base:'http://fixture/',session:new ProposedSession(pair(S,T)),extensions:()=>[],message:'',refresh(){this.stale=!!this.session.conflict;this.reviewResult=null;},install(session){this.session=session;this.snapshot=session.snapshot;this.busy=false;this.generation++;this.refresh();}};c.snapshot=c.session.snapshot;return c;};
+const priorCustomEvent=globalThis.CustomEvent;
+globalThis.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};
+try {
+ const c=ui();const delivered=[];c.dispatchEvent=event=>delivered.push(event);
+ apply(c.session,{changes:{from:c.session.state.doc.length,insert:'manual: native reload\n'},userEvent:'input.type'});
+ const exact=serialize(c.session.state),historyDepth=undoDepth(c.session.state);
+ const fresh={...pair(S.replace('light: on','light: fresh source'),T,'native-fresh'),capability:'cm6-native-v1',ticket:'one',direction:'save'};
+ c.nativeRead=async()=>fresh;
+ await reloadFile.call(c);
+ assert.equal(serialize(c.session.state),exact);assert.equal(undoDepth(c.session.state),historyDepth);
+ assert.equal(c.session.snapshot.identity,'native-fresh');assert.equal(delivered.at(-1).type,'native-file-loaded');assert.equal(delivered.at(-1).detail,fresh);
+} finally {globalThis.CustomEvent=priorCustomEvent;}
 const priorFetch=globalThis.fetch;
 try{
  const c=ui();let finish;globalThis.fetch=()=>new Promise(resolve=>finish=resolve);const pending=reloadFile.call(c);apply(c.session,{changes:{from:0,insert:'new: while reading\n'},userEvent:'input.type'});const exact=serialize(c.session.state),state=c.session.state;finish({ok:true,json:async()=>pair(S,T.replace('manual: base','manual: fresh'),'new')});await pending;assert.equal(serialize(c.session.state),exact);assert.equal(c.session.state,state);assert.equal(c.busy,false);

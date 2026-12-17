@@ -569,6 +569,15 @@ def _snapshot_payload(ctx):
     }
 
 
+def unique_json_fields(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('Duplicate JSON field')
+        value[key] = item
+    return value
+
+
 def dispatch_command(ctx, command, body=None, start_job=None):
     if command in RETIRED_GIT_COMMANDS:
         return command_result(False, RETIRED_GIT_MESSAGE, status=410)
@@ -586,7 +595,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 {"ok": False, "message": message or state_store.READINESS_BLOCKED_MESSAGE},
             )
 
-    if command in {"native_folders", "native_tree", "native_preview_file"}:
+    if command in {"native_folders", "native_tree", "native_preview_file", "native_reload_file"}:
         try:
             ctx.assert_repaired_for_current_preview_read("native folders")
         except RuntimeError as error:
@@ -607,10 +616,22 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     except Exception:
                         result['inventory'] = dict(complete=False, addons={}, repositories={})
                 return command_result(True, **result)
+            if command == "native_reload_file":
+                if set(body) != {'ticket', 'direction', 'path'}:
+                    raise ValueError('Exact per-file Reload parameters required')
+                from native_candidate import reload_snapshot
+                return command_result(True, snapshot=reload_snapshot(workflow, ctx.load_options(),
+                    ctx.read_state()['operation_generation'], ctx.addon_version(),
+                    body['ticket'], body['direction'], body['path']))
             if command == "native_preview_file":
-                return command_result(True, **workflow.preview_file(
-                    ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(),
-                    body.get('ticket'), body.get('direction'), body.get('path')))
+                options, generation, version = ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version()
+                value = workflow.preview_file(options, generation, version, body.get('ticket'), body.get('direction'), body.get('path'))
+                try:
+                    from native_candidate import snapshot
+                    value['snapshot'] = snapshot(workflow, options, generation, version, body.get('ticket'), body.get('direction'), body.get('path'))
+                except (ValueError, RuntimeError, OSError) as error:
+                    value['cm6_reason'] = str(error)
+                return command_result(True, **value)
             return command_result(True, folders=workflow.folders(body.get("path")))
         except Exception as error:
             return command_result(False, str(error), status=409)
@@ -744,7 +765,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             ctx.update_command(command_id, "running")
             workflow = ctx.native_workflow
             if command == "native_review_save":
-                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories"}:
+                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates"}:
                     raise ValueError("Selected files and commit subject required")
                 if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 workflow.apply.clear_review()
@@ -753,7 +774,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 display = ({"display": workflow.display_preview(options, generation, version,
                             envelope_payload["preview_ticket"], "save")} if "preview_ticket" in envelope_payload else {})
                 result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
-                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), **display)
+                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
@@ -762,13 +783,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     if set(envelope_payload)!={"commit","selected"}:raise ValueError("Exact historical commit and selected paths required")
                     result=workflow.history.review(ctx,envelope_payload["commit"],envelope_payload["selected"])
             elif command == "native_review_apply":
-                if not {"selected"} <= set(envelope_payload) <= {"selected", "preview_ticket", "selected_directories"}:
+                if not {"selected"} <= set(envelope_payload) <= {"selected", "preview_ticket", "selected_directories", "candidates"}:
                     raise ValueError("Exact selected Apply files required")
                 if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 workflow.save.clear_review()
                 display = ({"display": workflow.display_preview(ctx.load_options(), generation, ctx.addon_version(),
                             envelope_payload["preview_ticket"], "apply")} if "preview_ticket" in envelope_payload else {})
-                result = workflow.apply.review(ctx, envelope_payload["selected"], selected_directories=envelope_payload.get("selected_directories", []), **display)
+                result = workflow.apply.review(ctx, envelope_payload["selected"], selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), **display)
             elif command == "native_apply":
                 result = workflow.apply.execute(ctx,envelope_payload,command_id)
             elif command in {'native_verify_apply','native_reboot_host'}:
@@ -874,7 +895,7 @@ def ingress_route(path, *endpoints):
     return path
 
 
-GET_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
+GET_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/native-reload-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-review", "/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
     "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
@@ -937,13 +958,15 @@ def read_ws_frame(rfile):
         length = struct.unpack("!H", rfile.read(2))[0]
     elif length == 127:
         length = struct.unpack("!Q", rfile.read(8))[0]
+    if length > 64 * 1024 * 1024:
+        raise ValueError("WebSocket command exceeds bounded request limit")
     mask = rfile.read(4) if second & 0x80 else b""
     payload = rfile.read(length)
     if mask:
         payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
     if opcode == 8:
         return None
-    return payload.decode("utf-8", errors="replace")
+    return payload.decode("utf-8", errors="strict")
 
 
 def write_ws_frame(wfile, payload):
@@ -1063,7 +1086,7 @@ def create_handler(ctx):
                 result = dispatch_command(ctx, "native_folders", {"path": path})
                 self.send_json(result, status=int(result.pop("status", 200 if result.get("ok") else 409)))
                 return
-            if route in {"/native-tree", "/native-preview-file"}:
+            if route in {"/native-tree", "/native-preview-file", "/native-reload-file"}:
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 fields = {'path', 'page', 'page_size'} if route == "/native-tree" else {'ticket', 'direction', 'path'}
                 required = fields - {'path'} if route == "/native-tree" else fields
@@ -1087,15 +1110,12 @@ def create_handler(ctx):
                 self.wfile.write(json.dumps({"ok": True}).encode())
                 return
             if parsed.path.endswith("/assets/cm6-prototype.js"):
-                if getattr(ctx, 'dev_harness_enabled', False):
-                    asset = Path(__file__).parent / 'static' / 'cm6-prototype.js'
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/javascript; charset=utf-8')
-                    self.send_header('Cache-Control', 'no-store')
-                    self.end_headers()
-                    self.wfile.write(asset.read_bytes())
-                else:
-                    self.send_json(dict(ok=False, message='Not found'), status=404)
+                asset = Path(__file__).parent / 'static' / 'cm6-prototype.js'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/javascript; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(asset.read_bytes())
                 return
             if parsed.path.endswith("/assets/ha-ops.js") or parsed.path.endswith("/assets/ha-ops.css"):
                 filename = "ha-ops.css" if parsed.path.endswith(".css") else "ha-ops.js"
@@ -1165,8 +1185,9 @@ def create_handler(ctx):
                         if message is None:
                             return
                         try:
-                            payload = json.loads(message)
-                        except json.JSONDecodeError as exc:
+                            payload = json.loads(message, object_pairs_hook=unique_json_fields)
+                            if not isinstance(payload, dict):raise ValueError("Exact command object required")
+                        except (ValueError, RecursionError) as exc:
                             write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": str(exc)})
                             continue
                         command = payload.get("command") or payload.get("type")
@@ -1229,15 +1250,15 @@ def create_handler(ctx):
                     self.send_json(result,status=200 if result['ok'] else 409)
                 except (ValueError,TypeError,direct_access.Refused):self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
                 return
-            if route in {"/__dev_harness__/cm6-review", "/__dev_harness__/cm6-scenario"}:
+            if route in {"/__dev_harness__/cm6-review", "/__dev_harness__/cm6-scenario", "/native-review-save", "/native-review-apply"}:
                 # Fence this exact fixture route before the generic unbounded body reader.
-                if getattr(ctx, "dev_harness_handle_post", None) is None:
+                if route.startswith("/__dev_harness__/") and getattr(ctx, "dev_harness_handle_post", None) is None:
                     self.send_json(dict(ok=False, message="Not found"), status=404)
                     return
                 lengths = self.headers.get_all('Content-Length', [])
                 try:
-                    if (len(lengths) != 1 or not 1 <= len(lengths[0]) <= 6 or not lengths[0].isascii() or not lengths[0].isdigit()
-                            or not 0 < int(lengths[0]) <= (2048 if route.endswith('cm6-scenario') else 400000)
+                    if (len(lengths) != 1 or not 1 <= len(lengths[0]) <= 8 or not lengths[0].isascii() or not lengths[0].isdigit()
+                            or not 0 < int(lengths[0]) <= (2048 if route.endswith('cm6-scenario') else 64 * 1024 * 1024 if route.startswith('/native-') else 400000)
                             or self.headers.get('Transfer-Encoding')
                             or self.headers.get('Content-Type', '').split(';')[0] != 'application/json'
                             or parsed.query):
@@ -1271,7 +1292,15 @@ def create_handler(ctx):
                     if len(raw) != int(lengths[0]):
                         raise ValueError('Incomplete review body.')
                     body = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
-                    result = ctx.dev_harness_handle_post(route, body)
+                    if route.startswith('/native-'):
+                        command = route[1:].replace('-', '_')
+                        required = {'selected', 'subject'} if command == 'native_review_save' else {'selected'}
+                        allowed = required | {'preview_ticket', 'selected_directories', 'candidates'}
+                        if (not isinstance(body, dict) or body.get('command') != command
+                                or not body.get('command_id') or not isinstance(body.get('payload'), dict)
+                                or not required <= body['payload'].keys() <= allowed):
+                            raise ValueError('Exact bounded native review envelope required')
+                    result = (dispatch_command(ctx, route[1:].replace("-", "_"), body) if route.startswith("/native-") else ctx.dev_harness_handle_post(route, body))
                     self.send_json(result, status=200 if result.get('ok') else int(result.get('status', 400)))
                 except (ValueError, TypeError, UnicodeError, RecursionError, OSError):
                     self.close_connection = True

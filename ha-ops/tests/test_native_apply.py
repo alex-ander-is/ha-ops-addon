@@ -2717,3 +2717,111 @@ def test_selected_directory_syscall_rechecks_authority_after_final_observations(
     assert any(call.args==(evidence['operation_id'],evidence['generation'],expected_worker) for call in owner.call_args_list)
     assert ctx.read_state()['active_operation']
     if boundary=='chmod':assert evidence['parent_output']['homeassistant/nested']==captured['attrs']['homeassistant/nested']
+
+
+def test_candidate_apply_partial_manual_exact_and_once(apply_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    original = (root / path).read_text()
+    result = original.replace('name: live', 'name: accepted') + 'manual: retained\n'
+    reviewed, snapshot, _ = candidate_review(ctx, path, result, 'apply')
+    assert reviewed['ok'], reviewed
+    review = reviewed['native_result']
+    assert '+manual: retained' in review['patch'] and '+name: git' not in review['patch']
+    payload = dict(review_id=review['review_id'], metadata_ack=False, backup_ack=False, parents_ack=False)
+    applied = command(ctx, 'native_apply', payload)
+    assert applied['ok'], applied
+    assert (root / path).read_bytes() == result.encode()
+    assert calls == ['check', 'reload']
+    assert not command(ctx, 'native_apply', payload)['ok']
+
+
+def test_candidate_apply_changed_target_refuses_and_preserves(apply_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, _, _ = candidate_review(ctx, path, 'name: selected\n', 'apply')
+    assert reviewed['ok'], reviewed
+    (root / path).write_text('name: independent newer\n')
+    review = reviewed['native_result']
+    outcome = command(ctx, 'native_apply', dict(review_id=review['review_id'], metadata_ack=False, backup_ack=False, parents_ack=False))
+    assert not outcome['ok']
+    assert (root / path).read_text() == 'name: independent newer\n'
+    assert not calls
+
+
+@pytest.mark.parametrize('status', ['missing', 'stale', 'unavailable'])
+def test_candidate_backup_ack_is_exact_native_gate(apply_fixture, status):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    options = ctx.load_options(); options['require_fresh_backup'] = True
+    ctx.load_options = lambda: dict(options)
+    ctx.latest_system_backup_status = lambda opts: dict(available=status != 'unavailable', refusal_reason=status, stale=True)
+    path = 'homeassistant/configuration.yaml'; before = (root / path).read_bytes()
+    result = before.decode().replace('name: live', 'name: chosen') + 'manual: retained\n'
+    reviewed, _, _ = candidate_review(ctx, path, result, 'apply')
+    assert reviewed['ok'], reviewed
+    assert reviewed['native_result']['backup_status'] == status
+    refused = _apply(ctx, reviewed['native_result'], backup=status == 'unavailable')
+    assert not refused['ok'] and (root / path).read_bytes() == before and not calls
+    if status != 'unavailable':
+        reviewed, _, _ = candidate_review(ctx, path, result, 'apply')
+        assert _apply(ctx, reviewed['native_result'], backup=True)['ok']
+        assert (root / path).read_bytes() == result.encode()
+
+
+def test_candidate_apply_validation_failure_keeps_exact_patch_recovery(apply_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'; before = (root / path).read_bytes()
+    result = before.decode() + 'manual: retained\n'
+    reviewed, _, _ = candidate_review(ctx, path, result, 'apply')
+    assert reviewed['ok'], reviewed
+    ctx.do_core_check = lambda: (_ for _ in ()).throw(RuntimeError('Owned validator failure'))
+    assert not _apply(ctx, reviewed['native_result'])['ok']
+    operation = ctx.read_state()['active_operation']
+    assert operation['evidence']['candidate_inputs'][path]['sha256']
+    assert (root / path).read_bytes() == result.encode()
+    ctx.do_core_check = lambda: None
+    outcome = command(ctx, 'native_rollback_apply', dict(operation_id=operation['command_id']))
+    assert outcome['ok'], outcome
+    assert (root / path).read_bytes() == before
+
+
+def test_candidate_apply_uses_reloaded_file_proof_with_original_global_ticket(apply_fixture):
+    import copy
+    import web
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, old, payload = candidate_review(ctx, path, 'name: chosen\n', 'apply')
+    assert reviewed['ok'], reviewed
+    ticket = payload['preview_ticket']; original = w.display_previews[ticket]
+    frozen = copy.deepcopy(original['evidence'])
+    (root / path).write_text(old['H'] + 'external_disjoint: fresh\n')
+    fresh = web.dispatch_command(ctx, 'native_reload_file', dict(ticket=ticket, direction='apply', path=path))
+    assert fresh['ok'], fresh
+    fresh = fresh['snapshot']
+    result = fresh['H'].replace('name: live', 'name: chosen') + 'manual: retained\n'
+    payload['candidates'][0].update(identity=fresh['identity'], result=result, revision=2)
+    accepted = command(ctx, 'native_review_apply', payload)
+    assert accepted['ok'], accepted
+    assert original['evidence'] == frozen
+    assert _apply(ctx, accepted['native_result'])['ok']
+    assert (root / path).read_bytes() == result.encode()
+
+
+@pytest.mark.parametrize('content_change', [False, True])
+def test_git_exec_delta_refuses_cm6_apply_snapshot(apply_fixture, content_change):
+    import web
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    if not content_change:
+        (root / path).write_bytes(w.git._raw(('show', w._prepared()['source'] + ':' + path)))
+    (root / path).chmod(0o755)
+    w.git._raw(('config', 'core.filemode', 'true'))
+    preview = command(ctx, 'native_preview', {'direction':'apply'})['native_result']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=preview['ticket'],direction='apply',path=path))
+    assert read['ok'] and 'snapshot' not in read
+    assert 'executable-mode change' in read['cm6_reason'] and not calls

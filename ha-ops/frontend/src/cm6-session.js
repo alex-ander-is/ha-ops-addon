@@ -56,7 +56,7 @@ function makeState(raw, extensions = [], onRefusal = () => {
 class DraftSession {
   constructor(snapshot, direction = "ha-to-git", extensions = [], onRefusal = () => {
   }) {
-    if (!snapshot || snapshot.ok !== true || snapshot.capability !== "cm6-fixture-v1" || typeof snapshot.identity !== "string" || typeof snapshot.path !== "string" || !["ha-to-git", "git-to-ha"].includes(direction)) throw Error("Invalid fixture snapshot.");
+    if (!snapshot || snapshot.ok !== true || !["cm6-fixture-v1", "cm6-native-v1"].includes(snapshot.capability) || typeof snapshot.identity !== "string" || typeof snapshot.path !== "string" || !["ha-to-git", "git-to-ha"].includes(direction)) throw Error("Invalid file snapshot.");
     this.documents = { H: decodeText(snapshot.H), G: decodeText(snapshot.G) };
     this.snapshot = Object.freeze({ ...snapshot });
     this.direction = direction;
