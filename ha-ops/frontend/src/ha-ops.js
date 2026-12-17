@@ -1927,6 +1927,7 @@ class HaOpsNativePreview extends LitElement {
 }
 customElements.define('ha-ops-native-preview', HaOpsNativePreview);
 
+let fixtureFilePreview=false;
 class HaOpsApp extends LitElement {
   static properties = {
     connection: { type: String },
@@ -2122,7 +2123,7 @@ class HaOpsApp extends LitElement {
       : mode === "generated" ? "notice.git_auth_generated" : "notice.git_auth_no_key";
     const hint = !access.uses_ssh ? "notice.git_auth_non_ssh"
       : mode === "none" ? "notice.git_auth_ssh_hint" : "";
-    return html`<section class="card wide" data-testid="git-access-section">
+    return html`<section ?inert=${fixtureFilePreview} class="card wide" data-testid="git-access-section">
       <h2>${t("heading.git_access")}</h2>
       <p>${t(status)}</p>
       ${hint ? html`<p>${t(hint)}</p>` : nothing}
@@ -2156,7 +2157,7 @@ class HaOpsApp extends LitElement {
 
   render() {
     if (!Object.keys(this.view || {}).length) {
-      return html`<main><section class="card wide" role="status"><h1>HA Ops</h1><p>${this.clientError || "Loading…"}</p></section></main>`;
+      return html`<main><section ?inert=${fixtureFilePreview} class="card wide" role="status"><h1>HA Ops</h1><p>${this.clientError || "Loading…"}</p></section></main>`;
     }
     const blocked = this.mutationBlocked();
     const pending = Boolean(this.state.deleted_devices_pending_confirmation);
@@ -2172,7 +2173,7 @@ class HaOpsApp extends LitElement {
     return html`
       <main>
         <div class="top-grid">
-          <section class="card control-card">
+          <section ?inert=${fixtureFilePreview} class="card control-card">
             <div class="title-row"><h1>${t("title.site")}</h1><div class="header-badges">
               <ha-ops-status-badge .severity=${status} .label=${displayedStatus} data-status-code=${status} data-connection-state=${this.connection} data-testid="status-badge"></ha-ops-status-badge>
               <ha-ops-status-badge severity="version" .label=${this.backendVersion || ""} data-testid="version-badge"></ha-ops-status-badge>
@@ -2185,18 +2186,18 @@ class HaOpsApp extends LitElement {
             </dl>
             <p id="client-status" class="client-status" role="status">${this.clientError}</p>
             <div class="actions">
-              <section class="action-section"><h2>HA to Git</h2><div class="action-row">
+              <section ?inert=${fixtureFilePreview} class="action-section"><h2>HA to Git</h2><div class="action-row">
                 <vaadin-button data-testid="native-preview-save" ?disabled=${previewDisabled}
                   aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('save')}>Preview HA to Git</vaadin-button>
               </div></section>
-              <section class="action-section"><h2>Git to HA</h2><div class="action-row">
+              <section ?inert=${fixtureFilePreview} class="action-section"><h2>Git to HA</h2><div class="action-row">
                 <vaadin-button data-testid="native-preview-apply" ?disabled=${previewDisabled}
                   aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('apply')}>Preview Git to HA</vaadin-button>
               </div></section>
               ${previewWarning ? html`<p id="native-preview-warning" data-testid="native-preview-warning" role="status">
                 <ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge> ${previewWarning}
               </p>` : nothing}
-              <section class="action-section"><h2>${t("heading.disk_usage")}</h2><div class="action-row">
+              <section ?inert=${fixtureFilePreview} class="action-section"><h2>${t("heading.disk_usage")}</h2><div class="action-row">
                 ${this.actionButton("disk_usage", t("action.check_disk_usage"), { disabled: controlsBlocked })}
                 ${this.actionButton("docker_build_cache_prune", t("action.clear_docker_build_cache"), {
                   disabled: controlsBlocked || !this.view.docker_build_cache?.available,
@@ -2205,20 +2206,20 @@ class HaOpsApp extends LitElement {
               </div></section>
               ${!this.view.docker_build_cache?.available ? html`<p class="muted" role="status">${this.view.docker_build_cache?.reason || ""} ${this.view.docker_build_cache?.remedy || ""}</p>`
                 : this.state.docker_build_cache_prune_fence ? html`<p class="muted" role="status">${t("docker_prune.disabled.fence")}</p>` : nothing}
-              <section class="action-section"><h2>${t("heading.deleted_devices")}</h2>
+              <section ?inert=${fixtureFilePreview} class="action-section"><h2>${t("heading.deleted_devices")}</h2>
                 <p class="action-hint" data-testid="cleanup-records-help">Home Assistant keeps registry records of removed devices and entities. Check finds these records for review before cleanup.</p>
                 <div class="action-row cleanup-check-row">
                 ${this.actionButton("deleted_devices_preview", t("action.check_deleted_devices"), { disabled: controlsBlocked })}
                 ${this.cleanupOutcome ? html`<span role="status" data-testid="cleanup-check-outcome">${this.cleanupOutcome}</span>` : nothing}
               </div></section>
-              <section class="action-section"><h2>${t("heading.retained_devices")}</h2>
+              <section ?inert=${fixtureFilePreview} class="action-section"><h2>${t("heading.retained_devices")}</h2>
                 <p class="action-hint" data-testid="retained-devices-help">MQTT can retain discovery messages for devices that are no longer present. Check finds these messages for review before cleanup.</p>
                 <div class="action-row">
                 ${this.actionButton("retained_devices_preview", t("action.check_retained_devices"), { disabled: controlsBlocked })}
               </div></section>
             </div>
           </section>
-          <section class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
+          <section ?inert=${fixtureFilePreview} class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
             <ha-ops-log .writeWarnings=${this.view.native_live_write_warnings || []} .journal=${native?.apply_operation?.journal || native?.apply_status?.journal || []}
               .operation=${native?.apply_operation} .applyOutcome=${native?.apply_status} .connection=${this.connection} .csrf=${this.directCsrf}
               .lineContext=${JSON.stringify([this.state.last_action, this.state.last_run_at])} .lines=${[...(this.state.last_details || []),
@@ -2226,11 +2227,11 @@ class HaOpsApp extends LitElement {
                   ? [this.state.last_message] : [])]} .status=${this.state.last_status || "idle"}></ha-ops-log>
           </section>
         </div>
-        <ha-ops-native-preview mode="changes" data-testid="change-list" .refreshState=${()=>this.loadHttpBaseline()}
+        ${fixtureFilePreview ? html`<ha-ops-cm6-files .base=${baseUrl()}></ha-ops-cm6-files>` : html`<ha-ops-native-preview mode="changes" data-testid="change-list" .refreshState=${()=>this.loadHttpBaseline()}
           .rollbackReceipt=${this.rollbackReceipt} .backendVersion=${this.backendVersion} .config=${native}
-          .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'changes')}></ha-ops-native-preview>
+          .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'changes')}></ha-ops-native-preview>`}
         ${this.state.active_operation?.phase === "recovery_required" ? html`
-          <section class="card wide" role="alert" data-testid="operation-recovery">
+          <section ?inert=${fixtureFilePreview} class="card wide" role="alert" data-testid="operation-recovery">
             <h2>${t("heading.manual_recovery")}</h2>
             <p>${t("notice.operation_uncertain").replace("{command}", this.state.active_operation.command || "Operation")}</p>
             <p>${this.state.active_operation.evidence?.guidance || this.state.active_operation.message || t("notice.inspect_affected_state")}</p>
@@ -2245,7 +2246,7 @@ class HaOpsApp extends LitElement {
               <p>${t("label.affected_targets").replace("{targets}", this.state.active_operation.evidence.affected_targets.join(", "))}</p>` : nothing}
           </section>` : nothing}
         ${this.view.docker_prune_recovery && this.view.docker_prune_recovery.kind !== "idle" ? html`
-          <section class="card wide" role="alert" data-testid="docker-prune-recovery">
+          <section ?inert=${fixtureFilePreview} class="card wide" role="alert" data-testid="docker-prune-recovery">
             <h2>${t("heading.disk_usage")}</h2>
             <p>${this.view.docker_prune_recovery?.kind === "corrupt"
               ? t("message.docker_prune_ambiguity_corrupt")
@@ -2264,16 +2265,16 @@ class HaOpsApp extends LitElement {
               },
             ) : nothing}
           </section>` : nothing}
-        <div id="reactive-previews" data-testid="reactive-previews">${this.previewTemplate()}</div>
+        <div ?inert=${fixtureFilePreview} id="reactive-previews" data-testid="reactive-previews">${this.previewTemplate()}</div>
         ${this.renderGitAccess()}
-        <section class="card wide"><h2>Direct HTTPS recovery</h2>
+        <section ?inert=${fixtureFilePreview} class="card wide"><h2>Direct HTTPS recovery</h2>
           ${this.directMode ? html`<p>Recovery transport only. Normal Git and tool actions are disabled. Reload obtains a fresh protected session; commands never replay.</p>` : html`<p>${this.view.direct_access?.message || 'Previously authorized browsers can use configured HTTPS recovery while Core is unavailable.'}</p><vaadin-button data-testid="direct-allow-browser" ?disabled=${!this.view.direct_access?.available || this.directBusy} @click=${this.allowDirectBrowser}>Allow this browser</vaadin-button>`}
         </section>
-        ${!this.directMode ? html`<ha-ops-native-preview mode="structure" data-testid="tracked-structure"
+        ${!this.directMode ? html`<ha-ops-native-preview ?inert=${fixtureFilePreview} mode="structure" data-testid="tracked-structure"
           .backendVersion=${this.backendVersion} .config=${native} .blocked=${controlsBlocked}
           .draftChanged=${dirty => {this.scopeDirty = dirty;}}
           .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'structure')}></ha-ops-native-preview>
-        <ha-ops-native-preview mode="history" data-testid="git-history" .backendVersion=${this.backendVersion} .config=${native}
+        <ha-ops-native-preview ?inert=${fixtureFilePreview} mode="history" data-testid="git-history" .backendVersion=${this.backendVersion} .config=${native}
           .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'history')}></ha-ops-native-preview>` : nothing}
       </main>
       <vaadin-confirm-dialog
@@ -2908,12 +2909,13 @@ class HaOpsApp extends LitElement {
 }
 // Defer normal App startup only for the explicit, bounded fixture capability probe.
 // A successful prototype never opens a native-workflow WebSocket.
-if (location.hash !== '#cm6-prototype') {
+if (!['#cm6-prototype','#file-preview'].includes(location.hash)) {
   customElements.define('ha-ops-app', HaOpsApp);
 } else {
   const base = new URL(location.href);
   base.hash = ''; base.search = '';
   if (!base.pathname.endsWith('/')) base.pathname += '/';
+  const requestedHash=location.hash;
   const controller = new AbortController();
   let timer;
   const load = async () => {
@@ -2926,7 +2928,7 @@ if (location.hash !== '#cm6-prototype') {
   };
   Promise.race([load(), new Promise((_,reject) => {
     timer = setTimeout(() => {controller.abort();reject(Error('Fixture timeout'));},5000);
-  })]).then(({module,snapshot}) => module.openPrototype(snapshot,base))
+  })]).then(({module,snapshot}) => {if(location.hash!==requestedHash)throw Error('Fixture navigation changed');if(requestedHash==='#file-preview'){fixtureFilePreview=true;customElements.define('ha-ops-app',HaOpsApp);}else module.openPrototype(snapshot,base);})
     .catch(() => customElements.define('ha-ops-app',HaOpsApp))
     .finally(() => clearTimeout(timer));
 }

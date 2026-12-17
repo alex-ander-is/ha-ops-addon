@@ -6,6 +6,36 @@ the harness capability before loading the separate editor asset. Successful
 prototype entry opens no native-workflow socket. Production returns 404 for
 fixture read/review/scenario routes; there is no Save/Apply integration.
 
+The tracked `#file-preview` route keeps the actual HA Ops App chrome on the
+verified synthetic harness and inserts its Changes file controller. Other App
+sections are inert; its normal read-only/synthetic socket has no production
+workflow authority. No temporary script injection or bundle replacement is used.
+Only two fixed descriptors are readable: `universal.yaml` (`universal`) and
+`fixture.yaml` (`representative`). Reload uses the active snapshot case.
+
+Files initially are unchecked and closed. The native checkbox enables a separate
+disclosure without autoexpanding. Filename text stays selectable, with a decorative
+file icon and consistent heading lanes independent of open tools. Unchecking
+closes/destroys all active views immediately but keeps the exact native session,
+byte policy, selection, comparison context and Undo/Redo. Switching/collapsing
+also leaves at most one mounted component. Reopening checks a fresh snapshot via
+the existing conflict-safe reload rules and rebinds UI callbacks/refusal delivery.
+Cached states contain an empty UI compartment, not an old mounted component.
+
+`getSelectedIntentions()` on the file controller derives an immutable memory-only
+envelope from current selection and current/cached serialized R at call time.
+Unchecked dirty files are absent. Selected never-opened files are explicitly
+unloaded; loaded results remain unreviewed or conflicted, never Apply/Save tokens.
+Late reads cannot reopen deselected files or add them back to that envelope.
+
+**Wrap Lines**, immediately left of **Reload File**, defaults on and is shared
+across files. It controls both paired text and the real native editor/deleted
+original. Off uses real horizontal content extent and one-line rows; on restores
+shared measured wrapping. Neither preference changes YAML, revision, selection,
+comparison authority or history. The file shell shows the ordinary HA → Git
+context; the standalone prototype retains its Direction selector for both-way
+qualification.
+
 The single `universal.yaml` example contains independent source replacements,
 insertions/removals, retained target material, Cyrillic/emoji and wrapping. The
 only selector is Direction. HA → Git starts from Git; Git → HA starts from HA.
@@ -26,20 +56,18 @@ Each attached pane header identifies its direction-dependent origin/destination:
 is a full-width theme-tinted strip below the controls, directly
 against its editor border. It stays visible during internal code scrolling,
 including the lower **Edit Result** view. The stable **Result** title and
-right-aligned **Edit Result** checkbox share one fixed-height title row. Headers contain native
-Vaadin **Previous**, **Next** and **Include Change** / **Exclude Change**. These
+**Edit Result** checkbox share a title row. When all actions fit, their intrinsic
+widths share the title baseline and the entire three-action group is rightmost,
+with Edit Result immediately before it. Otherwise all three actions move below
+the title, one intrinsic-width row each; Edit Result stays right on the title row. Headers contain native
+Vaadin **Previous Change**, **Next Change** and **Include Change** / **Exclude Change**. These
 controls sit outside the editor scrollers
 and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
 It reaches every precise block, including
 multiple owners on one line, and reveals its stable target anchor. A code click
 selects its exact owner where distinguishable; ambiguous clicks retain a valid
-owner or select deterministically without changing text. One shared status row
-between the Proposed editor and Result header identifies
-the active pane, actual block index/count and target line/column or empty boundary.
-The status stays one fixed-height line; full status/error text remains available
-through its accessible label and tooltip. It follows navigation and Include/Exclude;
-hidden Result blocks are not presented
-as active while editing, and genuine comparison errors remain visible. A continuous
+owner or select deterministically without changing text. The block summary is omitted; genuine comparison refusals remain visible in a
+dedicated alert. A continuous
 geometry-neutral gray outer frame plus precise
 underlined spans distinguish selection. Transfers use the existing certified model
 as one native history transaction; inactive pane transfers stay disabled until

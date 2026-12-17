@@ -971,18 +971,18 @@ MCP tabs and harness process/root after preserving evidence. The manual physical
 Android/iOS/Companion matrix and explicit qualification block are in
 `docs/cm6-prototype.md`. Desktop emulation cannot clear that block.
 
-## Proposed / Included one-file workflow
+## Proposed / Result workflow
 
 The current isolated CM6 route uses one universal YAML and two read-only unified
-diffs. Edit result replaces the lower diff, preserving the retained native state.
+diffs. Edit Result replaces the lower diff, preserving the retained native state.
 The existing Node contract now adds canonical proposal/inverse ownership, grouped
 one-event history, source-only and combined reload conflicts in both directions,
 compatible target rebasing, exact filter-independent rebase seeding, stale actions,
-Reset consent and deferred request ownership. Legacy session/byte/fuzz proofs remain.
+Clean consent and deferred request ownership. Legacy session/byte/fuzz proofs remain.
 `test_cm6_prototype.py` also checks independent atomic universal stores, stable GET,
 bounded exact scenario mutation and current identity before/after real Git review.
 The Shared-MCP-only browser function now exercises actual local move/inverse,
-source conflict, Cancel/Reset and stacked widths. Owner scenario commands and the
+source conflict, Cancel/Clean and stacked widths. Owner scenario commands and the
 physical-device block are documented in `docs/cm6-prototype.md`.
 
 ## Paired display row alignment
@@ -998,3 +998,23 @@ header controls/navigation, transfer focus gating and exact R/Undo/Redo. The hel
 preserves CM6 virtualization by retaining newline boundaries between inline row
 replacements. Check newly added paired modules with `git diff --no-index --check`
 against `/dev/null` as well as tracked/staged whitespace guards.
+
+## Selected Changes file preview
+
+Use the actual normal App on an owned synthetic harness at `#file-preview`.
+`ha-ops/tests/browser/cm6-files.mjs` is the Shared-MCP function for initially off
+file selection, independent disclosure, exact native draft/Undo restore after
+unchecking, selected intention filtering, single-view switching, global Wrap Lines,
+long paired/native horizontal extent, intrinsic all-or-none action grouping and
+visible comparison refusal without a block summary. The existing Node contract
+covers delayed read/switch/deselect races, immutable intention data, bounded
+whitelisted identities and BOM/CRLF/no-final-newline handoff with rebound refusal
+sinks. No temporary server bundle patch is part of this tracked route.
+
+For heading/baseline qualification use actual glyph or zero-size baseline markers,
+not only host rectangles. Test360/400/1200 and the actual fit boundary. Verify Wrap
+off reaches the final real text glyph in both paired panes and native real/deleted
+content; Wrap on restores common row geometry and leaves exact bytes, revision,
+selection and native history unchanged. `#cm6-prototype` remains the standalone
+pixel/typing/history regression route. Unrelated normal-App controls are inert in
+file preview; only the synthetic harness may serve its fixture assets/read paths.

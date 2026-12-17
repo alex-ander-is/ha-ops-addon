@@ -29,12 +29,14 @@ class PairedRow extends WidgetType {
     Object.assign(this, { owner, kind, row, index, height, active: row[kind].owners.includes(active) ? active : "" });
     this.cell = row[kind];
     this.frame = frame;
+    this.wrap = owner.wrapLines !== false;
+    this.contentWidth = owner.contentWidth || 0;
   }
   get estimatedHeight() {
     return this.height;
   }
   eq(other) {
-    return this.owner === other.owner && this.kind === other.kind && this.row.key === other.row.key && this.height === other.height && this.active === other.active && this.cell === other.cell && this.frame === other.frame;
+    return this.owner === other.owner && this.kind === other.kind && this.row.key === other.row.key && this.height === other.height && this.active === other.active && this.cell === other.cell && this.frame === other.frame && this.wrap === other.wrap && this.contentWidth === other.contentWidth;
   }
   toDOM() {
     const cell = this.row[this.kind], element = document.createElement("span");
@@ -46,7 +48,8 @@ class PairedRow extends WidgetType {
     element.style.height = this.height + "px";
     element.style.display = "inline-block";
     element.style.verticalAlign = "top";
-    element.style.width = "100%";
+    element.style.width = this.wrap ? "100%" : this.contentWidth + "px";
+    element.style.overflow = this.wrap ? "hidden" : "visible";
     const number = document.createElement("span");
     number.className = "paired-number";
     number.textContent = this.row.targetLine ?? "";
@@ -58,6 +61,8 @@ class PairedRow extends WidgetType {
     const text = document.createElement("span");
     text.className = "paired-row-text";
     text.dataset.rowText = "";
+    text.style.whiteSpace = this.wrap ? "pre-wrap" : "pre";
+    text.style.overflowWrap = this.wrap ? "anywhere" : "normal";
     for (const { from, to, keys } of textSegments(cell)) {
       const segment = document.createElement("span");
       segment.textContent = cell.text.slice(from, to);

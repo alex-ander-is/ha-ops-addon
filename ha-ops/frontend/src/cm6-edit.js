@@ -56,6 +56,8 @@ function editAnchor(plan, pos, target, result) {
   return { key: row?.key || "", boundary: row?.boundary || 0, offset: 0, ...approximate ? { approximate: true } : {} };
 }
 const editCompartment = new Compartment();
+const uiCompartment = new Compartment();
+const wrapCompartment = new Compartment();
 const cache = /* @__PURE__ */ new WeakMap();
 function mapping(state) {
   let value = cache.get(state);
@@ -81,20 +83,21 @@ class Sign extends GutterMarker {
 }
 const plus = new Sign();
 class DeletedNumbers extends GutterMarker {
-  constructor(lines, width) {
+  constructor(lines, width, wrap = true) {
     super();
     this.lines = lines;
     this.width = width;
+    this.wrap = wrap;
   }
   eq(other) {
-    return this.width === other.width && JSON.stringify(this.lines) === JSON.stringify(other.lines);
+    return this.width === other.width && this.wrap === other.wrap && JSON.stringify(this.lines) === JSON.stringify(other.lines);
   }
   toDOM() {
     const root = document.createElement("div");
     root.style.cssText = "width:40px;overflow:hidden;text-align:right";
     for (const { number, text } of this.lines) {
       const line = document.createElement("div");
-      line.style.cssText = `position:relative;width:${this.width}px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:20px;min-height:20px;text-align:left;tab-size:4`;
+      line.style.cssText = `position:relative;width:${this.width}px;white-space:${this.wrap ? "pre-wrap" : "pre"};overflow-wrap:${this.wrap ? "anywhere" : "normal"};line-height:20px;min-height:20px;text-align:left;tab-size:4`;
       const measure = document.createElement("span");
       measure.textContent = text || "\u200B";
       measure.style.visibility = "hidden";
@@ -126,7 +129,7 @@ function editExtensions(target) {
       const original = getOriginalDoc(view.state), first = original.lineAt(Math.min(original.length, chunk.fromA)).number, last = original.lineAt(Math.min(original.length, chunk.endA)).number;
       const lines = [];
       for (let number = first; number <= (last - first > 2e3 ? first : last); number++) lines.push({ number, text: original.line(number).text });
-      return new DeletedNumbers(lines, Math.max(1, view.scrollDOM.clientWidth - 66));
+      return new DeletedNumbers(lines, Math.max(1, view.scrollDOM.clientWidth - 66), view.lineWrapping);
     }),
     gutter({ class: "cm-edit-sign", lineMarker(view, line) {
       return getChunks(view.state)?.chunks.some((c) => line.from >= c.fromB && line.from < c.toB) ? plus : null;
@@ -142,5 +145,7 @@ export {
   editLineTop,
   editPosition,
   mapEditOffset,
-  setEditScrollHandler
+  setEditScrollHandler,
+  uiCompartment,
+  wrapCompartment
 };

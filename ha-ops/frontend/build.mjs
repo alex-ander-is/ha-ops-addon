@@ -31,7 +31,7 @@ for (const root of [...packages].sort()) {
   const license = ['LICENSE', 'LICENSE.txt', 'LICENSE.md', 'COPYING']
     .map(name => path.join(root, name)).find(existsSync);
   if (!license) throw Error(`Missing distribution notice for ${metadata.name}`);
-  const text = readFileSync(license, 'utf8').trim();
+  const text = readFileSync(license, 'utf8').replace(/\r\n/g, '\n').trim();
   const names = notices.get(text) || [];
   names.push(`${metadata.name} ${metadata.version}`);
   notices.set(text, names);

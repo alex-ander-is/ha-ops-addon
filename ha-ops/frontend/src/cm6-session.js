@@ -62,7 +62,8 @@ class DraftSession {
     this.direction = direction;
     this.source = direction === "ha-to-git" ? "H" : "G";
     this.target = direction === "ha-to-git" ? snapshot.G : snapshot.H;
-    this.state = makeState(this.target, extensions, onRefusal);
+    this.refusal={notify:onRefusal};
+    this.state = makeState(this.target, extensions, message=>this.refusal.notify(message));
     this.revision = 0;
     this.review = null;
     this.events = 0;

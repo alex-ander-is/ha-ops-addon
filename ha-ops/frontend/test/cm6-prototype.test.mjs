@@ -183,8 +183,8 @@ if(fixtureInput){
 // Geometry invalidation is limited to shared height changes, not transfer refresh.
 const resetGeometry=uiMethod('resetProjectionGeometry()','rebuildOffsets()');
 const nativeViews={source:{setState(state){this.state=state;}},result:{setState(state){this.state=state;}}};
-for(const view of Object.values(nativeViews))view.scrollDOM={scrollTop:93};
-const geometry={presentations:Object.fromEntries(Object.entries(nativeViews).map(([kind,view])=>[kind,{view}])),expectedScroll:{},projectionState:kind=>({kind})};
+for(const view of Object.values(nativeViews)){view.scrollDOM={scrollTop:93};view.contentDOM={style:{}};}
+const geometry={wrapLines:true,presentations:Object.fromEntries(Object.entries(nativeViews).map(([kind,view])=>[kind,{view}])),expectedScroll:{},projectionState:kind=>({kind})};
 resetGeometry.call(geometry);
 assert.equal(geometry.presentations.source.view,nativeViews.source);assert.equal(geometry.presentations.result.view,nativeViews.result);
 assert.deepEqual(geometry.expectedScroll,{source:93,result:93});assert.equal(nativeViews.source.state.kind,'source');assert.equal(nativeViews.result.state.kind,'result');
@@ -349,3 +349,34 @@ const pendingText='line\n'.repeat(100),pendingAnchor={key:'t:1',boundary:0,offse
 const pendingOwner=()=>{let writes=0;const owner={modeGeneration:1,editing:true,session:{state:EditorState.create({doc:pendingText,extensions:editExtensions(pendingText)}),targetText:pendingText},plan:{rows:[{key:'t:1',boundary:0,targetLine:1,result:{}}]},configureEdit(){},renderRoot:{querySelector:()=>({})},captureAnchor:()=>pendingAnchor,restoreEditing(){writes++;},linked:true};mountMode.call(owner,pendingAnchor);return {owner,handler:owner.editor.state.facet(ScrollView.scrollHandler)[0],writes:()=>writes};};
 for(const reason of ['intent','range','options']){const {owner,handler,writes}=pendingOwner(),before=writes();if(reason==='intent')owner.editor.handlers.wheel();const range=EditorSelection.cursor(reason==='range'?450:0),options={y:reason==='options'?'nearest':'start',yMargin:0};assert.equal(handler(owner.editor,range,options),false);assert.equal(writes(),before);assert.equal(handler(owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),false);}
 const ownedPending=pendingOwner(),ownedBefore=ownedPending.writes();assert.equal(ownedPending.handler(ownedPending.owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),true);assert.equal(ownedPending.writes(),ownedBefore+1);
+// File inclusion is separate from cached draft ownership and async opening.
+const {FileReviewStore,FILES}=await import('../src/cm6-files-model.js');
+const fileSnapshot=file=>({...pair(S,T,'file-'+file.id),case:file.case,path:file.path});
+const files=new FileReviewStore();assert.deepEqual(files.getSelectedIntentions().selectedIds,[]);files.select('universal',true);assert.equal(files.active,null);assert.equal(files.getSelectedIntentions().blocked[0].status,'unloaded');
+let finishRead;const late=files.open('universal',()=>new Promise(resolve=>finishRead=resolve));files.select('universal',false);finishRead(fileSnapshot(FILES[0]));assert.equal(await late,null);assert.equal(files.active,null);assert.deepEqual(files.getSelectedIntentions().selectedIds,[]);
+files.select('universal',true);files.select('representative',true);const aRead=files.open('universal',()=>new Promise(resolve=>finishRead=resolve));const bRecord=await files.open('representative',async file=>fileSnapshot(file));finishRead(fileSnapshot(FILES[0]));assert.equal(await aRead,null);assert.equal(files.active,bRecord);
+const cachedSession=new ProposedSession(fileSnapshot(FILES[1]));apply(cachedSession,{changes:{from:0,insert:'manual: newest\n'},userEvent:'input.type'});let removed=0;bRecord.editor={session:cachedSession};bRecord.suspend=()=>({session:cachedSession});bRecord.remove=()=>removed++;
+const envelope=files.getSelectedIntentions();assert.equal(envelope.results[0].result,serialize(cachedSession.state));assert.ok(Object.isFrozen(envelope)&&Object.isFrozen(envelope.results)&&Object.isFrozen(envelope.results[0]));
+files.select('representative',false);assert.equal(removed,1);assert.equal(files.drafts.get('representative').session,cachedSession);assert.equal(files.getSelectedIntentions().results.length,0);assert.ok(!files.getSelectedIntentions().selectedIds.includes('representative'));
+files.select('representative',true);assert.equal(files.active,null);cachedSession.conflict='External overlap';assert.equal(files.getSelectedIntentions().results[0].status,'conflicted');files.close();
+const identities=new FileReviewStore();identities.select('universal',true);assert.equal(await identities.open('universal',async()=>fileSnapshot(FILES[1])),null);assert.match(identities.active.error,/identity/);identities.close();assert.throws(()=>identities.select('arbitrary.yaml',true));
+// Cached native state detaches every UI callback and rebinds the refusal sink.
+const {uiCompartment,wrapCompartment}=await import('../src/cm6-edit.js');
+const suspendFile=uiMethod('suspend()','install(session)');
+for(const targetRaw of ['\ufeffa: target\r\nkeep: yes\r\n','a: target\nkeep: yes']){
+ let oldCalls=0,newCalls=0,oldRefusals=0,newRefusals=0;
+ const sourceRaw=targetRaw.replace('target','SOURCE'),session=new ProposedSession(pair(sourceRaw,targetRaw),undefined,[uiCompartment.of([])],()=>oldRefusals++);
+ apply(session,{effects:uiCompartment.reconfigure(EditorState.transactionFilter.of(tr=>{if(tr.docChanged)oldCalls++;return tr;})),annotations:Transaction.addToHistory.of(false)});
+ apply(session,session.moveBlock('source',session.sourceBlocks[0].key,session.token()));apply(session,{changes:{from:session.state.doc.length,insert:'\nmanual: keep'},userEvent:'input.type'});
+ const exact=serialize(session.state),depth=undoDepth(session.state),revision=session.revision,events=session.events;
+ const saved=suspendFile.call({session,editing:true,linked:false,captureAnchor:()=>({key:'t:1',boundary:0,offset:7})});assert.equal(saved.session,session);assert.equal(serialize(session.state),exact);assert.equal(undoDepth(session.state),depth);assert.equal(session.revision,revision);assert.equal(session.events,events);
+ oldCalls=0;session.refusal.notify=()=>newRefusals++;apply(session,{effects:uiCompartment.reconfigure(EditorState.transactionFilter.of(tr=>{newCalls++;return tr;})),annotations:Transaction.addToHistory.of(false)});
+ apply(session,{changes:{from:0,insert:'\ud800'},userEvent:'input.type'});assert.equal(serialize(session.state),exact);assert.equal(oldCalls,0);assert.equal(oldRefusals,0);assert.equal(newRefusals,1);assert.ok(newCalls>0);
+ undo(target(session));assert.ok(!serialize(session.state).includes('manual: keep'));undo(target(session));assert.equal(serialize(session.state),targetRaw);
+}
+
+// A component removed before its first Lit commit cannot resurrect views/hooks.
+const detachedFirst=uiMethod('firstUpdated()','extensions()');let detachedInstalls=0;
+detachedFirst.call({isConnected:false,install(){detachedInstalls++;}});assert.equal(detachedInstalls,0);
+const detachedUpdated=uiMethod('updated()','fitActions()');let disconnectedObservers=0;
+detachedUpdated.call({isConnected:false,actionsObserver:{disconnect(){disconnectedObservers++;}}});assert.equal(disconnectedObservers,1);

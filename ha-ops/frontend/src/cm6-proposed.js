@@ -287,7 +287,7 @@ class ProposedSession extends DraftSession {
       }
       const next = new ProposedSession(fresh, this.direction, extensions, onRefusal), text = apply(newT, retained);
       const expected = (decodeText(targetRaw).policy.bom ? "\uFEFF" : "") + text.replace(/\n/g, decodeText(targetRaw).policy.eol);
-      next.state = makeState(expected, [...contextExtensions(fresh), ...extensions], onRefusal);
+      next.state = makeState(expected, [...contextExtensions(fresh), ...extensions], message=>next.refusal.notify(message));
       if (serialize(next.state) !== expected) throw Error("Rebased result was refused; exact old draft preserved.");
       return next;
     } catch (error) {

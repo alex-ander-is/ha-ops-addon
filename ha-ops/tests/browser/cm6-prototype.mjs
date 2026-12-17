@@ -5,17 +5,8 @@ async (page) => {
   check(await host.evaluate(el=>!el.session.dirty&&!el.session.conflict),'Use a fresh coherent fixture; existing drafts are not test inputs.');
   check(await host.locator('vaadin-select').count()===1,'Only Direction selector remains.');
   const assertSharedStatus=async expectedPane=>{
-    await page.waitForFunction(expectedPane=>{
-      const el=document.querySelector('ha-ops-cm6-prototype'),root=el?.shadowRoot;
-      if(!root)return false;
-      const rows=root.querySelectorAll('[data-shared-block-status]'),status=rows[0];
-      if(rows.length!==1||root.querySelector('[data-pane-header] .block-status')||status.previousElementSibling!==root.querySelector('#proposed')||status.nextElementSibling!==root.querySelector('[data-pane-header="result"]'))return false;
-      const rect=status.getBoundingClientRect(),upper=root.querySelector('#proposed').getBoundingClientRect(),lower=status.nextElementSibling.getBoundingClientRect();
-      if(rect.top<upper.bottom-.5||rect.bottom>lower.top+.5)return false;
-      if(expectedPane===null)return !status.textContent.trim().startsWith('Result · Block')&&status.textContent.includes('Editing result.');
-      const kind=expectedPane==='Proposed'?'source':'result',model=el.presentations[kind].model,index=model.findIndex(block=>block.key===el.active);
-      return index>=0&&status.textContent.trim()===`${expectedPane} · Block ${index+1}/${model.length} · ${el.blockExtent(model[index])}`;
-    },expectedPane,{timeout:5000});
+    check(await host.locator('[data-shared-block-status],.block-status').count()===0,'Block summary is absent.');
+    if(expectedPane!==null)check(await host.evaluate((el,pane)=>el.presentations[pane==='Proposed'?'source':'result'].model.some(block=>block.key===el.active),expectedPane),'Active selection still belongs to the expected pane.');
   };
   const pixelSnapshot=async(text,editing)=>host.evaluate((el,{text,editing})=>{
     const view=editing?el.editor:el.included,root=el.shadowRoot,header=root.querySelector('[data-pane-header="result"]');
@@ -26,7 +17,7 @@ async (page) => {
     const box=range.getBoundingClientRect(),scroll=view.scrollDOM.getBoundingClientRect(),h=header.getBoundingClientRect(),check=header.querySelector('vaadin-checkbox').getBoundingClientRect();
     return {glyphY:box.top,glyphX:box.left-scroll.left,scrollerY:scroll.top,headerHeight:h.height,title:header.querySelector('h2').textContent,rightGap:h.right-check.right,outerScroll:window.scrollY,text:el.session.state.doc.toString(),revision:el.session.revision,selection:JSON.stringify(el.session.state.selection.toJSON())};
   },{text,editing});
-  const assertStablePixels=(before,after)=>check(Math.abs(before.glyphY-after.glyphY)<=1&&Math.abs(before.glyphX-after.glyphX)<=1&&Math.abs(before.scrollerY-after.scrollerY)<=1&&before.headerHeight===after.headerHeight&&after.title==='Result'&&after.rightGap>=6&&after.rightGap<=8&&before.outerScroll===after.outerScroll&&before.text===after.text&&before.revision===after.revision&&before.selection===after.selection,JSON.stringify({before,after}));
+  const assertStablePixels=(before,after)=>check(Math.abs(before.glyphY-after.glyphY)<=1&&Math.abs(before.glyphX-after.glyphX)<=1&&Math.abs(before.scrollerY-after.scrollerY)<=1&&before.headerHeight===after.headerHeight&&after.title==='Result'&&before.outerScroll===after.outerScroll&&before.text===after.text&&before.revision===after.revision&&before.selection===after.selection,JSON.stringify({before,after}));
   const resultControls = async page => {
   const host = page.locator("ha-ops-cm6-prototype");
   const check = (v, m) => { if (!v) throw Error(m); };
@@ -120,7 +111,8 @@ async (page) => {
       await page.setViewportSize({width,height:1100});
       const inspect=async(editing)=>host.evaluate(async(el,{direction,editing})=>{
         await el.updateComplete;
-        await new Promise(resolve=>requestAnimationFrame(resolve));
+        // Settle responsive intrinsic-fit observation after viewport changes.
+        for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(resolve));
         const canvas=document.createElement('canvas'),context=canvas.getContext('2d');
         const color=value=>{context.clearRect(0,0,1,1);context.fillStyle=value;context.fillRect(0,0,1,1);return [...context.getImageData(0,0,1,1).data].join();};
         const panes=['source','result'].map(kind=>{
@@ -134,11 +126,11 @@ async (page) => {
             height:view.scrollDOM.clientHeight,stripTop:a.top,stripBottom:a.bottom,scrollTop:view.scrollDOM.scrollTop,
             labelsFit:[...header.querySelectorAll('vaadin-button')].every(button=>{const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect(),box=button.getBoundingClientRect();return text.left>=box.left&&text.right<=box.right&&getComputedStyle(button).whiteSpace==='nowrap';})};
         });
-        const shared=el.shadowRoot.querySelectorAll('[data-shared-block-status]'),status=shared[0];
-        const sharedBetween=shared.length===1&&!el.shadowRoot.querySelector('[data-pane-header] .block-status')&&status.previousElementSibling===el.shadowRoot.querySelector('#proposed')&&status.nextElementSibling===el.shadowRoot.querySelector('[data-pane-header="result"]');
-        return {direction:el.direction,expectedDirection:direction,editing,panes,sharedBetween,sharedSingleLine:status.getBoundingClientRect().height===34&&status.getAttribute('aria-label')===status.textContent.trim(),horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
+        const shared=el.shadowRoot.querySelectorAll('[data-shared-block-status]');
+        const summaryAbsent=shared.length===0&&!el.shadowRoot.querySelector('.block-status');
+        return {direction:el.direction,expectedDirection:direction,editing,panes,summaryAbsent,horizontalOverflow:document.documentElement.scrollWidth>innerWidth};
       },{direction,editing});
-      const assertAttached=facts=>check(facts.direction===direction&&facts.sharedBetween&&facts.sharedSingleLine&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
+      const assertAttached=facts=>check(facts.direction===direction&&facts.summaryAbsent&&facts.panes.every(pane=>Math.abs(pane.gap)<=1.01&&pane.belowControls&&pane.fullWidth&&pane.distinctFill&&pane.labelsFit)&&facts.panes[0].height===facts.panes[1].height&&!facts.horizontalOverflow,JSON.stringify(facts));
       const before=await inspect(false);assertAttached(before);
       check(before.panes[0].caption===source&&before.panes[1].caption===result,'Direction captions stay exact.');
       await host.evaluate(el=>{el.proposed.scrollDOM.scrollTop=80;el.proposed.scrollDOM.dispatchEvent(new Event('scroll'));});
