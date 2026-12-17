@@ -12,6 +12,7 @@ async page=>{
   await expand('universal.yaml').click();await editor.locator('.paired-row').first().waitFor();
   check(await files.getByRole('checkbox',{name:'Wrap Lines',exact:true}).isChecked(),'Wrap defaults on.');
   await editor.getByRole('button',{name:'Include Change',exact:true}).click();
+  check(await editor.locator('.review-footer,.raw-diff').count()===0&&await editor.getByRole('button',{name:/Review/}).count()===0,'Result is the sole preview; no review action or duplicate diff.');
   await editor.getByRole('checkbox',{name:'Edit Result',exact:true}).check();await editor.locator('#edit .cm-editor').waitFor({state:'visible'});
   await editor.locator('#edit .cm-content').click();await page.keyboard.press('ControlOrMeta+End');await page.keyboard.type('\nmanual_file_note: keep');
   const before=await editor.evaluate(el=>({text:el.session.state.doc.toString(),revision:el.session.revision,events:el.session.events,selection:JSON.stringify(el.session.state.selection.toJSON())}));
@@ -22,6 +23,7 @@ async page=>{
   await editor.getByRole('button',{name:'Undo',exact:true}).click();check(!await editor.evaluate(el=>el.session.state.doc.toString().includes('manual_file_note')),'Native Undo after reopening removes the manual edit.');
   await editor.getByRole('button',{name:'Redo',exact:true}).click();check(await editor.evaluate(el=>el.session.state.doc.toString())===before.text,'Redo exact draft.');
   await files.getByRole('checkbox',{name:'Wrap Lines',exact:true}).uncheck();
+  await editor.locator('#edit .cm-editor').scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-files')?.shadowRoot.querySelector('ha-ops-cm6-prototype');return el?.editor&&el.editor.state===el.session.state&&!el.editor.lineWrapping&&el.editor.scrollDOM.scrollWidth>el.editor.scrollDOM.clientWidth+100;},undefined,{timeout:5000});
   await select('fixture.yaml').check();await expand('fixture.yaml').click();await editor.locator('.paired-row').first().waitFor();
   check(await editor.count()===1&&!await files.getByRole('checkbox',{name:'Wrap Lines',exact:true}).isChecked(),'Switch owns one component and global wrap preference.');
@@ -32,21 +34,26 @@ async page=>{
   await files.getByRole('checkbox',{name:'Wrap Lines',exact:true}).check();
   check(await editor.evaluate((el,old)=>el.session.state.doc.toString()===old.text&&el.session.revision===old.revision&&el.session.events===old.events,nowrap),'Wrapping does not mutate document/events/authority.');
   await editor.getByRole('checkbox',{name:'Edit Result',exact:true}).uncheck();
-  const geometry=[];for(const width of [360,400,600,1200]){
+  const geometry=[];for(const width of [360,400,600,1200,1800]){
     await page.setViewportSize({width,height:1400});
-    const sample=await editor.evaluate(async el=>{await el.updateComplete;for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));return [...el.shadowRoot.querySelectorAll('.pane-head')].map(header=>{const title=header.querySelector('h2').getBoundingClientRect(),buttons=[...header.querySelectorAll('.pane-actions vaadin-button')].map(b=>b.getBoundingClientRect());return {narrow:header.classList.contains('narrow'),same:buttons.every(b=>Math.abs(b.top-buttons[0].top)<1),below:buttons.every(b=>b.top>=title.bottom),separate:buttons[0].bottom<=buttons[1].top&&buttons[1].bottom<=buttons[2].top};});});
+    const sample=await editor.evaluate(async el=>{await el.updateComplete;for(let i=0;i<3;i++)await new Promise(r=>requestAnimationFrame(r));return [...el.shadowRoot.querySelectorAll('.pane-head')].map(header=>{const edit=header.querySelector('vaadin-checkbox')?.getBoundingClientRect(),buttons=[...header.querySelectorAll('.pane-actions vaadin-button')].map(b=>b.getBoundingClientRect());return {narrow:header.classList.contains('narrow'),same:buttons.every(b=>Math.abs(b.top-buttons[0].top)<1),below:!edit||buttons.every(b=>b.top>=edit.bottom),separate:buttons[0].bottom<=buttons[1].top&&buttons[1].bottom<=buttons[2].top};});});
     const baselines=await files.evaluate(el=>{
       const marker=node=>{const span=document.createElement('span');span.style.cssText='display:inline-block;width:0;height:0;vertical-align:baseline;line-height:0';node.append(span);return span;};
       const measure=nodes=>{const marks=nodes.map(marker);const values=marks.map(node=>node.getBoundingClientRect().top);marks.forEach(node=>node.remove());return values;};
       const active=el.shadowRoot.querySelector('#mount')?.querySelector('ha-ops-cm6-prototype');
-      const pane=[...active.shadowRoot.querySelectorAll('.pane-head')].filter(header=>!header.classList.contains('narrow')).map(header=>measure([header.querySelector('h2'),...header.querySelectorAll('.pane-actions vaadin-button')]));
+      const pane=[...active.shadowRoot.querySelectorAll('.pane-head')].filter(header=>!header.classList.contains('narrow')).map(header=>measure([...header.querySelectorAll('.pane-actions vaadin-button')]));
       const heading=el.shadowRoot.querySelector('[data-file="representative"] .heading'),name=heading.querySelector('.filename'),tools=heading.querySelector('.file-tools'),reload=tools.querySelector('vaadin-button');
       const wrapLabel=tools.querySelector('vaadin-checkbox').querySelector('[slot="label"]');
       const file=measure([name,reload]),toolsBelow=tools.getBoundingClientRect().top>=name.getBoundingClientRect().bottom;
       const toolsBaseline=wrapLabel?measure([wrapLabel,reload]):[];
       return {pane,file,toolsBelow,toolsBaseline};
     });
-    check(baselines.pane.every(row=>Math.max(...row)-Math.min(...row)<=1)&&(baselines.toolsBelow||Math.max(...baselines.file)-Math.min(...baselines.file)<=1)&&(!baselines.toolsBaseline.length||Math.max(...baselines.toolsBaseline)-Math.min(...baselines.toolsBaseline)<=1),'Actual responsive filename/tools and wide title/action text baselines align: '+JSON.stringify(baselines));
+    check(baselines.pane.every(row=>Math.max(...row)-Math.min(...row)<=1)&&(baselines.toolsBelow||Math.max(...baselines.file)-Math.min(...baselines.file)<=1)&&(!baselines.toolsBaseline.length||Math.max(...baselines.toolsBaseline)-Math.min(...baselines.toolsBaseline)<=1),'Actual responsive filename/tools and wide action text baselines align: '+JSON.stringify(baselines));
+    const layout=await editor.evaluate(el=>{
+      const box=el.getBoundingClientRect(),mount=el.parentElement.getBoundingClientRect(),source=el.shadowRoot.querySelector('#proposed').getBoundingClientRect(),result=el.shadowRoot.querySelector('[data-pane-header="result"]').getBoundingClientRect();
+      return {lane:source.left-box.left,rightGap:box.right-source.right,unusedWidth:mount.width-box.width,resultGap:result.top-source.bottom,headings:el.shadowRoot.querySelectorAll('.pane-head h2').length,technical:el.shadowRoot.textContent.includes('Synthetic YAML only;')};
+    });
+    check(Math.abs(layout.lane-24)<=1&&Math.abs(layout.rightGap)<=1&&Math.abs(layout.unusedWidth)<=1&&Math.abs(layout.resultGap-20)<=1&&layout.headings===0&&!layout.technical,'Panes use the full card width outside the 24px page-scroll lane, with a separate Result group: '+JSON.stringify(layout));
     check(sample.every(p=>p.narrow?p.below&&p.separate:p.same),'Entire intrinsic action group wraps together.');check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No page horizontal overflow.');geometry.push({width,sample});
   }
   check(await editor.locator('.block-status,[data-shared-block-status]').count()===0,'Block summary removed.');

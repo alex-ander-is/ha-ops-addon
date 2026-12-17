@@ -15,9 +15,9 @@ async (page) => {
     const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);let node=walker.nextNode();while(node&&!node.textContent.length)node=walker.nextNode();
     const range=document.createRange();range.setStart(node,0);range.setEnd(node,1);
     const box=range.getBoundingClientRect(),scroll=view.scrollDOM.getBoundingClientRect(),h=header.getBoundingClientRect(),check=header.querySelector('vaadin-checkbox').getBoundingClientRect();
-    return {glyphY:box.top,glyphX:box.left-scroll.left,scrollerY:scroll.top,headerHeight:h.height,title:header.querySelector('h2').textContent,rightGap:h.right-check.right,outerScroll:window.scrollY,text:el.session.state.doc.toString(),revision:el.session.revision,selection:JSON.stringify(el.session.state.selection.toJSON())};
+    return {glyphY:box.top,glyphX:box.left-scroll.left,scrollerY:scroll.top,headerHeight:h.height,caption:header.querySelector('.pane-caption').textContent,rightGap:h.right-check.right,outerScroll:window.scrollY,text:el.session.state.doc.toString(),revision:el.session.revision,selection:JSON.stringify(el.session.state.selection.toJSON())};
   },{text,editing});
-  const assertStablePixels=(before,after)=>check(Math.abs(before.glyphY-after.glyphY)<=1&&Math.abs(before.glyphX-after.glyphX)<=1&&Math.abs(before.scrollerY-after.scrollerY)<=1&&before.headerHeight===after.headerHeight&&after.title==='Result'&&before.outerScroll===after.outerScroll&&before.text===after.text&&before.revision===after.revision&&before.selection===after.selection,JSON.stringify({before,after}));
+  const assertStablePixels=(before,after)=>check(Math.abs(before.glyphY-after.glyphY)<=1&&Math.abs(before.glyphX-after.glyphX)<=1&&Math.abs(before.scrollerY-after.scrollerY)<=1&&before.headerHeight===after.headerHeight&&after.caption===before.caption&&after.caption.startsWith('Result: ')&&before.outerScroll===after.outerScroll&&before.text===after.text&&before.revision===after.revision&&before.selection===after.selection,JSON.stringify({before,after}));
   const resultControls = async page => {
   const host = page.locator("ha-ops-cm6-prototype");
   const check = (v, m) => { if (!v) throw Error(m); };
@@ -49,8 +49,8 @@ async (page) => {
   });
   await page.setViewportSize({width:390,height:900});
   await host.locator("#proposed .paired-row").first().waitFor();
-  await host.getByText("Live HA version",{exact:true}).waitFor();
-  await host.getByText("To be committed to Git",{exact:true}).waitFor();
+  await host.getByText("Proposed: From Live HA version",{exact:true}).waitFor();
+  await host.getByText("Result: To be committed to Git",{exact:true}).waitFor();
   check(await button("Reset Diff").count()===0,"Separate Reset Diff button remains.");
   check(await nav("source","previous").isDisabled(),"Previous is enabled on first block.");
   await nav("source","next").click();await settle();
@@ -99,8 +99,8 @@ async (page) => {
   const check=(v,m)=>{if(!v)throw Error(m)};
   const evidence=[];
   for(const [direction,option,source,result] of [
-    ["git-to-ha","Git → HA","Git version","To be applied to live HA"],
-    ["ha-to-git","HA → Git","Live HA version","To be committed to Git"]
+    ["git-to-ha","Git → HA","Proposed: From Git version","Result: To be applied to live HA"],
+    ["ha-to-git","HA → Git","Proposed: From Live HA version","Result: To be committed to Git"]
   ]){
     await select.click();
     await page.getByRole("option",{name:option,exact:true}).click();
@@ -238,10 +238,10 @@ async (page) => {
   check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Exiting edit and inverse retain exact original bytes.');
   await host.evaluate(el=>delete el._editProof);
 
-  const mode=async(expected)=>page.waitForFunction(expected=>document.querySelector('ha-ops-cm6-prototype')?.shadowRoot.querySelector('[data-scroll-mode]')?.textContent===expected,expected,{timeout:5000});
-  await mode('Linked by shared target rows.');
-  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode('Independent scrolling; Linked Scrolling is off.');
-  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode('Linked by shared target rows.');
+  const mode=async(linked,editing=false)=>page.waitForFunction(({linked,editing})=>{const el=document.querySelector('ha-ops-cm6-prototype');return el?.linked===linked&&el.editing===editing;},{linked,editing},{timeout:5000});
+  await mode(true);
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode(false);
+  await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();await mode(true);
   check(await host.locator('.cm-content vaadin-button').count()===0,'Transfer controls never generate code rows.');
   const settled=async()=>{
     await page.waitForFunction(()=>{
@@ -385,7 +385,7 @@ async (page) => {
   }
   // Measuring a wrapped row in one unlinked pane must update both native maps.
   await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();
-  await mode('Independent scrolling; Linked Scrolling is off.');
+  await mode(false);
   await host.evaluate(el=>{
     el.included.scrollDOM.scrollTop=93;
     el.included.scrollDOM.dispatchEvent(new Event('scroll'));
@@ -400,12 +400,12 @@ async (page) => {
   evidence.push(await host.evaluate(el=>({phase:'unlinked asymmetric wrapped EOF',proposed:el.proposed.scrollDOM.scrollTop,included:el.included.scrollDOM.scrollTop,maxima:[el.proposed,el.included].map(view=>view.scrollDOM.scrollHeight-view.scrollDOM.clientHeight)})));
   check(await host.evaluate(el=>Math.abs(el.included.scrollDOM.scrollTop-93)<1),'Measuring the other pane preserves the independent Included anchor.');
   await host.getByRole('checkbox',{name:'Linked Scrolling',exact:true}).click();
-  await mode('Linked by shared target rows.');await settled();
+  await mode(true);await settled();
   await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();
   await host.locator('#edit .cm-editor').waitFor({state:'visible'});
-  await mode('Linked by corresponding target lines while editing.');
+  await mode(true,true);
   check(await host.evaluate(el=>el.editor.scrollDOM.clientHeight===el.proposed.scrollDOM.clientHeight),'Edit Result has the same usable viewport.');
-  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();await mode('Linked by shared target rows.');await settled();
+  await host.getByRole('checkbox',{name:'Edit Result',exact:true}).click();await mode(true);await settled();
   await host.locator('[data-pane-header="source"] [data-action="next"]').click();
   await settled();
   await page.waitForFunction(()=>{const el=document.querySelector('ha-ops-cm6-prototype');if(!el?.plan)return false;const row=el.plan.blockRows.source.get(el.selected.source)?.[0],key=el.plan.rows[row]?.key,element=[...el.proposed.dom.querySelectorAll('.paired-row')].find(node=>node.dataset.rowKey===key);if(!element||!element.classList.contains('active-block'))return false;const a=element.getBoundingClientRect(),b=el.proposed.scrollDOM.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom;},undefined,{timeout:5000});
@@ -417,7 +417,7 @@ async (page) => {
   await host.getByRole('button',{name:'Undo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===accepted,'Native Undo retains transfer semantics.');
   await host.getByRole('button',{name:'Redo',exact:true}).click();check(await host.evaluate(el=>el.session.state.doc.toString())===initial,'Native Redo restores exact target result.');
   check(evidence.filter(sample=>sample.pageStrip!==undefined).every(sample=>sample.pageStrip>=24&&!sample.horizontalOverflow),'Left page-scroll strip and horizontal containment remain.');
-  // Retain the established real Reload/conflict/Reset/Review route regression.
+  // Retain the established real Reload/conflict/Reset route regression.
   const currentIndex=await host.evaluate(el=>el.presentations.source.model.findIndex(block=>block.key===el.selected.source));
   for(let index=0;index<currentIndex;index++)await host.locator('[data-pane-header="source"] [data-action="previous"]').click();
   await settled();
@@ -427,11 +427,11 @@ async (page) => {
   await page.evaluate(async()=>{const response=await fetch('__dev_harness__/cm6-scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:'source-overlap'})});if(!response.ok)throw Error('Owned scenario failed.');});
   await host.getByRole('button',{name:'Reload File',exact:true}).click();await host.getByRole('alert').waitFor();
   check(await host.evaluate(el=>el.session.state.doc.toString())===beforeConflict,'Reload source overlap preserves exact draft.');
-  check(await host.getByRole('button',{name:'Review Draft',exact:true}).isDisabled(),'Conflict blocks Review.');
+  check(await host.locator('.review-footer,.raw-diff').count()===0&&await host.getByRole('button',{name:/Review/}).count()===0,'Result is the sole preview even during conflict.');
   await host.getByRole('button',{name:'Clean All Changes',exact:true}).click();let dialog=page.getByRole('alertdialog',{name:'Clean All Changes?'});await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
   check(await host.evaluate(el=>el.session.state.doc.toString())===beforeConflict,'Reset Cancel is inert.');
   await host.getByRole('button',{name:'Clean All Changes',exact:true}).click();dialog=page.getByRole('alertdialog',{name:'Clean All Changes?'});await dialog.getByRole('button',{name:'Clean All Changes',exact:true}).click();
   check(await host.evaluate(el=>el.session.state.doc.toString()===el.session.target),'Reset uses newest target pair.');
-  await host.getByRole('button',{name:'Review Draft',exact:true}).click();await page.waitForFunction(()=>document.querySelector('ha-ops-cm6-prototype')?.reviewResult?.noop===true,undefined,{timeout:5000});
+  check(await host.locator('.review-footer,.raw-diff').count()===0,'Cleaning does not restore a duplicate review.');
   return {ok:true,evidence,stableTransfer,resultControlsEvidence,directionCaptionEvidence,directionDiscardEvidence,physicalMobile:'BLOCKED'};
 }

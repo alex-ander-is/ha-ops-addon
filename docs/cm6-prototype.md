@@ -50,16 +50,18 @@ gutters never number a button, inserted line or alignment cell. Display document
 are disposable presentation state and never become the authoritative result or
 candidate review input.
 
-Each attached pane header identifies its direction-dependent origin/destination:
-**Live HA version** / **To be committed to Git**, or **Git version** /
-**To be applied to live HA**, under **Proposed** / **Result**. Each version caption
-is a full-width theme-tinted strip below the controls, directly
-against its editor border. It stays visible during internal code scrolling,
-including the lower **Edit Result** view. The stable **Result** title and
-**Edit Result** checkbox share a title row. When all actions fit, their intrinsic
-widths share the title baseline and the entire three-action group is rightmost,
-with Edit Result immediately before it. Otherwise all three actions move below
-the title, one intrinsic-width row each; Edit Result stays right on the title row. Headers contain native
+Each attached pane caption identifies its direction-dependent origin/destination:
+**Proposed: From Live HA version** / **Result: To be committed to Git**, or
+**Proposed: From Git version** / **Result: To be applied to live HA**. Each caption
+is a full-width theme-tinted strip below the controls, directly against its editor
+border. It stays visible during internal code scrolling, including **Edit Result**.
+The unframed action rows have vertical spacing, and the Result group starts after
+a 20px gap. When all actions fit, their intrinsic widths share a baseline and the
+entire three-action group is rightmost, with Edit Result immediately before it.
+Otherwise all three actions move to separate right-aligned rows; Edit Result
+stays right on the preceding row. The comparison fills the card's inner width
+apart from a 24px left lane for scrolling the page.
+Headers contain native
 Vaadin **Previous Change**, **Next Change** and **Include Change** / **Exclude Change**. These
 controls sit outside the editor scrollers
 and consume no code-row height. Navigation clamps at the first/last block and can reveal an inactive single block.
@@ -153,12 +155,10 @@ changes versions. Separate harnesses and legacy lower-level cases are independen
 Universal candidate review resolves the current atomic pair before native Git and
 rechecks its identity afterward; historical/racing authority refuses.
 
-**Review Draft** remains exact read-only native Git in bounded disposable scratch with
-isolated configuration. It validates strict response shape, metadata policy,
-case/path/direction/revision, SHA-256 of serialized result and complete draft
-binding, checking freshness after digest awaits. YAML uses parsing events without
-constructing HA tags/includes; JSON is strict. Syntax success does not establish
-HA semantic validity. Draft-review IDs never become production approvals.
+**Result** is the sole preview. There is no per-file review action or repeated raw
+diff below it. YAML validation is reserved for future Commit/Apply actions; this
+prototype adds neither action. The existing bounded read-only review endpoint
+and its non-UI contract checks remain available for isolated harness testing.
 
 The prior lossless UTF-8/BOM/uniform LF/CRLF/final-newline handling, 64 KiB / 4,096-line
 admission and 300 transaction session limit remain. Mixed newline, NUL/binary,
