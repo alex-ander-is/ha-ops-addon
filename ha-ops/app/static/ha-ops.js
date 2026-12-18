@@ -2991,11 +2991,6 @@ var v2=globalThis,x2=v2.ShadowRoot&&(v2.ShadyCSS===void 0||v2.ShadyCSS.nativeSha
       ${this.result?M`<section data-testid="native-result">
         ${this.copyStatusTemplate()}
         ${e.length?M`${this.fileRows()}`:M`<p>No confirmed changes found.</p>`}
-        <vaadin-details><vaadin-details-summary slot="summary">Preview details</vaadin-details-summary>
-          <p>Source: <code title=${this.result.source}>${this.shortSource(this.result.source)}</code></p>
-          ${this.result.policies.map(L=>M`<p><code>${L.path}</code>: ${L.status} (${L.source})</p>`)}
-          ${[...this.result.blocked,...this.result.issues].map(L=>M`<p><code>${L.path}</code>: ${L.reason}${L.policy?` (${L.policy}:${L.line} ${L.pattern})`:""}</p>`)}
-        </vaadin-details>
       </section>`:l}
       ${this.saveTemplate(C)}${this.applyTemplate(C)}`}};customElements.define("ha-ops-native-preview",J3);var E=!1,h2=class extends v{static properties={connection:{type:String},revision:{type:Number},state:{type:Object},view:{type:Object},confirmOpen:{type:Boolean},confirmMessage:{type:String},clientVersion:{type:String},backendVersion:{type:String},versionMismatchOpen:{type:Boolean},acceptedCommandId:{type:String},uncertainCommandId:{type:String},clientError:{type:String},rollbackReceipt:{attribute:!1},scopeDirty:{state:!0}};static styles=u`
     :host { display: contents; }

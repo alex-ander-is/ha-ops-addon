@@ -1991,11 +1991,6 @@ class HaOpsNativePreview extends LitElement {
       ${this.result ? html`<section data-testid="native-result">
         ${this.copyStatusTemplate()}
         ${files.length ? html`${this.fileRows()}` : html`<p>No confirmed changes found.</p>`}
-        <vaadin-details><vaadin-details-summary slot="summary">Preview details</vaadin-details-summary>
-          <p>Source: <code title=${this.result.source}>${this.shortSource(this.result.source)}</code></p>
-          ${this.result.policies.map(p => html`<p><code>${p.path}</code>: ${p.status} (${p.source})</p>`)}
-          ${[...this.result.blocked,...this.result.issues].map(p => html`<p><code>${p.path}</code>: ${p.reason}${p.policy ? ` (${p.policy}:${p.line} ${p.pattern})` : ''}</p>`)}
-        </vaadin-details>
       </section>` : nothing}
       ${this.saveTemplate(blocked)}${this.applyTemplate(blocked)}`;
   }

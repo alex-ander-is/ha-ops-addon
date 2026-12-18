@@ -5334,3 +5334,50 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_native_preview_diagnostics_only_after_success_and_never_repeat(tmp_path):
+    """Use real native Preview/command settlement, without live HA or a listener."""
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture, command
+    ctx, native, root, remote = save_fixture.__wrapped__(workflow.__wrapped__(tmp_path), tmp_path)
+    lines = []
+    ctx.log = lines.append
+    for direction in ('save', 'apply'):
+        command_id = str(uuid.uuid4())
+        value = command(ctx, 'native_preview', {'direction': direction}, command_id)
+        assert value['ok'], value
+        result = value['native_result']
+        expected = f"Native Preview source={result['source']} direction={direction}" + ''.join(
+            f' {key}={len(result[key])}' for key in ('patches', 'policies', 'blocked', 'issues'))
+        assert lines[-1] == expected and len(lines[-1]) < 200
+        count = len(lines)
+        replay = command(ctx, 'native_preview', {'direction': direction}, command_id)
+        assert replay['duplicate'] and len(lines) == count
+    assert command(ctx, 'native_preview')['ok']
+    assert 'direction=save' in lines[-1]  # Existing no-payload Preview uses Save orientation.
+    count = len(lines)
+    assert not command(ctx, 'native_preview', {'direction': 'private\ninvalid'})['ok']
+    assert len(lines) == count
+    with mock.patch('native_git.PATCH_RESULT_LIMIT', 1):
+        failed = command(ctx, 'native_preview', {'direction': 'save'})
+    assert not failed['ok'] and len(lines) == count
+    assert all('homeassistant' not in line and '<script>' not in line and 'diff --git' not in line for line in lines)
+
+    ctx.log = mock.Mock(side_effect=RuntimeError('Owned logger failure'))
+    value = command(ctx, 'native_preview', {'direction': 'save'})
+    assert value['ok'] and value['native_result']['ticket'] in native.display_previews
+    ctx.log.assert_called_once()
+    assert ctx.read_state()['active_operation'] is None
+
+    class DiagnosticFailure(dict):
+        def get(self, *args, **kwargs):
+            raise RuntimeError('Diagnostic-only formatting failure')
+    original = native.preview_summary
+    ctx.log = mock.Mock()
+    with mock.patch.object(native, 'preview_summary', side_effect=lambda *a, **k: DiagnosticFailure(original(*a, **k))):
+        value = command(ctx, 'native_preview', {'direction': 'save'})
+    assert value['ok'] and value['native_result']['ticket'] in native.display_previews
+    ctx.log.assert_not_called()
+    ctx.log = None  # An unavailable optional logger also preserves successful authority.
+    assert command(ctx, 'native_preview', {'direction': 'apply'})['ok']

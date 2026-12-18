@@ -833,6 +833,15 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                         if result.get('ticket'):
                             workflow.display_previews.pop(result['ticket'], None)
                         raise RuntimeError(f'Encoded display response exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+            if command == 'native_preview':
+                try:
+                    source = result.get('source')
+                    direction = envelope_payload.get('direction', 'save')
+                    if isinstance(source, str) and re.fullmatch('[0-9a-f]{40}', source) and direction in {'save', 'apply'}:
+                        counts = [min(len(result.get(key, [])), 999999) for key in ('patches', 'policies', 'blocked', 'issues')]
+                        ctx.log(f'Native Preview source={source} direction={direction} patches={counts[0]} policies={counts[1]} blocked={counts[2]} issues={counts[3]}')
+                except Exception:
+                    pass  # Diagnostics must not change response, ticket or command settlement.
             return response
         except Exception as error:
             current = ctx.read_state()
