@@ -481,7 +481,8 @@ class CM6Prototype extends LitElement {
       this.restoreAnchor(this.captureAnchor(this.lastScrolled), this.lastScrolled);
     });
   }
-  updateEditor(transactions) {
+  updateEditor(transactions, intent = "change") {
+    if (transactions.length) this.emitMutation(intent, transactions[0].startState);
     if (!this.editor) return;
     let anchor = null;
     try {
@@ -496,11 +497,20 @@ class CM6Prototype extends LitElement {
       this.editNeedsRestore = true;
     }
   }
-  dispatch(spec, refresh = true) {
+  emitMutation(intent, beforeState, contextChanged = false) {
+    if (!contextChanged && serialize(beforeState) === serialize(this.session.state)) return;
+    const session = this.session;
+    this.dispatchEvent(new CustomEvent("result-mutated", {bubbles:true,composed:true,detail:{
+      actor:this, session, revision:session.revision, intent, path:session.snapshot.path,
+      identity:session.snapshot.identity, direction:session.direction
+    }}));
+  }
+  dispatch(spec, refresh = true, intent = "change") {
     const before = this.session.revision, tr = this.session.state.update(spec);
     this.session.update(tr);
-    this.updateEditor([tr]);
+    this.updateEditor([tr], intent);
     if (this.session.revision !== before) {
+      if (serialize(tr.startState) === serialize(this.session.state)) this.emitMutation("change",tr.startState,true);
       if (refresh) this.refresh();
       return true;
     }
@@ -512,7 +522,7 @@ class CM6Prototype extends LitElement {
       const block = (kind === "source" ? this.session.sourceBlocks : this.session.includedBlocks).find((b) => b.key === key);
       if (!block) throw Error("Block changed; choose again.");
       const first = block.parts[0];
-      const changed = this.dispatch(this.session.moveBlock(kind, key, token), false);
+      const changed = this.dispatch(this.session.moveBlock(kind, key, token), false, kind === "source" ? "include" : "change");
       if (changed) {
         const peers = kind === "source" ? this.session.includedBlocks : this.session.sourceBlocks;
         const peer = peers.find((b) => b.parts.some((p) => p.from === first.from));
@@ -527,7 +537,7 @@ class CM6Prototype extends LitElement {
   }
   includeAll() {
     try {
-      const changed = this.dispatch(this.session.includeAll(this.session.token()));
+      const changed = this.dispatch(this.session.includeAll(this.session.token()), true, "include-all");
       this.message = changed ? "All pending changes included. Undo restores the draft." : "Draft unchanged.";
     } catch (error) {
       this.message = error.message;
@@ -537,8 +547,10 @@ class CM6Prototype extends LitElement {
     const changed = command({ get state() {
       return this.owner.session.state;
     }, owner: this, dispatch: (tr) => {
+      const revision = this.session.revision;
       this.session.update(tr);
       this.updateEditor([tr]);
+      if (this.session.revision !== revision && serialize(tr.startState) === serialize(this.session.state)) this.emitMutation("change",tr.startState,true);
       this.refresh();
     } });
     if (changed) this.message = command === undo ? "Undid the last draft change." : "Redid the last draft change.";

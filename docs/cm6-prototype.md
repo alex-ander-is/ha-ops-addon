@@ -31,8 +31,8 @@ available only for the current Apply review's missing/stale backup warning;
 unavailable backups refuse. Editing, Undo, selection or review invalidation clears
 associated consent. Commit retains its existing actual Git publication semantics.
 
-Only one native CM6 component is mounted. Closed/deselected drafts keep view-free
-native state/history and are excluded while unchecked. After success, only the
+Only one native CM6 component is mounted. Closed drafts keep view-free native state/history. Unchecking leaves an open
+editor intact and excludes its draft from operations. After success, only the
 processed cached drafts are cleared. The fixture hash routes below remain isolated
 and never grant native operation authority.
 
@@ -43,20 +43,22 @@ workflow authority. No temporary script injection or bundle replacement is used.
 Only two fixed descriptors are readable: `universal.yaml` (`universal`) and
 `fixture.yaml` (`representative`). Reload uses the active snapshot case.
 
-Files initially are unchecked and closed. The native checkbox enables a separate
-disclosure without autoexpanding. Filename text stays selectable, with a decorative
-file icon and consistent heading lanes independent of open tools. Unchecking
-closes/destroys all active views immediately but keeps the exact native session,
-byte policy, selection, comparison context and Undo/Redo. Switching/collapsing
-also leaves at most one mounted component. Reopening checks a fresh snapshot via
-the existing conflict-safe reload rules and rebinds UI callbacks/refusal delivery.
-Cached states contain an empty UI compartment, not an old mounted component.
+Files initially are unchecked and closed. Independent disclosure permits loading,
+Reload and editing without operation selection. Checking/unchecking preserves the
+same open editor, exact Result, byte policy, text selection and Undo/Redo.
+Successful explicit Include Change/Include All checks its file; an actual mutation
+returning exact Result to target unchecks it. Manual residue keeps it dirty, and
+typing/Redo does not recheck a manually excluded draft. Generic refresh/layout and
+failed/no-op Include never select. Closing/switching, rather than unchecking,
+suspends/destroys the view while retaining per-direction native state. Reopening
+rebinds callbacks/refusal delivery; stale read/import completions cannot reopen an
+old file or close the new one. Filename text stays selectable.
 
 `getSelectedIntentions()` on the file controller derives an immutable memory-only
 envelope from current selection and current/cached serialized R at call time.
 Unchecked dirty files are absent. Selected never-opened files are explicitly
 unloaded; loaded results remain unreviewed or conflicted, never Apply/Save tokens.
-Late reads cannot reopen deselected files or add them back to that envelope.
+Late reads cannot reopen collapsed or replaced files or add them back to that envelope.
 
 **Wrap Lines**, immediately left of **Reload File**, defaults on and is shared
 across files. It controls both paired text and the real native editor/deleted
@@ -143,7 +145,7 @@ Native CM6 folds original deletion blocks larger than 2,000 lines behind its
 explicit more-lines expansion. Full original text remains available; this is
 comparison presentation only. The number gutter marks the first target line for
 such folded blocks rather than inventing labels across hidden context.
-The left strip scrolls the page. Physical mobile qualification remains BLOCKED.
+The left strip scrolls the page. Physical phone/keyboard qualification is user-deferred; browser emulation fulfills this delivery’s agreed layout checks.
 
 **Reload File** always reads only this example. Compatible source-only changes
 preserve the exact result state and history. Disjoint target changes receive a
@@ -198,9 +200,10 @@ No content is silently truncated. Exact MIT CM6 state 6.7.6, view 6.44.3, merge
 `npm --prefix ha-ops/frontend run build` regenerates both actual bundles and exact
 bundled package notices in `app/static/cm6-prototype-LICENSE.txt`.
 
-## Physical device qualification: BLOCKED
+## Physical device qualification: user-deferred
 
-Desktop Chromium width emulation proves layout only. Before production use record
+Desktop/mobile-emulated Chromium checks satisfy the agreed delivery UX proof; they
+are not physical device results. For later user-owned qualification record
 model, OS, browser, keyboard and exact dependencies for Android Chrome/Gboard and
 iOS Safari/Apple keyboard; repeat in Companion WebView if intended. Test Latin and
 Cyrillic composition/autocorrect, multiline paste, emoji/tabs, handles/whole-file

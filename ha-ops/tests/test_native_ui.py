@@ -1477,7 +1477,7 @@ def test_exact_result_capture_fences_delayed_review_and_cached_selection():
  const waiting=n.reviewSave();assert.equal(body.candidates[0].result,text);
  revision++;text+='newer: edit\\n';n.nativeCandidateChanged();finish({native_result:{review_id:'old'}});await waiting;
  assert.equal(n.saveReview,null);assert.equal(n.applyBackupAck,false);
- n.openFiles.add(path);n.cancelFile(path);assert.equal(nodes.length,0);assert.equal(n.nativeDrafts.get(n.nativeDraftKey(path)).session.nativeHistory,'retained');
+ n.openFiles.add(path);n.expandFile(path,false);assert.equal(nodes.length,0);assert.equal(n.nativeDrafts.get(n.nativeDraftKey(path)).session.nativeHistory,'retained');
  assert.equal(n.captureCandidates()[0].result,text);
  n.toggleFile(path,false);assert.deepEqual(n.captureCandidates(),[]);assert(n.nativeDrafts.has(n.nativeDraftKey(path)));
  n.toggleFile(path,true);assert.equal(n.openFiles.size,0);assert.equal(n.captureCandidates()[0].revision,revision);
@@ -1535,4 +1535,40 @@ def test_per_file_reload_updates_only_current_parent_detail_authority():
  n.nativeSnapshotLoaded(path,fresh);assert.equal(n.fileDetails.get(path).snapshot,fresh);assert.equal(n.fileDetails.get(other),b);assert.equal(n.selectedFiles.size,2);
  n.nativeSnapshotLoaded(path,{...fresh,ticket:'old'});assert.equal(n.fileDetails.get(path).snapshot,fresh);
  n.nativeSnapshotLoaded(path,{...fresh,direction:'apply'});assert.equal(n.fileDetails.get(path).snapshot,fresh);
+ """)
+
+
+def test_unchecked_inspection_and_owned_include_selection_do_not_recreate_views():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const path='homeassistant/a.yaml';
+ n.result={ticket:'one',intent:'save',patches:[{path,kind:'modified'}]};
+ const session={snapshot:{path,identity:'native',ticket:'one'},direction:'ha-to-git',revision:1,dirty:true};
+ const actor={snapshot:session.snapshot,session,isConnected:true};n.renderRoot={querySelectorAll:()=>[actor]};
+ n.openFiles.add(path);n.fileDetails.set(path,{snapshot:session.snapshot});
+ const signal=intent=>({target:actor,detail:{actor,session,revision:session.revision,path,identity:'native',direction:'ha-to-git',intent}});
+ n.nativeCandidateChanged();assert.equal(n.selectedFiles.size,0);
+ n.nativeResultMutated(path,signal('include'));assert(n.selectedFiles.has(path));
+ n.toggleFile(path,false);assert(n.openFiles.has(path));assert.equal(n.nativeEditor(path),actor);
+ session.revision++;n.nativeResultMutated(path,signal('change'));assert.equal(n.selectedFiles.size,0);
+ session.revision++;n.nativeCandidateChanged();n.nativeResultMutated(path,signal('include-all'));assert(n.selectedFiles.has(path));
+ session.revision++;n.nativeResultMutated(path,signal('change'));assert(n.selectedFiles.has(path)); // manual residue
+ session.revision++;session.dirty=false;n.nativeResultMutated(path,signal('change'));assert.equal(n.selectedFiles.size,0);
+ const stale=signal('include');stale.detail.revision--;n.nativeResultMutated(path,stale);assert.equal(n.selectedFiles.size,0);
+ session.revision++;session.dirty=true;const foreign=signal('include');foreign.target={};n.nativeResultMutated(path,foreign);assert.equal(n.selectedFiles.size,0);
+ n.nativeResultMutated(path,signal('include'));assert(n.selectedFiles.has(path));
+ """)
+
+
+def test_unchecked_open_read_survives_uncheck_but_closed_read_cannot_replace_new_file():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';const a='homeassistant/a.yaml',b='homeassistant/b.yaml';
+ n.result={ticket:'one',intent:'save',patches:[{path:a,kind:'modified'},{path:b,kind:'modified'}]};
+ let finish;fetch=async()=>new Promise(resolve=>finish=resolve);
+ n.expandFile(a,true);await Promise.resolve();n.toggleFile(a,false);assert(n.openFiles.has(a));
+ finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(a)}));await n.detailQueue;assert.equal(n.fileDetails.get(a).file.path,a);assert.equal(n.selectedFiles.size,0);
+ n.expandFile(a,false);n.expandFile(a,true);await Promise.resolve();const late=finish;
+ n.expandFile(b,true);late(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(a)}));
+ await new Promise(resolve=>setImmediate(resolve));assert(n.openFiles.has(b));assert(!n.openFiles.has(a));assert(!n.fileDetails.has(a));
+ finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(b)}));await n.detailQueue;
+ assert.equal(n.fileDetails.get(b).file.path,b);assert.equal(n.selectedFiles.size,0);
  """)

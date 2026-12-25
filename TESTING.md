@@ -967,9 +967,10 @@ native Undo/Redo across a snapshot switch, full replacement Cancel, native-Git
 review, stacked layout at 360/390/430/1200 CSS px and absence of browser errors.
 Record light/dark, linked/independent wheel/keyboard/touch-anchor evidence and
 representative/large/wrapped timing measurements separately. The owner closes its
-MCP tabs and harness process/root after preserving evidence. The manual physical
-Android/iOS/Companion matrix and explicit qualification block are in
-`docs/cm6-prototype.md`. Desktop emulation cannot clear that block.
+MCP tabs and harness process/root after preserving evidence. Physical
+Android/iOS/Companion qualification is explicitly user-deferred; retain the manual
+matrix and upstream text-loss risks in `docs/cm6-prototype.md`. Browser emulation
+is sufficient for the agreed delivery UX checks and is not an actual-device pass.
 
 ## Proposed / Result workflow
 
@@ -983,7 +984,7 @@ Clean consent and deferred request ownership. Legacy session/byte/fuzz proofs re
 bounded exact scenario mutation and current identity before/after real Git review.
 The Shared-MCP-only browser function now exercises actual local move/inverse,
 source conflict, Cancel/Clean and stacked widths. Owner scenario commands and the
-physical-device block are documented in `docs/cm6-prototype.md`.
+user-deferred physical-device qualification is documented in `docs/cm6-prototype.md`.
 
 ## Paired display row alignment
 
@@ -1003,11 +1004,11 @@ against `/dev/null` as well as tracked/staged whitespace guards.
 
 Use the actual normal App on an owned synthetic harness at `#file-preview`.
 `ha-ops/tests/browser/cm6-files.mjs` is the Shared-MCP function for initially off
-file selection, independent disclosure, exact native draft/Undo restore after
-unchecking, selected intention filtering, single-view switching, global Wrap Lines,
+file selection, independent disclosure, exact native draft/Undo retention through
+unchecking and view-free restore after explicit collapse, selected intention filtering, single-view switching, global Wrap Lines,
 long paired/native horizontal extent, intrinsic all-or-none action grouping and
 visible comparison refusal without a block summary. The existing Node contract
-covers delayed read/switch/deselect races, immutable intention data, bounded
+covers delayed read/switch/collapse races and unchecked read retention, immutable intention data, bounded
 whitelisted identities and BOM/CRLF/no-final-newline handoff with rebound refusal
 sinks. No temporary server bundle patch is part of this tracked route.
 
@@ -1046,3 +1047,19 @@ mutation. The native Save ownership regression revokes authority on all four
 candidate index-observation returns and asserts no post-revocation object/index
 writes. Frontend contracts verify the parent detail follows the refreshed snapshot
 and source-only Reload preserves exact Result/history.
+
+## Inspect before selecting (2026-12-25)
+
+Normal Changes and the synthetic file controller allow unchecked inspection,
+Reload and editing. Checkbox changes retain the same open editor/history. A
+successful explicit Include selects its file; an actual return to exact target
+unselects it. Manual residue and manual exclusion are preserved. Generic render,
+failed/no-op Include, dirty typing and Redo never silently select. Capture stays
+selected-only, and existing control-only Commit remains available through native
+preparation rather than a new invented selection flag.
+
+Focused `test_native_ui.py` and the existing frontend Node contract exercise action
+provenance/actor ownership, exact dirty state, unchecked open/read retention,
+late-response cancellation and native candidate filtering. The foreman's normal
+App Shared MCP check supplies current desktop/mobile-emulated UX evidence before
+the additive plan/backlog update. No live HA or physical-device result is claimed.

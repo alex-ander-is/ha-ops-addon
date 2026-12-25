@@ -970,10 +970,6 @@ class HaOpsNativePreview extends LitElement {
     const selected = new Set(this.selectedFiles);
     if (checked) selected.add(path); else selected.delete(path);
     this.selectedFiles = selected; this.invalidateReview();
-    if (!checked && this.fileDetails.get(path)?.snapshot) {
-      this.cancelFile(path);
-      this.openFiles = new Set([...this.openFiles].filter(value => value !== path));
-    }
     if (checkbox) checkbox.checked = selected.has(path);
   }
   rowMetadataText(row) {
@@ -1049,9 +1045,9 @@ class HaOpsNativePreview extends LitElement {
       return html`<section class="candidate-file" data-file-path=${path}>
         <div class="candidate-heading"><div class="candidate-identity">
           <vaadin-checkbox class="candidate-select" label=${`Select ${path}`} .checked=${live(selected)} ?disabled=${this.fileChoiceBlocked()||!eligible} @change=${event=>this.toggleFile(path,event.target.checked,event.target)}></vaadin-checkbox>
-          <vaadin-button class="candidate-disclosure" theme="icon tertiary" aria-label=${`${open?'Collapse':'Expand'} ${path}`} aria-expanded=${String(open)} aria-controls=${this.fileRegionId(path)} ?disabled=${!selected||!content||this.fileChoiceBlocked()} @click=${()=>this.expandFile(path,!open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${open?mdiChevronDown:mdiChevronRight}></path></svg></vaadin-button>
+          <vaadin-button class="candidate-disclosure" theme="icon tertiary" aria-label=${`${open?'Collapse':'Expand'} ${path}`} aria-expanded=${String(open)} aria-controls=${this.fileRegionId(path)} ?disabled=${!content||this.fileChoiceBlocked()} @click=${()=>this.expandFile(path,!open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${open?mdiChevronDown:mdiChevronRight}></path></svg></vaadin-button>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${directory?mdiFolder:mdiFileOutline}></path></svg><span class="candidate-name" title=${path}>${path}</span>
-        </div>${content?html`<div class="candidate-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.nativeWrap} @checked-changed=${event=>{this.nativeWrap=event.detail.value;for(const node of this.renderRoot.querySelectorAll('ha-ops-cm6-prototype'))node.setWrap(this.nativeWrap);}}></vaadin-checkbox><vaadin-button ?disabled=${!selected||!open||this.fileChoiceBlocked()} @click=${()=>detail?.snapshot?this.nativeEditor(path)?.reloadFile():this.loadFile(path,true)}>Reload File</vaadin-button></div>`:nothing}</div>
+        </div>${content?html`<div class="candidate-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.nativeWrap} @checked-changed=${event=>{this.nativeWrap=event.detail.value;for(const node of this.renderRoot.querySelectorAll('ha-ops-cm6-prototype'))node.setWrap(this.nativeWrap);}}></vaadin-checkbox><vaadin-button ?disabled=${!open||this.fileChoiceBlocked()} @click=${()=>detail?.snapshot?this.nativeEditor(path)?.reloadFile():this.loadFile(path,true)}>Reload File</vaadin-button></div>`:nothing}</div>
         ${!eligible?html`<p>${reason}</p>`:nothing}${this.rowMetadataText(patch.metadata)?html`<p>${this.rowMetadataText(patch.metadata)}</p>`:nothing}
         ${open&&content?html`<div class="file-content" id=${this.fileRegionId(path)} role="region" aria-label=${`Diff for ${path}`}>${detail?.snapshot?this.nativeEditorTemplate(path,detail):detail?.file?html`${this.nativeDrafts.has(this.nativeDraftKey(path))?html`<p role="alert">Cached Result preserved. This file cannot use whole-file fallback; unselect it or reopen a compatible Preview.</p>`:nothing}<p>Whole-file selection: ${detail.cm6Reason||'CM6 is unavailable for this file.'}</p>${this.fileDetailTemplate(detail.file)}`:detail?.error?html`<p role="alert">${detail.error}</p><vaadin-button @click=${()=>this.loadFile(path,true)}>Retry file</vaadin-button>`:html`<p role="status">Loading file…</p>`}</div>`:nothing}
       </section>`;
@@ -1091,7 +1087,22 @@ class HaOpsNativePreview extends LitElement {
           const {validateNativeSnapshot}=await import(new URL('assets/cm6-prototype.js',baseUrl()).href);
           validateNativeSnapshot(value.snapshot,this.nativeDirection());
           return value.snapshot;
-        }} @native-file-loaded=${event=>this.nativeSnapshotLoaded(path,event.detail)} @candidate-changed=${()=>this.nativeCandidateChanged()}></ha-ops-cm6-prototype>`;
+        }} @result-mutated=${event=>this.nativeResultMutated(path,event)} @native-file-loaded=${event=>this.nativeSnapshotLoaded(path,event.detail)} @candidate-changed=${()=>this.nativeCandidateChanged()}></ha-ops-cm6-prototype>`;
+  }
+  nativeResultMutated(path, event) {
+    const detail = event.detail, actor = this.nativeEditor(path), session = actor?.session;
+    if (!detail || !session || event.target !== actor || detail.actor !== actor || actor.isConnected === false
+        || detail.session !== session || detail.revision !== session.revision
+        || detail.path !== path || detail.identity !== session.snapshot.identity
+        || session.snapshot.ticket !== this.result?.ticket || detail.direction !== this.nativeDirection()
+        || session.direction !== this.nativeDirection() || this.fileChoiceBlocked()
+        || !['include','include-all','change'].includes(detail.intent)
+        || !this.result.patches.some(row=>row.path===path&&row.eligible!==false)) return;
+    this.nativeMutationRevisions ||= new WeakMap();
+    if ((this.nativeMutationRevisions.get(session) ?? -1) >= detail.revision) return;
+    this.nativeMutationRevisions.set(session, detail.revision);
+    if (!session.dirty) this.toggleFile(path,false);
+    else if (detail.intent==='include'||detail.intent==='include-all') this.toggleFile(path,true);
   }
   nativeSnapshotLoaded(path, snapshot) {
     const detail = this.fileDetails.get(path);
@@ -1332,7 +1343,7 @@ class HaOpsNativePreview extends LitElement {
     if (!display?.ticket || !display.patches.some(row => row.path === path && this.contentCapable(row)) || old && (!retry || !old.error)) return;
     const request = {};
     this.fileDetails = new Map(this.fileDetails).set(path, {request});
-    const current = () => this.result === display && this.fileDetails.get(path)?.request === request;
+    const current = () => this.result === display && this.openFiles.has(path) && this.fileDetails.get(path)?.request === request;
     this.detailQueue = this.detailQueue.then(async () => {
       if (!current() || !this.openFiles.has(path)) return;
       request.controller = new AbortController();
@@ -1341,6 +1352,7 @@ class HaOpsNativePreview extends LitElement {
       let detail;
       try {
         const value = await this.readNativeJson(url, request.controller, 'Diff request timed out. Retry this file.', 'diff');
+        if (!current()) return;
         if (value.ticket !== display.ticket || value.intent !== display.intent || this.responseObject(value.file) && value.file.path !== path) {
           throw Object.assign(Error('The diff no longer matches this Preview. Run a fresh Preview.'), {stale:true});
         }
@@ -1348,7 +1360,8 @@ class HaOpsNativePreview extends LitElement {
           if(value.snapshot.capability!=='cm6-native-v1'||value.snapshot.path!==path||typeof value.snapshot.identity!=='string'||typeof value.snapshot.H!=='string'||typeof value.snapshot.G!=='string')throw Error('Invalid full file snapshot');
           const {validateNativeSnapshot}=await import(new URL('assets/cm6-prototype.js',baseUrl()).href);
           validateNativeSnapshot(value.snapshot,display.intent==='save'?'ha-to-git':'git-to-ha');
-          if(current())this.closeOtherNativeEditors(path);
+          if (!current()) return;
+          this.closeOtherNativeEditors(path);
         }
         detail = {file:this.validateFileResponse(value),snapshot:value.snapshot,cm6Reason:value.cm6_reason};
       } catch (error) {

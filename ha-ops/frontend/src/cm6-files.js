@@ -17,7 +17,7 @@ class CM6Files extends LitElement {
     return html`<div class="changes-title"><h2>Changes</h2><span>HA → Git</span></div>${FILES.map((file) => html`<section class="file" data-file=${file.id}><div class="heading"><div class="file-identity"><vaadin-checkbox .checked=${this.store.selected.has(file.id)} class="file-select" label=${`Select ${file.path}`} @checked-changed=${(e) => {
       this.store.select(file.id, e.detail.value);
       this.version++;
-    }}></vaadin-checkbox><vaadin-button class="disclosure" aria-label=${`${this.store.active?.id === file.id ? "Collapse" : "Expand"} ${file.path}`} aria-expanded=${String(this.store.active?.id === file.id)} ?disabled=${!this.store.selected.has(file.id)} @click=${() => this.toggle(file.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${this.store.active?.id === file.id ? mdiChevronDown : mdiChevronRight}></path></svg></vaadin-button><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${mdiFileOutline}></path></svg><span class="filename">${file.path}</span></div>${this.store.active?.id === file.id ? html`<div class="file-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.wrap} @checked-changed=${(e) => {
+    }}></vaadin-checkbox><vaadin-button class="disclosure" aria-label=${`${this.store.active?.id === file.id ? "Collapse" : "Expand"} ${file.path}`} aria-expanded=${String(this.store.active?.id === file.id)} @click=${() => this.toggle(file.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${this.store.active?.id === file.id ? mdiChevronDown : mdiChevronRight}></path></svg></vaadin-button><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${mdiFileOutline}></path></svg><span class="filename">${file.path}</span></div>${this.store.active?.id === file.id ? html`<div class="file-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.wrap} @checked-changed=${(e) => {
       this.wrap = e.detail.value;
       this.store.active?.editor?.setWrap(this.wrap);
     }}></vaadin-checkbox><vaadin-button @click=${() => this.store.active?.editor?.reloadFile()}>Reload File</vaadin-button></div>` : ""}</div>${this.store.active?.id === file.id ? html`<div class="message" role="status">${this.store.active.busy ? "Loading\u2026" : this.store.active.error || ""}${this.store.active.error ? html`<vaadin-button @click=${() => this.toggle(file.id, true)}>Retry</vaadin-button>` : ""}</div><div id="mount"></div>` : ""}</section>`)}`;
@@ -32,7 +32,7 @@ class CM6Files extends LitElement {
       const url = new URL("__dev_harness__/cm6-snapshot", this.base);
       url.searchParams.set("case", file.case);
       const response = await fetch(url, { cache: "no-store", signal });
-      if (!response.ok) throw Error("Read failed. Retry this selected file.");
+      if (!response.ok) throw Error("Read failed. Retry this file.");
       return response.json();
     });
     this.version++;
@@ -50,6 +50,9 @@ class CM6Files extends LitElement {
       this.wrap = e.detail;
     });
     record.editor = editor;
+    editor.addEventListener("result-mutated", event => {
+      if(event.target===editor && this.store.mutation(record,editor,event.detail)) this.version++;
+    });
     record.suspend = () => editor.suspend();
     record.remove = () => editor.remove();
     this.renderRoot.querySelector("#mount")?.append(editor);

@@ -7,18 +7,21 @@ async page=>{
   const select=name=>files.getByRole('checkbox',{name:'Select '+name,exact:true});
   const expand=name=>files.getByRole('button',{name:'Expand '+name,exact:true});
   const editor=files.locator('ha-ops-cm6-prototype');
-  for(const name of ['universal.yaml','fixture.yaml']){check(!await select(name).isChecked(),'Files start off.');check(await expand(name).isDisabled(),'Unchecked disclosure visibly disabled.');}
-  await select('universal.yaml').check();check(await editor.count()===0,'Selection does not expand.');
+  for(const name of ['universal.yaml','fixture.yaml']){check(!await select(name).isChecked(),'Files start off.');check(await expand(name).isEnabled(),'Unchecked files can be inspected.');}
   await expand('universal.yaml').click();await editor.locator('.paired-row').first().waitFor();
+  check(!await select('universal.yaml').isChecked(),'Opening does not include the file.');
   check(await files.getByRole('checkbox',{name:'Wrap Lines',exact:true}).isChecked(),'Wrap defaults on.');
   await editor.getByRole('button',{name:'Include Change',exact:true}).click();
+  check(await select('universal.yaml').isChecked(),'Successful explicit Include selects its file.');
   check(await editor.locator('.review-footer,.raw-diff').count()===0&&await editor.getByRole('button',{name:/Review/}).count()===0,'Result is the sole preview; no review action or duplicate diff.');
   await editor.getByRole('checkbox',{name:'Edit Result',exact:true}).check();await editor.locator('#edit .cm-editor').waitFor({state:'visible'});
   await editor.locator('#edit .cm-content').click();await page.keyboard.press('ControlOrMeta+End');await page.keyboard.type('\nmanual_file_note: keep');
   const before=await editor.evaluate(el=>({text:el.session.state.doc.toString(),revision:el.session.revision,events:el.session.events,selection:JSON.stringify(el.session.state.selection.toJSON())}));
-  await select('universal.yaml').uncheck();check(await editor.count()===0,'Deselect destroys the active component.');
+  await editor.evaluate(el=>{window._inspectedFile=el;window._inspectedSession=el.session;});
+  await select('universal.yaml').uncheck();check(await editor.count()===1&&await editor.evaluate(el=>el===window._inspectedFile&&el.session===window._inspectedSession),'Uncheck retains the same open component/session.');
   check(await files.evaluate(el=>el.getSelectedIntentions().results.length===0&&el.getSelectedIntentions().selectedIds.length===0),'Unchecked dirty result is absent from intentions immediately.');
-  await select('universal.yaml').check();check(await editor.count()===0,'Rechecking still does not autoexpand.');await expand('universal.yaml').click();await editor.locator('#edit .cm-editor').waitFor({state:'visible'});
+  await select('universal.yaml').check();check(await editor.count()===1&&await editor.evaluate(el=>el===window._inspectedFile&&el.session===window._inspectedSession),'Check retains the same open component/session.');
+  await files.getByRole('button',{name:'Collapse universal.yaml',exact:true}).click();check(await editor.count()===0,'Explicit collapse releases views.');await expand('universal.yaml').click();await editor.locator('#edit .cm-editor').waitFor({state:'visible'});
   check(await editor.evaluate((el,before)=>el.session.state===el.editor.state&&el.session.state.doc.toString()===before.text&&el.session.revision===before.revision&&el.session.events===before.events&&JSON.stringify(el.session.state.selection.toJSON())===before.selection,before),'View-free cache restores exact native session/history metadata.');
   await editor.getByRole('button',{name:'Undo',exact:true}).click();check(!await editor.evaluate(el=>el.session.state.doc.toString().includes('manual_file_note')),'Native Undo after reopening removes the manual edit.');
   await editor.getByRole('button',{name:'Redo',exact:true}).click();check(await editor.evaluate(el=>el.session.state.doc.toString())===before.text,'Redo exact draft.');
@@ -66,6 +69,8 @@ async page=>{
     await expand('fixture.yaml').click();await editor.locator('.paired-row').first().waitFor();
   }
   await select('fixture.yaml').uncheck();await expand('universal.yaml').click();await editor.locator('#edit .cm-editor').waitFor({state:'visible'});check(await editor.evaluate(el=>el.session.state.doc.toString())===before.text,'A→B→A preserves exact draft.');
-  await select('universal.yaml').uncheck();check(await files.locator('.cm-editor').count()===0,'Final deselection destroys all views.');
+  await select('universal.yaml').uncheck();check(await editor.count()===1,'Final deselection keeps inspection open.');
+  await files.getByRole('button',{name:'Collapse universal.yaml',exact:true}).click();check(await files.locator('.cm-editor').count()===0,'Explicit final collapse releases all views.');
+  await page.evaluate(()=>{delete window._inspectedFile;delete window._inspectedSession;});
   return {ok:true,geometry,selected:await files.evaluate(el=>el.getSelectedIntentions())};
 }

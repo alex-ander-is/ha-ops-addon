@@ -320,9 +320,9 @@ assert.throws(()=>changes(denseTarget,denseResult),/Imprecise/);
 const denseSession=new ProposedSession(pair(denseTarget,denseTarget),undefined,[editCompartment.of(editExtensions(denseTarget))]),densePlan=pairedRows(denseTarget,denseTarget,denseTarget,[],[]);
 apply(denseSession,{changes:{from:0,to:denseTarget.length,insert:denseResult},userEvent:'input.paste'});
 const denseAnchor=editAnchor(densePlan,1000,denseTarget,denseResult);assert.equal(denseAnchor.approximate,true);assert.ok(editPosition(densePlan,denseAnchor,denseTarget,denseResult)<=denseResult.length);
-const captureEdit=uiMethod('captureAnchor(kind = this.lastScrolled)','restoreAnchor(anchor, kind = this.lastScrolled)'),updateEdit=uiMethod('updateEditor(transactions)','dispatch(spec, refresh = true)');
+const captureEdit=uiMethod('captureAnchor(kind = this.lastScrolled)','restoreAnchor(anchor, kind = this.lastScrolled)'),updateEdit=uiMethod('updateEditor(transactions, intent = "change")','emitMutation(intent, beforeState, contextChanged = false)');
 let denseViewUpdates=0;const denseView={state:denseSession.state,scrollDOM:{scrollTop:0},elementAtHeight:()=>({from:0}),update(transactions){denseViewUpdates++;this.state=transactions.at(-1).state;}};
-const denseOwner={session:denseSession,editing:true,editor:denseView,plan:densePlan,captureAnchor(kind){return captureEdit.call(this,kind);}};
+const denseOwner={emitMutation(){},session:denseSession,editing:true,editor:denseView,plan:densePlan,captureAnchor(kind){return captureEdit.call(this,kind);}};
 for(const spec of [{changes:{from:denseSession.state.doc.length,insert:'next: edit\n'},userEvent:'input.type'},{changes:{from:0,insert:'# comment\n'},userEvent:'input.paste'}]){const tr=denseSession.state.update(spec);denseSession.update(tr);updateEdit.call(denseOwner,[tr]);assert.equal(denseView.state,denseSession.state);}
 assert.equal(denseViewUpdates,2);
 // Optional capture failures must not interrupt actual native document updates.
@@ -373,11 +373,11 @@ const ownedPending=pendingOwner(),ownedBefore=ownedPending.writes();assert.equal
 const {FileReviewStore,FILES}=await import('../src/cm6-files-model.js');
 const fileSnapshot=file=>({...pair(S,T,'file-'+file.id),case:file.case,path:file.path});
 const files=new FileReviewStore();assert.deepEqual(files.getSelectedIntentions().selectedIds,[]);files.select('universal',true);assert.equal(files.active,null);assert.equal(files.getSelectedIntentions().blocked[0].status,'unloaded');
-let finishRead;const late=files.open('universal',()=>new Promise(resolve=>finishRead=resolve));files.select('universal',false);finishRead(fileSnapshot(FILES[0]));assert.equal(await late,null);assert.equal(files.active,null);assert.deepEqual(files.getSelectedIntentions().selectedIds,[]);
+let finishRead;const late=files.open('universal',()=>new Promise(resolve=>finishRead=resolve));files.select('universal',false);finishRead(fileSnapshot(FILES[0]));assert.equal(await late,files.active);assert.ok(files.active);assert.deepEqual(files.getSelectedIntentions().selectedIds,[]);files.close();
 files.select('universal',true);files.select('representative',true);const aRead=files.open('universal',()=>new Promise(resolve=>finishRead=resolve));const bRecord=await files.open('representative',async file=>fileSnapshot(file));finishRead(fileSnapshot(FILES[0]));assert.equal(await aRead,null);assert.equal(files.active,bRecord);
 const cachedSession=new ProposedSession(fileSnapshot(FILES[1]));apply(cachedSession,{changes:{from:0,insert:'manual: newest\n'},userEvent:'input.type'});let removed=0;bRecord.editor={session:cachedSession};bRecord.suspend=()=>({session:cachedSession});bRecord.remove=()=>removed++;
 const envelope=files.getSelectedIntentions();assert.equal(envelope.results[0].result,serialize(cachedSession.state));assert.ok(Object.isFrozen(envelope)&&Object.isFrozen(envelope.results)&&Object.isFrozen(envelope.results[0]));
-files.select('representative',false);assert.equal(removed,1);assert.equal(files.drafts.get('representative').session,cachedSession);assert.equal(files.getSelectedIntentions().results.length,0);assert.ok(!files.getSelectedIntentions().selectedIds.includes('representative'));
+files.select('representative',false);assert.equal(removed,0);assert.equal(files.active,bRecord);assert.equal(files.active.editor.session,cachedSession);files.close();assert.equal(removed,1);assert.equal(files.drafts.get('representative').session,cachedSession);assert.equal(files.getSelectedIntentions().results.length,0);assert.ok(!files.getSelectedIntentions().selectedIds.includes('representative'));
 files.select('representative',true);assert.equal(files.active,null);cachedSession.conflict='External overlap';assert.equal(files.getSelectedIntentions().results[0].status,'conflicted');files.close();
 const identities=new FileReviewStore();identities.select('universal',true);assert.equal(await identities.open('universal',async()=>fileSnapshot(FILES[1])),null);assert.match(identities.active.error,/identity/);identities.close();assert.throws(()=>identities.select('arbitrary.yaml',true));
 // Cached native state detaches every UI callback and rebinds the refusal sink.
@@ -400,3 +400,28 @@ const detachedFirst=uiMethod('firstUpdated()','extensions()');let detachedInstal
 detachedFirst.call({isConnected:false,install(){detachedInstalls++;}});assert.equal(detachedInstalls,0);
 const detachedUpdated=uiMethod('updated()','fitActions()');let disconnectedObservers=0;
 detachedUpdated.call({isConnected:false,actionsObserver:{disconnect(){disconnectedObservers++;}}});assert.equal(disconnectedObservers,1);
+
+// Unchecked inspection keeps its actor; explicit successful Include is selection intent.
+const inspectStore=new FileReviewStore(),inspectRecord=await inspectStore.open('universal',async file=>fileSnapshot(file));
+const inspectSession=new ProposedSession(fileSnapshot(FILES[0])),inspectActor={session:inspectSession};inspectRecord.editor=inspectActor;
+const signal=intent=>({actor:inspectActor,session:inspectSession,revision:inspectSession.revision,intent,path:inspectSession.snapshot.path,identity:inspectSession.snapshot.identity,direction:inspectSession.direction});
+assert.equal(inspectStore.selected.size,0);
+apply(inspectSession,inspectSession.moveBlock('source',inspectSession.proposedBlocks[0].key,inspectSession.token()));
+assert(inspectStore.mutation(inspectRecord,inspectActor,signal('include')));assert(inspectStore.selected.has('universal'));
+inspectStore.select('universal',false);assert.equal(inspectStore.active,inspectRecord);
+apply(inspectSession,{changes:{from:inspectSession.state.doc.length,insert:'manual: residue\n'},userEvent:'input.type'});
+inspectStore.mutation(inspectRecord,inspectActor,signal('change'));assert.equal(inspectStore.selected.size,0);
+apply(inspectSession,inspectSession.moveBlock('source',inspectSession.proposedBlocks[0].key,inspectSession.token()));
+inspectStore.mutation(inspectRecord,inspectActor,signal('include'));assert(inspectStore.selected.has('universal'));
+apply(inspectSession,inspectSession.clean(inspectSession.resetToken()));inspectStore.mutation(inspectRecord,inspectActor,signal('change'));assert.equal(inspectStore.selected.size,0);
+inspectStore.close();assert.equal(inspectStore.mutation(inspectRecord,inspectActor,signal('include')),false);
+// Actual mutation notification requires changed serialized bytes, never layout/no-op.
+const notifyResult=uiMethod('emitMutation(intent, beforeState, contextChanged = false)','dispatch(spec, refresh = true, intent = "change")');
+for(const targetRaw of ['\ufeffa: target\r\n'+('keep: same\r\n'.repeat(12)), 'a: target\n'+('keep: same\n'.repeat(12))]) {
+ const sourceRaw=targetRaw.replace('target','source'),s=new ProposedSession(pair(sourceRaw,targetRaw)),sent=[],actor={session:s,dispatchEvent:event=>sent.push(event)};
+ const before=s.state;notifyResult.call(actor,'include',before);assert.equal(sent.length,0);
+ apply(s,s.includeAll(s.token()));notifyResult.call(actor,'include-all',before);assert.equal(sent.length,1);assert.equal(sent[0].detail.session,s);assert.equal(sent[0].detail.revision,s.revision);assert.equal(sent[0].detail.actor,actor);
+ const sourceAccepted=s.includedBlocks[0];apply(s,{changes:{from:s.state.doc.length,insert:'manual: residue\n'},userEvent:'input.type'});
+ apply(s,s.moveBlock('result',sourceAccepted.key,s.token()));assert(s.dirty);assert(serialize(s.state).includes('manual: residue'));
+ apply(s,s.clean(s.resetToken()));assert.equal(serialize(s.state),targetRaw);assert.equal(s.dirty,false);
+}

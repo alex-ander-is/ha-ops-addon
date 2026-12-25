@@ -17,11 +17,10 @@ class FileReviewStore {
     if (value) this.selected.add(id);
     else {
       this.selected.delete(id);
-      if (this.active?.id === id) this.close();
     }
   }
   current(record) {
-    return this.active === record && this.selected.has(record.id) && record.generation === this.generation;
+    return this.active === record && record.generation === this.generation;
   }
   close() {
     const old = this.active;
@@ -40,7 +39,6 @@ class FileReviewStore {
   }
   async open(id, read) {
     const file = this.descriptor(id);
-    if (!this.selected.has(id)) return null;
     this.close();
     const record = { id, generation: this.generation, controller: new AbortController(), busy: true };
     this.active = record;
@@ -59,6 +57,19 @@ class FileReviewStore {
       clearTimeout(record.timer);
       if (this.current(record)) record.busy = false;
     }
+  }
+  mutation(record, editor, detail) {
+    const session = editor?.session;
+    if (!this.current(record) || record.editor !== editor || editor.isConnected === false || !detail
+        || detail.actor !== editor || detail.session !== session || detail.revision !== session?.revision
+        || detail.identity !== session.snapshot.identity || detail.path !== record.snapshot.path
+        || detail.direction !== session.direction || !['include','include-all','change'].includes(detail.intent)) return false;
+    record.mutationRevisions ||= new WeakMap();
+    if ((record.mutationRevisions.get(session) ?? -1) >= detail.revision) return false;
+    record.mutationRevisions.set(session, detail.revision);
+    if (!session.dirty) this.select(record.id,false);
+    else if (detail.intent==='include'||detail.intent==='include-all') this.select(record.id,true);
+    return true;
   }
   getSelectedIntentions() {
     const results = [], blocked = [];
