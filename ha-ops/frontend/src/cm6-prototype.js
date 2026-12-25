@@ -4,7 +4,7 @@ import { EditorState, StateEffect, StateField, Transaction } from "@codemirror/s
 import { EditorView, Decoration, lineNumbers, keymap } from "@codemirror/view";
 import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { getOriginalDoc } from "@codemirror/merge";
-import { editExtensions, editPosition, editAnchor, editCompartment, setEditScrollHandler, editLineTop, uiCompartment, wrapCompartment } from "./cm6-edit.js";
+import { editExtensions, editPosition, editAnchor, editCompartment, editLineTop, uiCompartment, wrapCompartment } from "./cm6-edit.js";
 import { ProposedSession, changes } from "./cm6-proposed.js";
 import { DraftSession, serialize, decodeText, undo, redo, undoDepth, redoDepth, RequestFence, MAX_EVENTS, recovery } from "./cm6-session.js";
 import { pairedRows, resolveAnchor } from "./cm6-paired.js";
@@ -285,7 +285,10 @@ class CM6Prototype extends LitElement {
       for (const [kind, name] of [["source", "proposed"], ["result", "included"]]) {
         const anchor = this.linked && !this.editing ? anchors[this.lastScrolled] : anchors[kind];
         const row = resolveAnchor(this.plan.rows, anchor);
-        const view = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#" + name), state: this.projectionState(kind), scrollTo: EditorView.scrollIntoView(row * 2, { y: "start", yMargin: 0 }) });
+        const initialScroll = this.initialScrollHandler(row * 2,
+          () => generation === this.viewGeneration,
+          view => this.restoreInitialScroll(view, kind, anchor));
+        const view = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#" + name), state: this.projectionState(kind, initialScroll), scrollTo: EditorView.scrollIntoView(row * 2, { y: "start", yMargin: 0 }) });
         this.presentations[kind] = { view, model: models[kind] };
         this.initialScrollTargets[kind] = Math.max(0, Math.min(view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight, (this.offsets[row] || 0) + view.documentPadding.top));
         if (kind === "source") this.proposed = view;
@@ -363,8 +366,29 @@ class CM6Prototype extends LitElement {
     }
     this.requestUpdate();
   }
-  projectionState(kind) {
-    return EditorState.create({ doc: this.plan.displayDoc, extensions: [theme, EditorState.readOnly.of(true), EditorView.editable.of(false), decorations.init(() => rowDecorations(this, kind, this.plan, this.heights, this.active)), EditorView.updateListener.of((update) => {
+  initialScrollHandler(pos, valid, restore) {
+    const epoch = this.userIntentEpoch || 0;
+    let pending = true;
+    return EditorView.scrollHandler.of((view, range, options) => {
+      if (!pending) return false;
+      pending = false;
+      if (this.isConnected === false || epoch !== (this.userIntentEpoch || 0) || !valid(view)
+          || range.from !== pos || range.to !== pos || options.y !== "start" || options.yMargin !== 0) return false;
+      restore(view);
+      return true;
+    });
+  }
+  restoreInitialScroll(view, kind, anchor, pos) {
+    const row = resolveAnchor(this.plan.rows, anchor);
+    const top = kind === "edit" ? editLineTop(view, pos) : this.offsets[row] || 0;
+    const destination = Math.max(0, Math.min(view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight,
+      top + (view.documentPadding?.top || 0) + (anchor?.offset || 0)));
+    if (kind === "edit") this.editExpected = destination;
+    else this.expectedScroll[kind] = destination;
+    view.scrollDOM.scrollTop = destination;
+  }
+  projectionState(kind, initialScroll = []) {
+    return EditorState.create({ doc: this.plan.displayDoc, extensions: [theme, initialScroll, EditorState.readOnly.of(true), EditorView.editable.of(false), decorations.init(() => rowDecorations(this, kind, this.plan, this.heights, this.active)), EditorView.updateListener.of((update) => {
       if (update.viewportChanged) this.queueMeasure();
     })] });
   }
@@ -621,6 +645,12 @@ class CM6Prototype extends LitElement {
     }
     this.configureEdit();
     const pos = editPosition(this.plan, anchor, this.session.targetText, this.session.state.doc.toString());
+    const mode = this.modeGeneration;
+    const initialScroll = this.initialScrollHandler(pos,
+      () => mode === this.modeGeneration && this.editing,
+      view => this.restoreInitialScroll(view, "edit", anchor, pos));
+    const initial = this.session.state.update({effects:this.editDiff.reconfigure([editExtensions(this.session.targetText), initialScroll]), annotations:Transaction.addToHistory.of(false)});
+    this.session.update(initial);
     this.editor = new EditorView({ root: this.renderRoot, parent: this.renderRoot.querySelector("#edit"), state: this.session.state, scrollTo: EditorView.scrollIntoView(pos, { y: "start", yMargin: 0 }), dispatchTransactions: (trs) => {
       for (const tr of trs) this.session.update(tr);
       this.updateEditor(trs);
@@ -628,15 +658,6 @@ class CM6Prototype extends LitElement {
     } });
     const view = this.editor;
     this.restoreEditing(anchor, "result");
-    const mode = this.modeGeneration, epoch = this.userIntentEpoch || 0;
-    let pending = true;
-    setEditScrollHandler(view, (range, options) => {
-      if (!pending) return false;
-      pending = false;
-      if (mode !== this.modeGeneration || epoch !== (this.userIntentEpoch || 0) || !this.editing || this.editor !== view || range.from !== pos || range.to !== pos || options.y !== "start" || options.yMargin !== 0) return false;
-      this.restoreEditing(anchor, "result");
-      return true;
-    });
     this.editorGeneration = this.modeGeneration;
     const intent = () => {
       this.editExpected = void 0;

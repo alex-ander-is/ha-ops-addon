@@ -335,7 +335,7 @@ class StubEditorView{static scrollIntoView(pos){return {pos};}constructor(config
 const mountMode=compileMount(StubEditorView),priorCancel=globalThis.cancelAnimationFrame;
 try{
  globalThis.cancelAnimationFrame=()=>{};let linkedEvents=0;const firstAnchor={key:'t:1',boundary:0,offset:0};
- const owner={editing:true,modeGeneration:1,session:{state:{doc:{toString:()=> 'line\n'}},targetText:'line\n'},plan:{rows:[{key:'t:1',targetLine:1,boundary:0,result:{}}]},captureAnchor:()=>firstAnchor,configureEdit(){},restoreEditing(){},renderRoot:{querySelector:()=>({})},linked:true,lastScrolled:'source',linkScroll(){linkedEvents++;},updateComplete:Promise.resolve(),mountEditor(anchor){mountMode.call(this,anchor);}};
+ const owner={editing:true,modeGeneration:1,editDiff:editCompartment,initialScrollHandler:()=>[],session:{state:EditorState.create({doc:'line\n',extensions:editCompartment.of([])}),update(tr){this.state=tr.state;},targetText:'line\n'},plan:{rows:[{key:'t:1',targetLine:1,boundary:0,result:{}}]},captureAnchor:()=>firstAnchor,configureEdit(){},restoreEditing(){},renderRoot:{querySelector:()=>({})},linked:true,lastScrolled:'source',linkScroll(){linkedEvents++;},updateComplete:Promise.resolve(),mountEditor(anchor){mountMode.call(this,anchor);}};
  mountMode.call(owner,firstAnchor);const retained=owner.editor;
  toggleMode.call(owner,{detail:{value:false}});toggleMode.call(owner,{detail:{value:true}});await owner.updateComplete;await Promise.resolve();
  owner.editor.scrollDOM.scrollTop=160;owner.editor.handlers.scroll();assert.equal(owner.editor,retained);assert.equal(owner.lastScrolled,'result');assert.equal(linkedEvents,1);assert.equal(Object.keys(owner.editor.handlers).length,5);
@@ -365,10 +365,28 @@ restoreEditPixels.call(edgeOwner,removedAnchor,'result');assert.equal(edgeView.s
 const signedAnchor=captureEdit.call(edgeOwner,'result');assert.equal(signedAnchor.key,'t:3');assert.equal(signedAnchor.offset,-7);edgeOwner.editing=false;restoreAnchor.call(edgeOwner,signedAnchor,'result');assert.equal(edgePair.scrollDOM.scrollTop,37);
 // The one-shot public scroll hook delegates superseding or unrelated targets.
 const {EditorView:ScrollView}=await import('@codemirror/view');const {EditorSelection}=await import('@codemirror/state');
-const pendingText='line\n'.repeat(100),pendingAnchor={key:'t:1',boundary:0,offset:13};
-const pendingOwner=()=>{let writes=0;const owner={modeGeneration:1,editing:true,session:{state:EditorState.create({doc:pendingText,extensions:editExtensions(pendingText)}),targetText:pendingText},plan:{rows:[{key:'t:1',boundary:0,targetLine:1,result:{}}]},configureEdit(){},renderRoot:{querySelector:()=>({})},captureAnchor:()=>pendingAnchor,restoreEditing(){writes++;},linked:true};mountMode.call(owner,pendingAnchor);return {owner,handler:owner.editor.state.facet(ScrollView.scrollHandler)[0],writes:()=>writes};};
-for(const reason of ['intent','range','options']){const {owner,handler,writes}=pendingOwner(),before=writes();if(reason==='intent')owner.editor.handlers.wheel();const range=EditorSelection.cursor(reason==='range'?450:0),options={y:reason==='options'?'nearest':'start',yMargin:0};assert.equal(handler(owner.editor,range,options),false);assert.equal(writes(),before);assert.equal(handler(owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),false);}
-const ownedPending=pendingOwner(),ownedBefore=ownedPending.writes();assert.equal(ownedPending.handler(ownedPending.owner.editor,EditorSelection.cursor(0),{y:'start',yMargin:0}),true);assert.equal(ownedPending.writes(),ownedBefore+1);
+const initialStart=sourceUI.indexOf('\n  initialScrollHandler('),initialEnd=sourceUI.indexOf('\n  restoreInitialScroll(');
+const compileInitial=EditorView=>eval('({'+sourceUI.slice(initialStart,initialEnd)+'})').initialScrollHandler;
+const initialHandler=compileInitial(ScrollView);
+const pendingOwner=()=>{let writes=0,live=true;const owner={userIntentEpoch:0};
+ const extension=initialHandler.call(owner,0,()=>live,()=>writes++);
+ const state=EditorState.create({doc:'line\n'.repeat(100),extensions:extension});
+ return {owner,handler:state.facet(ScrollView.scrollHandler)[0],writes:()=>writes,invalidate:()=>live=false};};
+for(const reason of ['intent','range','options','generation','detached']){
+ const {owner,handler,writes,invalidate}=pendingOwner();
+ if(reason==='intent')owner.userIntentEpoch++;
+ if(reason==='generation')invalidate();
+ if(reason==='detached')owner.isConnected=false;
+ const range=EditorSelection.cursor(reason==='range'?450:0),options={y:reason==='options'?'nearest':'start',yMargin:0};
+ assert.equal(handler({},range,options),false);assert.equal(writes(),0);
+ assert.equal(handler({},EditorSelection.cursor(0),{y:'start',yMargin:0}),false);
+}
+const ownedPending=pendingOwner();assert.equal(ownedPending.handler({},EditorSelection.cursor(0),{y:'start',yMargin:0}),true);assert.equal(ownedPending.writes(),1);
+assert.equal(ownedPending.handler({},EditorSelection.cursor(0),{y:'start',yMargin:0}),false);
+// Initial restoration touches only the supplied inner scroller, including row offset/padding.
+const restoreInitial=uiMethod('restoreInitialScroll(view, kind, anchor, pos)','projectionState(kind, initialScroll = [])');
+const initialInner={scrollDOM:{scrollTop:0,scrollHeight:1000,clientHeight:240},documentPadding:{top:4}};
+restoreInitial.call({plan:{rows:[{key:'t:1',boundary:0}]},offsets:[200],expectedScroll:{}},initialInner,'source',{key:'t:1',offset:13});assert.equal(initialInner.scrollDOM.scrollTop,217);
 // File inclusion is separate from cached draft ownership and async opening.
 const {FileReviewStore,FILES}=await import('../src/cm6-files-model.js');
 const fileSnapshot=file=>({...pair(S,T,'file-'+file.id),case:file.case,path:file.path});
