@@ -1660,3 +1660,13 @@ def test_storage_lifecycle_dialog_binds_generation_attempt_receipt_and_requires_
   assert.deepEqual(sent,[{command,payload:{operation_id:owner,lifecycle_identity:'b'.repeat(64),confirmed:true}}]);
  }
  """)
+
+
+def test_storage_history_exact_review_names_raw_restore_and_historical_parent_metadata():
+    source=SOURCE.read_text();component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script="""const assert=require('node:assert/strict');class LitElement{};const css=()=>'',nothing='';
+const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.length?String(values[i]??''):''),'');
+"""+component+"""\nconst n=new HaOpsNativePreview();n.config={};n.applyReview={write_policy:'restore',storage:true,service_policy:{restart:true},target_commit:'a'.repeat(40),source:'b'.repeat(40),message:'Exact historical state',attributes:[],parent_changes:[],backup_status:'fresh'};
+const view=n.applyTemplate(false,false);assert(view.includes('restore exact historical bytes and attributes'));assert(view.includes('Approve required historical parent attributes'));assert(view.includes('Confirm exact Restore'));assert(view.includes('a'.repeat(40)));assert(!view.includes('apply the exact reviewed .storage patch'));
+"""
+    result=subprocess.run(['node','-e',script],capture_output=True,text=True);assert result.returncode==0,result.stderr

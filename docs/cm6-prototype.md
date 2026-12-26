@@ -269,5 +269,9 @@ Original and subsequent Stop/Start attempts retain independent command, generati
 worker, boot, dispatch, response and observation records. Unknown requests stay
 fenced until existing qualified recovery evidence resolves their ability to execute.
 
-Historical `.storage` Restore remains a separate delivery unit and continues to
-be refused by Git History in this change.
+Git History offers a distinct exact historical Restore for eligible storage
+files, using raw bytes and metadata from the same reachable commit. Historical
+Restore does not use a partial Result editor. It shares stopped-Core Snapshot,
+Roll Back, separate Start and manual acceptance with storage Apply. Required
+ancestors outside `.storage` must already match historical attributes and remain
+immutable freshness witnesses; Restore never changes them.

@@ -488,10 +488,11 @@ def test_every_native_command_reaches_same_http_envelope_boundary(http_native):
     ctx,w,root,source,commit=fixture
     before=(root/'homeassistant/configuration.yaml').read_bytes(),w._index()
     for name in sorted(command for command in web.WS_MUTATING_COMMANDS if command.startswith('native_')):
-        # A valid envelope with invalid command-specific arguments must reach
-        # the same dispatcher over HTTP; none of these inputs authorize effects.
+        # Bounded draft reviews reject invalid arguments at their pre-claim
+        # intake; other native envelopes reach the shared dispatcher refusal.
         status,result=post(name,{'unexpected':'reject these arguments'})
-        assert status==409 and not result['ok'],(name,status,result)
+        expected=400 if name in {'native_review_apply','native_review_save'} else 409
+        assert status==expected and not result['ok'],(name,status,result)
     assert before==((root/'homeassistant/configuration.yaml').read_bytes(),w._index())
     assert ctx.read_state()['active_operation'] is None
 
@@ -522,3 +523,223 @@ def test_actual_http_history_restore_failure_inspection_and_rollback(http_native
     assert path.read_bytes()==before and stat.S_IMODE(path.stat().st_mode)==mode
     assert (root/'homeassistant/new.yaml').read_bytes()==omitted and w._index()==index
     assert ctx.read_state()['active_operation'] is None
+
+
+from test_native_apply import apply_fixture,lovelace_fixture
+
+
+@pytest.fixture
+def storage_history_fixture(lovelace_fixture):
+    ctx,w,root,remote,calls,state,before,after=lovelace_fixture
+    source=remote.parent/'source';commit=w._prepared()['source']
+    path=source/'homeassistant/.storage/lovelace';path.write_bytes(after.replace(b'Git',b'Newest'))
+    git(source,'add','.');git(source,'commit','-m','Newer storage source');git(source,'push',str(remote),'main');w.prepare(ctx.load_options())
+    return ctx,w,root,source,calls,state,before,after,commit
+
+
+def test_storage_history_exact_raw_uses_shared_snapshot_and_manual_acceptance(storage_history_fixture):
+    from test_native_apply import _confirm_storage
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    path=root/'homeassistant/.storage/lovelace';neighbor=(root/'homeassistant/configuration.yaml').read_bytes();index=w._index_snapshot();outer=(path.parent.parent.stat().st_ino,path.parent.parent.stat().st_mode)
+    diff=command(ctx,'native_history_diff',dict(commit=commit));assert diff['ok'],diff
+    assert 'homeassistant/.storage/lovelace' in diff['native_result']['paths']
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace']);assert review['storage']
+    observed=[]
+    def start():
+        calls.append('start');observed.append((path.read_bytes(),stat.S_IMODE(path.stat().st_mode)))
+        path.unlink();path.write_bytes(after.replace(b'"version":1',b'"version":2'));state['core']='running'
+    ctx.native_storage_start=start
+    with mock.patch.object(w.apply,'_snapshot',side_effect=AssertionError('Storage must not use a Git recovery snapshot')):
+        result=confirm(ctx,review)
+    assert result['ok'],result
+    assert observed==[(after,0o640)] and calls==['stop','check','start']
+    assert ctx.read_state()['active_operation']['evidence']['phase']=='storage_awaiting_confirmation'
+    assert w._index_snapshot()==index and (root/'homeassistant/configuration.yaml').read_bytes()==neighbor
+    assert (path.parent.parent.stat().st_ino,path.parent.parent.stat().st_mode)==outer
+    _confirm_storage(ctx);assert ctx.read_state()['active_operation'] is None
+
+
+@pytest.mark.parametrize('metadata',['different_outer','missing_outer'])
+def test_storage_history_outer_ancestors_refuse_before_stop(storage_history_fixture,metadata):
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    import json
+    control=(source/'.ha-ops/permissions.json');original=control.read_bytes();value=json.loads(original)
+    if metadata=='missing_outer':value['entries']=[row for row in value['entries'] if row['path']!='homeassistant']
+    else:
+        for row in value['entries']:
+            if row['path']=='homeassistant':row['mode']='0700'
+    control.write_text(json.dumps(value));git(source,'add','.');git(source,'commit','-m','Outer historical mismatch')
+    target=git(source,'rev-parse','HEAD').strip().decode()
+    control.write_bytes(original);git(source,'add','.');git(source,'commit','-m','Valid current metadata');git(source,'push',ctx.load_options()['repo_url'],'main');w.prepare(ctx.load_options())
+    commit=target;index=w._index_snapshot();outer=(root/'homeassistant').stat()
+    result=command(ctx,'native_review_restore',dict(commit=commit,selected=['homeassistant/.storage/lovelace']))
+    assert not result['ok'] and not calls and w._index_snapshot()==index,result
+    actual=(root/'homeassistant').stat();assert (actual.st_ino,actual.st_uid,actual.st_gid,actual.st_mode)==(outer.st_ino,outer.st_uid,outer.st_gid,outer.st_mode)
+
+
+@pytest.mark.parametrize('name,raw',[('auth',b'{"private":"never-disclose"}'),('person.db',b'never-disclose'),('prefs',b'SQLite format 3\0never-disclose')])
+def test_storage_history_protected_and_database_content_never_disclosed(storage_history_fixture,name,raw):
+    import json
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    path='homeassistant/.storage/'+name;(source/path).write_bytes(raw)
+    git(source,'add','.');git(source,'commit','-m','Protected historical fixture');git(source,'push',ctx.load_options()['repo_url'],'main');w.prepare(ctx.load_options());commit=w._prepared()['source']
+    blob=w._tree(commit)[path.encode()][1].decode();original=w.git._raw
+    def read(args,**kwargs):
+        if name=='auth':assert tuple(args)!=('cat-file','blob',blob),'Protected blob was read'
+        return original(args,**kwargs)
+    with mock.patch.object(w.git,'_raw',side_effect=read):
+        diff=command(ctx,'native_history_diff',dict(commit=commit));assert diff['ok'],diff
+        assert path not in diff['native_result']['paths'] and 'never-disclose' not in json.dumps(diff)
+        assert not command(ctx,'native_review_restore',dict(commit=commit,selected=[path]))['ok']
+    assert not calls
+
+
+def test_storage_history_shutdown_outer_drift_refuses_without_adoption(storage_history_fixture):
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace'])
+    def stop():calls.append('stop');state['core']='stopped';(root/'homeassistant').chmod(0o700)
+    ctx.native_storage_stop=stop
+    result=confirm(ctx,review);assert not result['ok'],result
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
+    assert not (ctx.read_state()['active_operation']['evidence'].get('storage_tree') or {}).get('ready')
+
+
+@pytest.mark.parametrize('boundary',['before_open','before_publication'])
+def test_storage_history_raw_temp_effects_require_fresh_stopped_authority(storage_history_fixture,monkeypatch,boundary):
+    import inspect
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace']);original=os.fsync;triggered=[]
+    if boundary=='before_open':
+        def disposition():
+            if any(frame.function=='_install_raw' for frame in inspect.stack()):state['core']='running';triggered.append(True)
+            return state['core']
+        ctx.core_disposition=disposition
+    else:
+        def sync(fd):
+            result=original(fd);evidence=(ctx.read_state().get('active_operation') or {}).get('evidence') or {}
+            for row in evidence.get('storage_forward_temps',{}).values():
+                info=os.fstat(fd)
+                if [info.st_dev,info.st_ino]==row['identity']:state['core']='running';triggered.append(True)
+            return result
+        monkeypatch.setattr(os,'fsync',sync)
+    result=confirm(ctx,review);assert triggered and not result['ok'],result
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
+    temps=list((root/'homeassistant/.storage').glob('.ha-ops-apply-*'))
+    assert (not temps) if boundary=='before_open' else (len(temps)==1 and temps[0].read_bytes()==after)
+    assert ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']
+
+
+def test_storage_history_validation_failure_restarts_into_whole_tree_recovery(storage_history_fixture):
+    from test_native_apply import command as storage_command,_confirm_storage
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace'])
+    def bad():calls.append('check');raise RuntimeError('Invalid restored configuration')
+    ctx.do_core_check=bad
+    assert not confirm(ctx,review)['ok'];oid=ctx.read_state()['active_operation']['command_id'];observed=list(calls)
+    ctx.repair_startup_state();assert command(ctx,'native_inspect_apply',dict(operation_id=oid))['ok'] and calls==observed
+    assert storage_command(ctx,'native_rollback_apply',dict(operation_id=oid))['ok']
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before and state['core']=='stopped'
+    ctx.do_core_check=lambda:calls.append('check')
+    assert storage_command(ctx,'native_start_storage_core',dict(operation_id=oid,confirmed=True))['ok']
+    _confirm_storage(ctx);assert ctx.read_state()['active_operation'] is None
+
+
+def test_storage_history_multi_file_creation_deletion_and_exact_metadata(lovelace_fixture):
+    from test_native_apply import _general_storage_fixture,_confirm_storage
+    live={'person':b'{"data":"live"}\n','old':b'{"data":"delete"}\n'}
+    targets={'person':b'{"data":"historical"}\r\n','new/preferences':b'{"data":"created"}\n'}
+    ctx,w,root,remote,calls,state,selected=_general_storage_fixture(lovelace_fixture,live,targets)
+    neighbor=root/'homeassistant/.storage/unselected';neighbor.write_bytes(b'preserve');neighbor.chmod(0o600)
+    before=neighbor.read_bytes(),neighbor.stat().st_mode;index=w._index_snapshot()
+    review=restore_review(ctx,w._prepared()['source'],selected)
+    def start():
+        calls.append('start');state['core']='running'
+        for name,raw in targets.items():
+            target=root/'homeassistant/.storage'/name
+            assert target.read_bytes()==raw and stat.S_IMODE(target.stat().st_mode)==0o640
+        assert not (root/'homeassistant/.storage/old').exists()
+    ctx.native_storage_start=start
+    result=confirm(ctx,review);assert result['ok'],result
+    assert (neighbor.read_bytes(),neighbor.stat().st_mode)==before and w._index_snapshot()==index
+    _confirm_storage(ctx)
+
+
+def test_storage_history_changed_temporary_payload_is_not_published_or_cleaned(storage_history_fixture,monkeypatch):
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace']);original=os.fsync;changed=[]
+    def sync(fd):
+        result=original(fd);evidence=(ctx.read_state().get('active_operation') or {}).get('evidence') or {}
+        for row in evidence.get('storage_forward_temps',{}).values():
+            info=os.fstat(fd)
+            if [info.st_dev,info.st_ino]==row['identity'] and not changed:
+                os.write(fd,b'foreign');changed.append(True)
+        return result
+    monkeypatch.setattr(os,'fsync',sync)
+    result=confirm(ctx,review);assert changed and not result['ok'],result
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
+    temps=list((root/'homeassistant/.storage').glob('.ha-ops-apply-*'));assert len(temps)==1 and temps[0].read_bytes()==after+b'foreign'
+    assert ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']
+
+
+@pytest.mark.parametrize('change',['none','replacement','absent','hardlink','mode','payload'])
+def test_storage_history_failed_temp_cleanup_rechecks_owned_entry_after_wait(storage_history_fixture,monkeypatch,change):
+    import inspect
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace']);original=os.fsync
+    failed=[];observed=[];temps=[]
+    def sync(fd):
+        evidence=(ctx.read_state().get('active_operation') or {}).get('evidence') or {};info=os.fstat(fd)
+        if not failed and any([info.st_dev,info.st_ino]==row['identity'] for row in evidence.get('storage_forward_temps',{}).values()):
+            failed.append(True);raise OSError('controlled temporary fsync failure')
+        return original(fd)
+    def disposition():
+        # The cleanup guard is reached only after the injected preparation failure.
+        if failed and not observed and any(frame.function=='_install_raw' for frame in inspect.stack()):
+            row=next(iter(ctx.read_state()['active_operation']['evidence']['storage_forward_temps'].values()))
+            temp=root/'homeassistant/.storage'/row['name'];temps.append(temp);observed.append(True)
+            if change=='replacement':
+                replacement=temp.with_name('fixture-replacement');replacement.write_bytes(b'unknown replacement')
+                os.replace(replacement,temp);assert [temp.stat().st_dev,temp.stat().st_ino]!=row['identity']
+            elif change=='absent':temp.unlink()
+            elif change=='hardlink':os.link(temp,temp.with_name('fixture-hardlink'))
+            elif change=='mode':temp.chmod(0o644)
+            elif change=='payload':temp.write_bytes(b'changed during cleanup authority wait')
+        return state['core']
+    monkeypatch.setattr(os,'fsync',sync);ctx.core_disposition=disposition
+    result=confirm(ctx,review)
+    assert failed and observed and not result['ok'] and 'controlled temporary fsync failure' in result['message'],result
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
+    assert calls==['stop'] and ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']
+    assert len(temps)==1
+    if change in {'none','absent'}:assert not temps[0].exists()
+    else:
+        assert temps[0].exists()
+        if change=='replacement':assert temps[0].read_bytes()==b'unknown replacement'
+        elif change=='hardlink':assert temps[0].stat().st_nlink==2
+        elif change=='mode':assert stat.S_IMODE(temps[0].stat().st_mode)==0o644
+        elif change=='payload':assert temps[0].read_bytes()==b'changed during cleanup authority wait'
+
+
+@pytest.mark.parametrize('change',['append','same_length'])
+def test_storage_history_failed_fsync_cannot_adopt_changed_temporary_payload(storage_history_fixture,monkeypatch,change):
+    ctx,w,root,source,calls,state,before,after,commit=storage_history_fixture
+    review=restore_review(ctx,commit,['homeassistant/.storage/lovelace']);original=os.fsync
+    changed=[];temps=[]
+    def sync(fd):
+        evidence=(ctx.read_state().get('active_operation') or {}).get('evidence') or {};info=os.fstat(fd)
+        if not changed and any([info.st_dev,info.st_ino]==row['identity'] for row in evidence.get('storage_forward_temps',{}).values()):
+            row=next(row for row in evidence['storage_forward_temps'].values() if [info.st_dev,info.st_ino]==row['identity'])
+            temp=root/'homeassistant/.storage'/row['name'];temps.append(temp)
+            if change=='append':os.write(fd,b'foreign-before-cleanup')
+            else:os.lseek(fd,0,os.SEEK_SET);os.write(fd,b'X')
+            changed.append(temp.read_bytes());assert changed[0]!=after
+            assert [temp.stat().st_dev,temp.stat().st_ino]==row['identity']
+            if change=='same_length':assert len(changed[0])==len(after)
+            raise OSError('controlled fsync failure after unknown payload change')
+        return original(fd)
+    monkeypatch.setattr(os,'fsync',sync)
+    result=confirm(ctx,review)
+    assert changed and not result['ok'] and 'controlled fsync failure after unknown payload change' in result['message'],result
+    assert len(temps)==1 and temps[0].read_bytes()==changed[0]
+    assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
+    assert calls==['stop'] and ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']

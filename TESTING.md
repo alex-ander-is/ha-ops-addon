@@ -1080,7 +1080,22 @@ the same manual user-check completion after technical readiness.
 payloads, Origin and CSRF rejection. Receipt tests join real public state/native
 projection to the production frontend selector; private operation evidence stays
 redacted. Existing interrupted-exchange and private ownership regressions remain
-applicable. Native History storage refusal remains selected as an adjacent guard.
+applicable. Native History exact storage Restore has its separate focused contour
+below; mixed, protected and stale selections remain refused.
 Actual normal-App desktop/narrow rendering and isolated Linux whole-tree metadata
 proof are separate evidence. The user explicitly checks configuration and
 component behavior before confirmation.
+
+## Exact historical storage Restore
+
+The complete `test_native_history.py` contour covers reachable same-commit raw
+Restore and ordinary adjacent recovery. Storage-specific checks exercise actual
+History → exact Review → Confirm → Stop → private whole-tree Snapshot → raw
+historical bytes/full metadata → configuration check → Start → manual acceptance.
+Core migration after the exact stopped readback is permitted. Multi-file
+creation/deletion/CRLF, immutable outer ancestor mismatch/missing metadata and
+shutdown drift, protected/database/SQLite nondisclosure, pre-temporary-open and
+pre-publication authority loss, restart/no replay and whole-tree Roll Back are
+separate focused cases. Live temporary files are preserved if stopped/ownership
+proof is lost; cleanup is never an unguarded write. Installed App/Lab and actual
+rendered desktop/mobile proof remain separate evidence.

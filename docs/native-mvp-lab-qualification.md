@@ -4,6 +4,31 @@ This ledger records installed HAOS acceptance and the earlier isolated runtime
 checks. Task 6 stays IN_PROGRESS. Earlier status and qualification statements
 describe their respective checkpoints.
 
+## Storage Apply and historical Restore — December 26, 2026
+
+A separate test App in HA Ops Lab matched all 44 installed source/runtime files
+and used Python 3.14.8. Actual partial storage Apply, durable recovery Stop,
+App restart without lifecycle replay, exact whole-storage Roll Back of 29 entries,
+separate Start and explicit manual acceptance passed. Whole-tree comparison
+included bytes, existence and numeric ownership/full modes. Historical Restore
+also passed with three distinct states: the reachable historical ancestor,
+current Git source and live storage. Real Stop, exact historical write,
+configuration check, Start, operator component readback and manual Snapshot
+cleanup completed. Component APIs were used only by the operator's fixture
+verification; the product has no component adapter or added dependency.
+
+Normal-App Shared MCP review covered desktop width 1280 and mobile-emulated width
+390, exact historical commit/metadata confirmation and no document overflow.
+Physical phones were not tested. A negative configuration-preparation attempt
+was not established and is not counted: original configuration remained intact
+and the late command was revoked. Configuration rejection, Start-error and
+unknown lifecycle behavior retain their isolated real-Git qualification.
+
+Guest systemd watchdog stalls were observed before the candidate App started;
+their root cause was not established. The temporary test App, its data,
+containers, source and TLS material were removed after qualification. The
+November sections below retain their original scope and evidence.
+
 ## Task 6 acceptance review
 
 The November 27 review records M02, M05 and M22 alongside the installed M31

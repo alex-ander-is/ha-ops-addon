@@ -133,7 +133,7 @@ def test_ingress_allow_wrong_origin_refuses_before_grant(tmp_path):
 
 def test_direct_secondary_controls_and_top_level_enrollment():
     source=(Path(__file__).resolve().parents[1]/'frontend/src/ha-ops.js').read_text()
-    component=source[source.index('class HaOpsApp extends'):source.index("customElements.define(\"ha-ops-app\"")]
+    component=source[source.index('class HaOpsApp extends'):source.index('// Defer normal App startup')]
     script="""
 const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=(s,...v)=>v,nothing=null;
 const TEXT=new Proxy({},{get:()=> 'text'}),DIRECT_RECOVERY=new Set(['native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply']);

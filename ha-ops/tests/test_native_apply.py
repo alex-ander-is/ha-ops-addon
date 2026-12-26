@@ -1464,10 +1464,10 @@ def test_lovelace_mixed_or_other_key_never_reaches_lifecycle(lovelace_fixture,se
     result=command(ctx,'native_review_apply',{'selected':selection});assert not result['ok'] and not calls
 
 
-def test_storage_creation_uses_same_source_metadata_and_historical_restore_remains_refused(lovelace_fixture):
+def test_storage_creation_uses_same_source_metadata_and_history_has_distinct_exact_review(lovelace_fixture):
     ctx,w,root,remote,calls,state,before,after=lovelace_fixture
     result=command(ctx,'native_review_restore',{'commit':w._prepared()['source'],'selected':['homeassistant/.storage/lovelace']})
-    assert not result['ok'] and not calls
+    assert result['ok'] and result['native_result']['write_policy']=='restore' and result['native_result']['storage'] and not calls
     (root/'homeassistant/.storage/lovelace').unlink()
     review=_lovelace_review(ctx);assert review['file_metadata_required'] and not calls
     assert _apply(ctx,review,metadata=True)['ok']

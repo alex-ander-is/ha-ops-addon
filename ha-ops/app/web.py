@@ -912,7 +912,7 @@ def ingress_route(path, *endpoints):
 GET_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-snapshot", "/native-folders", "/native-tree", "/native-preview-file", "/native-reload-file", "/health", "/api/v1/state", "/debug-snapshot", "/pending-deleted-devices-diff-get", "/deleted-devices-preview-diff-get", "/ws", "/__dev_harness__/diagnostics")
 
 POST_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-review", "/__dev_harness__/prewrite-refusal-scenario", "/__dev_harness__/preview-detail-scenario", "/__dev_harness__/large-file-scenario", "/__dev_harness__/tree-scenario", "/native-apply-logs",
-    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host",
+    "/native-prepare", "/native-confirm-selection", "/native-preview", "/native-review-save", "/native-save", "/native-inspect-save", "/native-history", "/native-history-diff", "/native-review-restore", "/native-review-apply", "/native-apply", "/native-inspect-apply", "/native-rollback-apply", "/native-leave-apply", "/native-verify-apply", "/native-reboot-host", "/native-stop-storage-core", "/native-start-storage-core",
     "/generate-key",
     "/clear-display-state",
     "/clear-preview",

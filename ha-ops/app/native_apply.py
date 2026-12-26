@@ -155,6 +155,7 @@ class NativeApply:
             result = self._admit_capacity(ctx,record,record['reserve_bytes'],recovery)
         else: result = self._fresh_guard(ctx,record,recovery)
         self._strict_check(record)
+        if record.get('storage_outer_parents'):self._expect_parents(record['storage_outer_parents'])
         if (record.get('storage_tree') or {}).get('ready'):StorageTree(ctx,record).baseline()
         if record.get('app_service'):self._app_guard(ctx,record,recovery)
         return result
@@ -955,7 +956,7 @@ class NativeApply:
 
     def _execute_storage(self,ctx,record,review,payload):
         current=self._storage_readback(record);self._guard(ctx,record)
-        candidate=self._storage_projection(record,current,review['patch']);self._guard(ctx,record)
+        candidate=({path:None if target is None else hashlib.sha256(target['raw']).hexdigest() for path,target in review['targets'].items()} if record.get('write_policy')=='restore' else self._storage_projection(record,current,review['patch']));self._guard(ctx,record)
         self._storage_readback(record)
         record['reserve_bytes']=sum(len(v['raw']) for v in current.values() if v is not None)+record['target_bytes']
         self._admit_capacity(ctx,record,record['reserve_bytes']);self._storage_readback(record)
@@ -982,26 +983,29 @@ class NativeApply:
         self.strict=dict(operation_id=record['operation_id'],current=dict(current),parents=dict(parents),record=record,ctx=ctx)
         record['parent_manifest']=dict(parents)
         self._phase(ctx,record,'before_live_write');self._admit_capacity(ctx,record,record['reserve_bytes'])
-        self._create_apply_parents(ctx,record)
-        self._storage_anchor(ctx,record)
-        self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
-        self.strict['current']=self._storage_projected_output(record,candidate)
-        resulting_parents=self._parent_states(parents)
-        for path,value in resulting_parents.items():
-            expected=self.strict['parents'][path]
-            if value is None and expected is not None:
-                if path in {'homeassistant','homeassistant/.storage'} or not any(row['deletion'] and row['path'].startswith(path+'/') for row in record['attributes']):raise GitFailure('Unexpected missing storage parent after Git patch')
-                record.setdefault('removed_parents',[]).append(path)
-            elif value!=expected:raise GitFailure('Storage parent changed during Git patch')
-        self.strict['parents']=resulting_parents;self._remember_expected()
-        for row in record['attributes']:
-            if row['deletion']:continue
-            attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else self._attrs_only(current[row['path']]))
-            if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
-            self._attrs(row['path'],attrs,lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record)),expected=self.strict['current'][row['path']])
-        self._install_apply_parents(ctx,record,parents)
-        self._storage_anchor(ctx,record,True)
+        if record.get('write_policy')=='restore':
+            self._restore_writes(ctx,record,review)
+        else:
+            self._create_apply_parents(ctx,record)
+            self._storage_anchor(ctx,record)
+            self._check(review['patch']);self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
+            self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
+            self.strict['current']=self._storage_projected_output(record,candidate)
+            resulting_parents=self._parent_states(parents)
+            for path,value in resulting_parents.items():
+                expected=self.strict['parents'][path]
+                if value is None and expected is not None:
+                    if path in {'homeassistant','homeassistant/.storage'} or not any(row['deletion'] and row['path'].startswith(path+'/') for row in record['attributes']):raise GitFailure('Unexpected missing storage parent after Git patch')
+                    record.setdefault('removed_parents',[]).append(path)
+                elif value!=expected:raise GitFailure('Storage parent changed during Git patch')
+            self.strict['parents']=resulting_parents;self._remember_expected()
+            for row in record['attributes']:
+                if row['deletion']:continue
+                attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else self._attrs_only(current[row['path']]))
+                if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
+                self._attrs(row['path'],attrs,lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record)),expected=self.strict['current'][row['path']])
+            self._install_apply_parents(ctx,record,parents)
+            self._storage_anchor(ctx,record,True)
         self._remember_expected();self._phase(ctx,record,'storage_validating')
         self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
         ctx.do_core_check();self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
@@ -1246,6 +1250,9 @@ class NativeApply:
         def guard():
             if recovery and record.get('rollback_disposition'):
                 self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(parents))
+            elif record.get('storage'):
+                self._core_boundary(ctx,record,'stopped',recovery,lambda:self._strict_check(record))
+                self._expect_parents(parents)
             else:self._guard(ctx,record,recovery);self._expect_parents(parents)
         if raw is None and expected is None:
             guard();self._expect_file(path,None)
@@ -1257,15 +1264,31 @@ class NativeApply:
                 self._advance_file(path,None)
                 return None
             name=('.ha-ops-apply-'+secrets.token_hex(12)).encode();temporary_identity=None
+            if record.get('storage'):guard();self._expect_file(path,expected)
             fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
             try:
-                with os.fdopen(fd,'wb') as output:
+                with os.fdopen(fd,'wb',buffering=0 if record.get('storage') else -1) as output:
                     info=os.fstat(output.fileno());temporary_identity=[info.st_dev,info.st_ino]
+                    temporary_attrs=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode))
+                    def temporary_guard(size):
+                        nonlocal temporary_identity
+                        guard()
+                        descriptor=os.fstat(output.fileno());entry=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                        if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink!=1 or descriptor.st_nlink!=1
+                                or [entry.st_dev,entry.st_ino]!=temporary_identity or [descriptor.st_dev,descriptor.st_ino]!=temporary_identity
+                                or descriptor.st_size!=size or dict(uid=descriptor.st_uid,gid=descriptor.st_gid,mode=stat.S_IMODE(descriptor.st_mode))!=temporary_attrs):
+                            temporary_identity=None
+                            raise GitFailure('Owned storage temporary changed; Snapshot and unknown entry retained')
+                    if record.get('storage'):
+                        record.setdefault('storage_forward_temps',{})[path]=dict(name=name.decode(),identity=temporary_identity,attrs=temporary_attrs,sha256=hashlib.sha256(raw).hexdigest())
+                        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+                        temporary_guard(0)
                     output.write(raw);output.flush()
                     if recovery and record.get('app_service'):
                         os.fchown(output.fileno(),attrs['uid'],attrs['gid']);os.fchmod(output.fileno(),attrs['mode'])
                         info=os.fstat(output.fileno())
                         if (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))!=(attrs['uid'],attrs['gid'],attrs['mode']):raise GitFailure('Exact private App rollback metadata unsupported')
+                    if record.get('storage'):temporary_guard(len(raw))
                     os.fsync(output.fileno())
                 if recovery and record.get('app_service'):
                     state=dict(uid=attrs['uid'],gid=attrs['gid'],mode=attrs['mode'],sha256=hashlib.sha256(raw).hexdigest())
@@ -1273,6 +1296,11 @@ class NativeApply:
                 guard();self._expect_file(path,expected)
                 info=os.stat(name,dir_fd=directory,follow_symlinks=False)
                 if not stat.S_ISREG(info.st_mode) or [info.st_dev,info.st_ino]!=temporary_identity:raise GitFailure('Owned temporary file replaced; preserve unknown entry')
+                if record.get('storage'):
+                    private_path=(parent+b'/'+name).decode('utf8');private=self._capture([private_path])[private_path]
+                    if private is None or private['identity']!=temporary_identity or private['raw']!=raw or self._attrs_only(private)!=temporary_attrs:
+                        temporary_identity=None
+                        raise GitFailure('Prepared historical storage output changed; Snapshot and unknown entry retained')
                 if recovery and record.get('app_service'):
                     private_path=(parent+b'/'+name).decode('utf8');private=self._capture([private_path])[private_path]
                     if private is None or private['identity']!=temporary_identity or private['raw']!=raw or self._attrs_only(private)!=self._attrs_only(attrs):raise GitFailure('Prepared App rollback file changed; preserve recovery')
@@ -1283,7 +1311,25 @@ class NativeApply:
             finally:
                 try:
                     info=os.stat(name,dir_fd=directory,follow_symlinks=False)
-                    if temporary_identity==[info.st_dev,info.st_ino]:os.unlink(name,dir_fd=directory)
+                    if temporary_identity==[info.st_dev,info.st_ino]:
+                        if record.get('storage'):
+                            guard()
+                            current=os.stat(name,dir_fd=directory,follow_symlinks=False)
+                            def cleanup_state(value):return (value.st_dev,value.st_ino,value.st_mode,value.st_uid,value.st_gid,value.st_nlink,value.st_size,value.st_mtime_ns,value.st_ctime_ns)
+                            if (stat.S_ISREG(current.st_mode) and current.st_nlink==1
+                                    and [current.st_dev,current.st_ino]==temporary_identity
+                                    and dict(uid=current.st_uid,gid=current.st_gid,mode=stat.S_IMODE(current.st_mode))==temporary_attrs
+                                    and cleanup_state(current)==cleanup_state(info)):
+                                # Error-path observations never establish payload ownership.
+                                # Only the intended raw output can authorize its cleanup.
+                                private_path=(parent+b'/'+name).decode('utf8')
+                                try:owned=self._capture([private_path])[private_path]
+                                except (GitFailure,OSError):owned=None
+                                if (owned is not None and owned['identity']==temporary_identity
+                                        and owned['raw']==raw and self._attrs_only(owned)==temporary_attrs
+                                        and cleanup_state(os.stat(name,dir_fd=directory,follow_symlinks=False))==cleanup_state(current)):
+                                    os.unlink(name,dir_fd=directory)
+                        else:os.unlink(name,dir_fd=directory)
                 except FileNotFoundError:pass
         self._attrs(path,attrs,guard,expected=installed)
         guard()
@@ -1337,10 +1383,10 @@ class NativeApply:
         self._remember_expected()
         self._phase(ctx,record,record['phase'])
 
-    def _execute_restore(self,ctx,record,review):
+    def _restore_writes(self,ctx,record,review):
         self._record_restore_output(ctx,record)
         for row in sorted(record['parent_rows'],key=lambda row:row['path'].count('/')):
-            if row['creation'] and row['target']:
+            if not row.get('immutable') and row['creation'] and row['target']:
                 self._mkdir_owned(ctx,record,row['path'],expected_parents=self.strict['parents'])
                 self._record_restore_output(ctx,record)
         for path,target in review['targets'].items():
@@ -1348,14 +1394,13 @@ class NativeApply:
             self._install_raw(ctx,record,path,None if target is None else target['raw'],target,self.strict['parents'],self.strict['current'][path])
             self._record_restore_output(ctx,record)
         for row in sorted(record['parent_rows'],key=lambda row:-row['path'].count('/')):
-            if row['target'] and (row['creation'] or row['changes']):
+            if not row.get('immutable') and row['target'] and (row['creation'] or row['changes']):
                 attrs={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
                 self._parent_attrs(ctx,record,row['path'],attrs,expected=self.strict['parents'][row['path']])
                 self._record_restore_output(ctx,record)
-        self._phase(ctx,record,'validating')
-        ctx.do_core_check();self._guard(ctx,record)
-        self._reload_after_validation(ctx,record)
-        self._guard(ctx,record)
+        self._restore_postcondition(record,review)
+
+    def _restore_postcondition(self,record,review):
         for path,target in review['targets'].items():
             actual=self.strict['current'][path]
             if (target is None)!=(actual is None) or target is not None and (actual['raw']!=target['raw'] or self._attrs_only(actual)!=self._attrs_only(target)):raise GitFailure('Exact Restore postcondition failed')
@@ -1363,6 +1408,14 @@ class NativeApply:
             if row['target']:
                 target={key:int(row['target'][key],8) if key=='mode' else row['target'][key] for key in ('uid','gid','mode')}
                 if self._attrs_only(self.strict['parents'][row['path']])!=target:raise GitFailure('Exact Restore parent postcondition failed')
+
+    def _execute_restore(self,ctx,record,review):
+        self._restore_writes(ctx,record,review)
+        self._phase(ctx,record,'validating')
+        ctx.do_core_check();self._guard(ctx,record)
+        self._reload_after_validation(ctx,record)
+        self._guard(ctx,record)
+        self._restore_postcondition(record,review)
         self._finish(ctx,record,'Exact Restore validated')
         return dict(message='Exact Restore validated',applied=True,write_policy='restore',target_commit=review['target_commit'])
 

@@ -1,5 +1,16 @@
 # Native MVP implementation progress
 
+## Exact historical storage Restore — 2026-12-26
+
+Current local real-Git checks cover eligible historical storage Restore through
+the shared stopped-Core Snapshot, exact raw bytes and same-commit attributes,
+configuration check, Start and retained manual confirmation. Protected and
+mixed selections remain refused. The [December Lab qualification](native-mvp-lab-qualification.md#storage-apply-and-historical-restore--december-26-2026)
+also records actual partial Apply, durable recovery and exact historical storage
+Restore with operator readback and manual acceptance. Desktop and mobile-emulated
+normal-App checks passed; physical phones were not tested. The November scope
+and installed evidence below describe earlier checkpoints.
+
 ## Task 6 acceptance review — 2026-11-27
 
 The [acceptance review](native-mvp-lab-qualification.md#task-6-acceptance-review)
