@@ -100,7 +100,7 @@ def storage_core_action(action,run_command):
     if action not in {'stop','start'}:raise ValueError('Exact storage Core action required')
     status,value=observe_supervisor('POST','/core/'+action,{'force':False} if action=='stop' else None,run_command,max_time=180)
     if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
-    if 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str):raise CoreLifecycleReturnedError(action,status)
+    if 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key'].strip():raise CoreLifecycleReturnedError(action,status)
     raise RuntimeError('Core '+action+' outcome is unknown; no automatic retry')
 
 
@@ -132,6 +132,27 @@ def core_disposition(call_supervisor,observe):
         if (status==400 and isinstance(payload,dict) and payload.get('result')=='error'
                 and payload.get('error_key')=='homeassistant_not_running_error'):
             return 'stopped'
+    except Exception:pass
+    return 'unknown'
+
+
+def storage_core_stop_disposition(call_supervisor,observe):
+    """Recovery-only partial-start admission; never a healthy-running predicate."""
+    try:
+        value=call_supervisor('GET','/core/api/core/state')
+        if isinstance(value,dict) and 'result' not in value:
+            state=value.get('state');recorder=value.get('recorder_state')
+            typed=(isinstance(recorder,dict) and type(recorder.get('migration_in_progress')) is bool
+                   and type(recorder.get('migration_is_live')) is bool)
+            if typed and recorder['migration_in_progress'] and not recorder['migration_is_live']:return 'unknown'
+            if state=='RUNNING':return 'running'
+            if state=='STARTING':return 'starting' if typed else 'unknown'
+            if state in {'STOPPING','FINAL_WRITE'}:return 'unknown'
+    except Exception:pass
+    try:
+        status,value=observe('GET','/core/stats')
+        if (status==400 and isinstance(value,dict) and value.get('result')=='error'
+                and value.get('error_key')=='homeassistant_not_running_error'):return 'stopped'
     except Exception:pass
     return 'unknown'
 

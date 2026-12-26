@@ -15,7 +15,7 @@ import time
 from direct_auth import Authority, Refused, origin
 from native_paths import directory_at
 
-RECOVERY = frozenset({'native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply','native_verify_apply','native_reboot_host'})
+RECOVERY = frozenset({'native_inspect_save','native_inspect_apply','native_rollback_apply','native_leave_apply','native_verify_apply','native_reboot_host','native_stop_storage_core','native_start_storage_core'})
 STATIC = Path(__file__).parent / 'static'
 CONFIG = ('direct_enabled','direct_origin','direct_certfile','direct_keyfile')
 BOOTSTRAP = '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HA Ops recovery</title><link rel="stylesheet" href="/direct/assets/ha-ops.css"></head><body><ha-ops-app></ha-ops-app><script>
@@ -200,7 +200,10 @@ def create_handler(channel):
                 if self.command!='POST' or path not in allowed:raise Refused('Recovery-only route')
                 if (self.headers.get('Origin')!=channel.address or self.headers.get('Sec-Fetch-Site')=='cross-site' or not hmac.compare_digest(self.headers.get('X-CSRF-Token',''),channel.authority.session(auth[0]))):raise Refused('CSRF refused')
                 value=body(self)
-                if set(value)!={'command','command_id','generation','payload'} or value['command']!=allowed[path] or not isinstance(value['payload'],dict) or set(value['payload'])!=({'operation_id','confirmed'} if allowed[path]=='native_reboot_host' else {'operation_id'}):raise Refused('Exact recovery envelope required')
+                if set(value)!={'command','command_id','generation','payload'} or value['command']!=allowed[path] or not isinstance(value['payload'],dict) or set(value['payload']) not in ([{'operation_id'},{'operation_id','confirmed','confirmation_id'}] if allowed[path]=='native_leave_apply' else [{'operation_id','confirmed','lifecycle_identity'}] if allowed[path] in {'native_stop_storage_core','native_start_storage_core'} else [{'operation_id','confirmed'}] if allowed[path]=='native_reboot_host' else [{'operation_id'}]):raise Refused('Exact recovery envelope required')
+                if 'lifecycle_identity' in value['payload'] and (not isinstance(value['payload']['lifecycle_identity'],str) or not re.fullmatch(r'[0-9a-f]{64}',value['payload']['lifecycle_identity'])):raise Refused('Exact lifecycle identity required')
+                if 'confirmation_id' in value['payload'] and (not isinstance(value['payload']['confirmation_id'],str) or not 1<=len(value['payload']['confirmation_id'])<=256):raise Refused('Exact ready identity required')
+                if 'confirmed' in value['payload'] and value['payload']['confirmed'] is not True:raise Refused('Explicit confirmation required')
                 channel.fresh();self.validated();import web
                 result=web.dispatch_command(channel.ctx,allowed[path],value);self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
             except (Refused,OSError,ValueError,TypeError,KeyError):self.send(403,dict(ok=False,message='Direct HTTPS access refused; reopen authorization from Home Assistant.'))

@@ -109,9 +109,9 @@ const t = (key, values = {}) => {
   for (const [name, value] of Object.entries(values)) result = result.replaceAll(`{${name}}`, String(value));
   return result;
 };
-const DIRECT_RECOVERY = new Set(["native_inspect_save","native_inspect_apply","native_rollback_apply","native_leave_apply","native_verify_apply","native_reboot_host"]);
+const DIRECT_RECOVERY = new Set(["native_inspect_save","native_inspect_apply","native_rollback_apply","native_leave_apply","native_verify_apply","native_reboot_host","native_stop_storage_core","native_start_storage_core"]);
 const WS_COMMANDS = new Set([
-  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply","native_verify_apply","native_reboot_host",
+  "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply","native_verify_apply","native_reboot_host","native_stop_storage_core","native_start_storage_core",
   "disk_usage",
   "deleted_devices_preview", "retained_devices_preview", "retained_devices_delete",
   "select_retained_device",
@@ -511,6 +511,13 @@ function nativeRollbackReceipt(state, native, expected = null) {
   const child = records[commandId], owner = records[ownerId];
   if (!child || child.command_id !== commandId || child.command !== 'native_rollback_apply' || child.recovery_owner !== ownerId
       || !owner || owner.command_id !== ownerId || owner.command !== 'native_apply') return unknown();
+  const continuation=native?.apply_operation, receipt=continuation?.storage_rollback_receipt;
+  if(continuation?.operation_id===ownerId && continuation?.phase==='recovery_required'
+      && continuation?.write_phase==='storage_rolled_back' && continuation?.storage_rollback_command_id===commandId
+      && Number.isInteger(continuation?.storage_rollback_generation) && child.generation===continuation.storage_rollback_generation
+      && receipt?.core==='stopped' && /^[a-f0-9]{64}$/.test(receipt?.seal || '')
+      && Number.isInteger(receipt?.entries) && receipt.entries>=0 && Number.isInteger(receipt?.bytes) && receipt.bytes>=0)
+    return result('completed','Whole .storage Roll Back completed exactly. Core was left stopped; Start Core requires a separate confirmation.',true);
   if (['accepted', 'running'].includes(child.status)) return result('running', 'Roll Back is running. Checking the stored outcome; the request is not repeated.');
   if (child.status !== 'terminal' || typeof child.result?.ok !== 'boolean' || (typeof child.result.message !== 'string' || !child.result.message.trim())) return unknown();
   if (child.result.ok === false) {
@@ -903,7 +910,11 @@ class HaOpsNativePreview extends LitElement {
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
     vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
     vaadin-button[disabled]::part(label) { color:#7b838b; } .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
-  `;
+
+    .storage-user-check { margin:16px 0;padding:16px;border:2px solid #c2410c;border-radius:8px;background:#ffedd5;color:#7c2d12; }
+    .storage-user-check h3 { margin-top:0; }
+    vaadin-button.storage-confirm { background:#f59e0b;color:#1f2937;border:1px solid #b45309;font-weight:700; }
+`;
   constructor() {
     super();
     this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.nativeDrafts = new Map(); this.nativeWrap=true; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.cancelSaveConfirmation(); this.saveMessage = "";
@@ -958,7 +969,7 @@ class HaOpsNativePreview extends LitElement {
   recoveryDeadline(operation) {
     const date=new Date(operation?.lifecycle?.deadline*1000);return Number.isFinite(date.getTime()) ? date.toISOString() : 'unavailable';
   }
-  disconnectedCallback() { globalThis.removeEventListener?.("beforeunload",this.beforeNativeUnload);this.recoveryAction=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
+  disconnectedCallback() { globalThis.removeEventListener?.("beforeunload",this.beforeNativeUnload);this.recoveryAction=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
     const exists = this.result?.patches?.some(file => file.path === path && file.eligible !== false);
@@ -1136,7 +1147,7 @@ class HaOpsNativePreview extends LitElement {
         else if (saved?.candidate && saved.candidate.identity === detail.snapshot.identity) candidates.push(saved.candidate);
         else throw Error('Open the selected file and wait for Result before continuing.');
       } else if (this.result?.patches.some(row => row.path === path && row.kind === 'modified'
-          && /^homeassistant\/.*\.(yaml|yml|json)$/.test(path)) && !detail?.file) {
+          && (/^homeassistant\/.*\.(yaml|yml|json)$/.test(path) || path.startsWith('homeassistant/.storage/'))) && !detail?.file) {
         throw Error('Open the selected file and wait for its content eligibility.');
       }
     }
@@ -1403,6 +1414,8 @@ class HaOpsNativePreview extends LitElement {
     if (this.saveConfirmation && !this.currentSaveConfirmation(this.saveConfirmation)) this.cancelSaveConfirmation();
     if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.cancelSaveConfirmation(); this.applyConfirmOpen = false; }
     if (changed.has('config') && this.config) {
+      if((this.storageLifecycleConfirmation || ['native_stop_storage_core','native_start_storage_core'].includes(this.recoveryConfirm)) && !this.storageLifecycleConfirmationCurrent()){this.storageLifecycleConfirmation=null;if(['native_stop_storage_core','native_start_storage_core'].includes(this.recoveryConfirm))this.recoveryConfirm=null;}
+      if(this.storageConfirmation && !this.storageConfirmationCurrent()){this.storageConfirmation=null;if(this.recoveryConfirm==='native_leave_apply')this.recoveryConfirm=null;}
       this.recoveryReceived=performance.now();if(changed.get('config')?.apply_operation?.operation_id!==this.config.apply_operation?.operation_id)this.recoveryConfirm=null;
       if(!this.config.apply_operation && this.config.apply_status && !this.rollbackReceipt)this.applyMessage=this.config.apply_status.message ? `Recorded Apply outcome: ${this.config.apply_status.message}` : '';
       if (changed.get('config')?.save_operation && !this.config.save_operation && this.config.save_status) {
@@ -1834,19 +1847,48 @@ class HaOpsNativePreview extends LitElement {
       if (this.recoveryError?.action===action && this.error===this.recoveryError.message) { this.error='';this.recoveryError=null; }
     }
   }
+  storageConfirmationCurrent() {
+    const context=this.storageConfirmation, operation=this.config?.apply_operation;
+    return Boolean(context && operation?.storage && operation?.write_phase==='storage_awaiting_confirmation'
+      && operation?.recovery_status?.confirmation_available && context.operationId===operation.operation_id
+      && context.confirmationId===operation.storage_user_check?.confirmation_id && context.generation===operation.generation);
+  }
+  openStorageConfirmation() {
+    const operation=this.config?.apply_operation;
+    if(this.pending || !operation?.recovery_status?.confirmation_available || !operation.storage_user_check?.confirmation_id)return;
+    this.storageConfirmation=Object.freeze({operationId:operation.operation_id,confirmationId:operation.storage_user_check.confirmation_id,generation:operation.generation});
+    this.recoveryConfirm='native_leave_apply';
+  }
+  storageLifecycleConfirmationCurrent(command=this.recoveryConfirm) {
+    const context=this.storageLifecycleConfirmation, operation=this.config?.apply_operation;
+    const action=command==='native_stop_storage_core'?'stop':command==='native_start_storage_core'?'start':null;
+    return Boolean(action && context && context.command===command && operation?.storage && operation.available
+      && operation.recovery_status?.[action+'_available'] && context.operationId===operation.operation_id
+      && context.generation===operation.generation && context.identity===operation.recovery_status?.[action+'_identity']);
+  }
+  openStorageLifecycleConfirmation(command) {
+    const operation=this.config?.apply_operation, action=command==='native_stop_storage_core'?'stop':command==='native_start_storage_core'?'start':null;
+    if(this.pending || !action || !operation?.available || !operation.recovery_status?.[action+'_available'] || !operation.recovery_status?.[action+'_identity'])return;
+    this.storageLifecycleConfirmation=Object.freeze({command,operationId:operation.operation_id,generation:operation.generation,identity:operation.recovery_status[action+'_identity']});
+    this.recoveryConfirm=command;
+  }
   async resolveApply(command,confirmed=false) {
+    if(!['native_inspect_apply','native_rollback_apply','native_leave_apply','native_verify_apply','native_reboot_host','native_stop_storage_core','native_start_storage_core'].includes(command))return;
     const operation = this.config?.apply_operation;
     if (this.pending || !operation?.available || !['connected','http'].includes(this.connection)) return;
-    if(operation.storage && ['native_leave_apply','native_verify_apply','native_reboot_host'].includes(command))return;
+    if(operation.storage && ['native_verify_apply','native_reboot_host'].includes(command))return;
+    if(operation.storage && command==='native_leave_apply' && (!confirmed || !this.storageConfirmationCurrent()))return;
+    if(['native_stop_storage_core','native_start_storage_core'].includes(command) && (!confirmed || !this.storageLifecycleConfirmationCurrent(command)))return;
     if(command==='native_reboot_host' && (this.rebootAttempted===operation.operation_id || !confirmed || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0))return;
     if(command==='native_verify_apply' && (!confirmed || !operation.recovery_status?.verify_available))return;
     if(command==='native_rollback_apply' && (operation.recovery_status?.rollback_blocked || this.rollbackUnconfirmed(operation)))return;
     if(command==='native_reboot_host')this.rebootAttempted=operation.operation_id;
+    const storageConfirmation=this.storageConfirmation,lifecycleConfirmation=this.storageLifecycleConfirmation;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;
     const action={command,ownerId:operation.operation_id};this.recoveryAction=action;
     if(command==='native_rollback_apply')this.applyMessage='';
     this.recoveryConfirm=null;this.pending = true; this.invalidateResult(); this.error = '';
     try {
-      const value = await this.runCommand(command,{operation_id:operation.operation_id,...(command==='native_reboot_host'?{confirmed:true}:{})});
+      const value = await this.runCommand(command,{operation_id:operation.operation_id,...(['native_stop_storage_core','native_start_storage_core'].includes(command)?{lifecycle_identity:lifecycleConfirmation.identity}:{}),...(operation.storage && command==='native_leave_apply'?{confirmation_id:storageConfirmation.confirmationId}:{}),...((['native_reboot_host','native_stop_storage_core','native_start_storage_core'].includes(command) || operation.storage && command==='native_leave_apply')?{confirmed:true}:{})});
       if (!this.recoveryActionCurrent(action) || value?.observerDetached) return;
       if (command!=='native_rollback_apply')
         this.applyMessage = [value?.native_result?.message || value?.message || 'Recovery command recorded',value?.native_result?.reason].filter(Boolean).join(' ');
@@ -1858,26 +1900,47 @@ class HaOpsNativePreview extends LitElement {
       }
     } finally { if(this.recoveryActionCurrent(action))this.pending = false; }
   }
+  storageAttemptText(attempt) {
+    return ({never_sent:'not sent',unknown:'unconfirmed',returned_success:'request completed',returned_error:'request returned an error'})[attempt?.outcome] || 'no recorded request';
+  }
+  storageRecoveryMessage(operation) {
+    if(operation?.write_phase==='storage_rolled_back' && operation?.storage_rollback_receipt)
+      return 'Storage Roll Back completed. Awaiting separate Start Core confirmation.';
+    if(operation?.write_phase==='storage_awaiting_confirmation' && operation?.storage_user_check && operation?.recovery_status?.confirmation_available)
+      return 'Core is ready. Check your changes, then Confirm Changes to discard the Snapshot.';
+    if(Object.values(operation?.storage_lifecycle || {}).some(value=>value?.outcome==='unknown'))
+      return 'A Core lifecycle request has an unconfirmed outcome. Recovery requests remain fenced until it is safely resolved.';
+    if(operation?.write_phase==='storage_awaiting_confirmation' && operation?.storage_user_check)
+      return 'Changes are waiting for confirmation. Technical readiness must be restored before confirming.';
+    if(operation?.recovery_status?.stop_available)return 'Core did not reach verified readiness. Confirm Stop Core before Roll Back.';
+    if(operation?.recovery_status?.start_available)return 'Storage is restored. Confirm Start Core separately.';
+    return 'Inspect storage recovery status before continuing. Nothing repeats automatically.';
+  }
   applyTemplate(blocked, showRecovery = true) {
     const review = this.applyReview, operation = showRecovery ? this.config?.apply_operation : null; const restore=review?.write_policy==='restore';
     return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<div class="review-actions">${!review ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Apply</vaadin-button></div>` : nothing}
-      ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.candidate_paths?.length?html`<p>Result syntax checked. Home Assistant validation still runs during Apply.</p>`:nothing}${(review.candidate_noops||[]).map(path=>html`<p>No content changes: ${path}</p>`)}${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p>${review.candidate_paths?.length ? nothing : html`<pre>${review.patch || 'Metadata only'}</pre>`}
+      ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.candidate_paths?.length?html`<p>Result syntax checked. Configuration and Core readiness are checked during Apply. Afterward, check your changes and confirm they work.</p>`:nothing}${(review.candidate_noops||[]).map(path=>html`<p>No content changes: ${path}</p>`)}${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness' : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p>${review.candidate_paths?.length ? nothing : html`<pre>${review.patch || 'Metadata only'}</pre>`}
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Selected directory and required creation attributes</h4><pre>${this.applyAttributesText(restore ? review.parent_changes : review.parent_changes.filter(row => row.creation || row.selected_metadata))}</pre>
         ${review.parent_required || restore ? html`<vaadin-checkbox label="Approve required new parent attributes" .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         ${review.attributes.length || restore ? html`<vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <p>Backup admission: ${review.backup_status}</p>
         ${review.backup_warning ? html`<vaadin-button ?disabled=${blocked||review.backup_unavailable||this.applyBackupAck} @click=${()=>this.setApplyAcknowledgement('applyBackupAck',true)}>Acknowledge</vaadin-button><span>${this.applyBackupAck?'Acknowledged for this Apply.':'A fresh backup is missing or stale for this Apply.'}</span>` : nothing}
         <div class="review-actions">${this.result && !restore ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button></div>
-        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} ${review.storage ? 'Core is stopped before the recovery point is captured. Any selected change while stopping requires a new Review.' : 'A recovery point is captured first.'} ${!review.storage && review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
-      ${operation ? html`<p>Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.</p>
-        ${operation.storage ? html`<p>Whole .storage recovery. Roll Back rewinds ALL storage changes since the stopped checkpoint, including credentials and integration settings. Core remains stopped. Private copies can enter whole-config backups. Stop/Start never repeat. Roll Back requires positively stopped Core and no pending Start; no automatic compensation. Stop: ${operation.storage_lifecycle?.stop?.outcome || 'no recorded request'}. Start: ${operation.storage_lifecycle?.start?.outcome || 'no recorded request'}. ${operation.recovery_status?.reason || ''}</p>`:nothing}
+        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} ${review.storage ? 'Core is stopped before the Snapshot is captured. Any selected change while stopping requires a new Review.' : 'A recovery point is captured first.'} ${!review.storage && review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
+      ${operation ? html`<p role="status" data-testid="native-recovery-summary">${operation.storage ? this.storageRecoveryMessage(operation) : `Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.`}</p>
+        ${operation.storage ? html`<p>Whole .storage recovery. Roll Back rewinds ALL storage changes since the stopped Snapshot, including credentials and integration settings. Roll Back leaves Core stopped. Private copies can enter whole-config backups. Lifecycle requests never repeat automatically. Roll Back requires positively stopped Core and no pending Start; no automatic compensation. Stop: ${this.storageAttemptText(operation.storage_lifecycle?.stop)}. Start: ${this.storageAttemptText(operation.storage_lifecycle?.start)}. ${operation.recovery_status?.reason || ''}</p>`:nothing}
+        ${operation.storage && operation.write_phase==='storage_awaiting_confirmation' && operation.storage_user_check ? html`<section class="storage-user-check" role="status" data-testid="storage-user-check"><h3>Check changes</h3><p>Check that your Home Assistant configuration and components work as intended. The private whole-storage Snapshot is retained until you confirm.</p><vaadin-button class="storage-confirm" data-testid="native-confirm-storage-changes" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.confirmation_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageConfirmation()}>Confirm Changes</vaadin-button></section>`:nothing}
+        ${operation.storage ? html`<p>Recovery attempts: ${Object.entries(operation.storage_lifecycle || {}).filter(([key,value])=>key.startsWith('recovery_') && value?.outcome).map(([key,value])=>`${key.replaceAll('_',' ')}: ${this.storageAttemptText(value)}`).join('; ') || 'no recorded request'}.</p>
+          <vaadin-button data-testid="native-stop-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.stop_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_stop_storage_core')}>Stop Core</vaadin-button>
+          <vaadin-button data-testid="native-start-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.start_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_start_storage_core')}>Start Core</vaadin-button>
+          <vaadin-confirm-dialog .opened=${['native_stop_storage_core','native_start_storage_core','native_storage_rollback','native_leave_apply'].includes(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_leave_apply'?'Confirm checked changes and discard Snapshot?':this.recoveryConfirm==='native_stop_storage_core'?'Stop Core for storage recovery?':this.recoveryConfirm==='native_start_storage_core'?'Start Core after Roll Back?':'Roll Back all Home Assistant storage?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm==='native_storage_rollback'?'native_rollback_apply':this.recoveryConfirm,true)}><p>Operation ${operation.operation_id}. ${this.recoveryConfirm==='native_leave_apply'?'I checked that the Home Assistant configuration and components work as intended. Finish this operation and discard its private whole-storage Snapshot.':this.recoveryConfirm==='native_stop_storage_core'?'Send one non-forced Stop Core request. Roll Back remains a separate action.':this.recoveryConfirm==='native_start_storage_core'?'Check the exact restored receipt and configuration, then send one Start Core request. Core may migrate storage. Readiness is checked afterward.':'Rewind the entire .storage tree to the private stopped Snapshot, including credentials, settings and unselected changes. Core remains stopped. Private copies can enter whole-config backups.'} An unknown response never enables an automatic retry.</p></vaadin-confirm-dialog>`:nothing}
         <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
-        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || this.rollbackUnconfirmed(operation) || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_rollback_apply')}>Roll Back</vaadin-button>
+        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || this.rollbackUnconfirmed(operation) || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => {if(operation.storage)this.recoveryConfirm='native_storage_rollback';else this.resolveApply('native_rollback_apply');}}>Roll Back</vaadin-button>
         ${!operation.storage && operation.lifecycle && !['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome) ? html`<p data-testid="native-calm-wait">Please allow Home Assistant time to recover. Last observed Core readiness: ${operation.recovery_status?.core || 'unknown'}. Elapsed: ${Math.max(0,300-this.recoveryRemaining(operation))} seconds of the original 300-second wait. Original deadline: ${this.recoveryDeadline(operation)}. No restart or reboot repeats automatically.</p><p>Restart response: ${operation.lifecycle.outcome}. The original request is never repeated. ${operation.recovery_status?.rollback_blocked ? 'Roll Back is blocked until a verified new host boot because the old restart could still execute.' : ''}</p>
           ${operation.recovery_status?.reboot ? html`<p>Host reboot attempt: ${operation.recovery_status.reboot.outcome}. This attempt is consumed and will not repeat. ${!operation.recovery_status.new_boot && !['returned_error','never_sent'].includes(operation.recovery_status.reboot.outcome) ? 'Core readiness cannot settle a possible host reboot; Verify waits for a positively new host boot.' : ''}</p>`:nothing}
           <vaadin-button data-testid="native-verify-apply" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.verify_available || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.verify_available)this.recoveryConfirm='native_verify_apply';}}>Verify Apply</vaadin-button>
           <vaadin-button data-testid="native-reboot-host" ?disabled=${this.pending || this.rebootAttempted===operation.operation_id || !operation.available || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0 || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.reboot_available && !this.recoveryRemaining(operation))this.recoveryConfirm='native_reboot_host';}}>${this.recoveryRemaining(operation)>0 ? `Reboot HA (${this.recoveryRemaining(operation)})` : 'Reboot HA'}</vaadin-button>
-          <vaadin-confirm-dialog .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
+          <vaadin-confirm-dialog .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
         ${!operation.storage && !operation.app_service && (!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome)) ? html`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
       ${this.applyMessage && this.applyMessage!==this.rollbackReceipt?.message ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
   }
@@ -2238,6 +2301,12 @@ class HaOpsApp extends LitElement {
     this.querySelector('[data-testid="change-list"]')?.act('native_preview', {direction});
   }
 
+  nativeStorageRecoveryOwnsPanel() {
+    const operation=this.state?.active_operation, native=this.view?.native?.apply_operation;
+    return Boolean(operation?.command==='native_apply' && operation?.phase==='recovery_required'
+      && native?.storage===true && native?.phase==='recovery_required' && native?.operation_id===operation.command_id);
+  }
+
   render() {
     if (!Object.keys(this.view || {}).length) {
       return html`<main><section ?inert=${fixtureFilePreview} class="card wide" role="status"><h1>HA Ops</h1><p>${this.clientError || "Loading…"}</p></section></main>`;
@@ -2313,7 +2382,7 @@ class HaOpsApp extends LitElement {
         ${fixtureFilePreview ? html`<ha-ops-cm6-files .base=${baseUrl()}></ha-ops-cm6-files>` : html`<ha-ops-native-preview mode="changes" data-testid="change-list" .refreshState=${()=>this.loadHttpBaseline()}
           .rollbackReceipt=${this.rollbackReceipt} .backendVersion=${this.backendVersion} .config=${native}
           .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'changes')}></ha-ops-native-preview>`}
-        ${this.state.active_operation?.phase === "recovery_required" ? html`
+        ${this.state.active_operation?.phase === "recovery_required" && !this.nativeStorageRecoveryOwnsPanel() ? html`
           <section ?inert=${fixtureFilePreview} class="card wide" role="alert" data-testid="operation-recovery">
             <h2>${t("heading.manual_recovery")}</h2>
             <p>${t("notice.operation_uncertain").replace("{command}", this.state.active_operation.command || "Operation")}</p>

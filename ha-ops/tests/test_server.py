@@ -5381,3 +5381,18 @@ def test_native_preview_diagnostics_only_after_success_and_never_repeat(tmp_path
     ctx.log.assert_not_called()
     ctx.log = None  # An unavailable optional logger also preserves successful authority.
     assert command(ctx, 'native_preview', {'direction': 'apply'})['ok']
+
+
+def test_storage_recovery_direct_routes_keep_exact_envelopes_and_authentication():
+    from test_direct_access import _recovery_handler_request
+    for command in ('native_stop_storage_core','native_start_storage_core'):
+        route='/direct/'+command.replace('_','-')
+        envelope=dict(command=command,command_id='owned-command',generation=1,payload=dict(operation_id='owned',confirmed=True,lifecycle_identity='a'*64))
+        with mock.patch('web.dispatch_command',return_value={'ok':True}) as dispatch:
+            assert _recovery_handler_request(route,envelope)[0]==200
+            dispatch.assert_called_once();dispatch.reset_mock()
+            for headers in ({'X-CSRF-Token':'wrong'},{'Origin':'https://foreign.invalid'}):
+                assert _recovery_handler_request(route,envelope,headers)[0]==403
+            for payload in ({'operation_id':'owned'},{'operation_id':'owned','confirmed':True},{'operation_id':'owned','confirmed':True,'lifecycle_identity':'a'*64,'force':True}):
+                assert _recovery_handler_request(route,dict(envelope,payload=payload))[0]==403
+            dispatch.assert_not_called()

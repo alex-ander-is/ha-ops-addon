@@ -175,6 +175,7 @@ def _recovery_handler_request(path,value,headers=None):
 @pytest.mark.parametrize('command,payload',[
     ('native_verify_apply',{'operation_id':'owned'}),
     ('native_reboot_host',{'operation_id':'owned','confirmed':True}),
+    ('native_leave_apply',{'operation_id':'owned','confirmed':True,'confirmation_id':'ready1'}),
 ])
 def test_exact_new_recovery_routes_preserve_protected_dispatch(command,payload):
     envelope=dict(command=command,command_id='command',generation=1,payload=payload)
@@ -186,13 +187,16 @@ def test_exact_new_recovery_routes_preserve_protected_dispatch(command,payload):
         assert _recovery_handler_request('/direct/'+command.replace('_','-')+'?force=1',envelope)[0]==403
         assert _recovery_handler_request('/direct/'+command.replace('_','-'),envelope,{'Origin':'https://foreign.invalid'})[0]==403
         dispatch.assert_not_called()
+        if 'confirmed' in payload:
+            assert _recovery_handler_request('/direct/'+command.replace('_','-'),dict(envelope,payload=dict(payload,confirmed=False)))[0]==403
+            dispatch.assert_not_called()
 
 
 @pytest.mark.parametrize('command,payload',[
     ('native_reboot_host',{'operation_id':'owned'}),
     ('native_reboot_host',{'operation_id':'owned','confirmed':True,'force':True}),
     ('native_verify_apply',{'operation_id':'owned','confirmed':True}),
-    ('native_leave_apply',{'operation_id':'owned','confirmed':True}),
+    ('native_leave_apply',{'operation_id':'owned','confirmed':True,'force':True}),
     ('native_apply',{'operation_id':'owned'}),
 ])
 def test_new_payload_schema_does_not_loosen_existing_recovery_or_normal_routes(command,payload):

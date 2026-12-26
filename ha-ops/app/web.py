@@ -255,7 +255,7 @@ RETIRED_GIT_COMMANDS = state_store.RETIRED_GIT_COMMANDS
 RETIRED_GIT_MESSAGE = state_store.RETIRED_GIT_MESSAGE
 
 WS_MUTATING_COMMANDS = {
-    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host",
+    "native_prepare", "native_confirm_selection", "native_preview", "native_review_save", "native_save", "native_inspect_save", "native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host", "native_stop_storage_core", "native_start_storage_core",
     "disk_usage",
     "deleted_devices_preview",
     "retained_devices_preview",
@@ -430,7 +430,7 @@ def native_snapshot(ctx, options):
         prepared = evidence.get("prepared") if isinstance(evidence.get("prepared"),dict) else {}
         return dict(confirmed=selection is not None, selection=selection, prepared=False, source=prepared.get("source"),
                     error=("Native exact Restore requires explicit recovery" if evidence.get("write_policy")=="restore" else "Native Apply requires explicit recovery") if operation.get("phase") == "recovery_required" else "",
-                    apply_operation=dict(operation_id=operation.get("command_id"),phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),app_service=(evidence.get('app_service') or {}).get('identity',{}).get('slug'),app_lifecycle=evidence.get('app_lifecycle'),storage=evidence.get('storage',False),storage_lifecycle=evidence.get('storage_lifecycle'),lifecycle=evidence.get('lifecycle'),journal=evidence.get('journal',[]),recovery_status=ctx.native_workflow.apply.storage_status(ctx,evidence) if evidence.get('storage') else ctx.native_workflow.apply.recovery_status(ctx,evidence) if evidence.get('lifecycle') else {},
+                    apply_operation=dict(operation_id=operation.get("command_id"),generation=ctx.read_state()["operation_generation"],phase=operation.get("phase"),write_phase=evidence.get("phase"),write_policy=evidence.get("write_policy","apply"),target_commit=evidence.get("target_commit"),app_service=(evidence.get('app_service') or {}).get('identity',{}).get('slug'),app_lifecycle=evidence.get('app_lifecycle'),storage=evidence.get('storage',False),storage_lifecycle=evidence.get('storage_lifecycle'),storage_rollback_receipt=evidence.get('storage_rollback_receipt'),storage_rollback_command_id=evidence.get('storage_rollback_command_id'),storage_rollback_generation=evidence.get('storage_rollback_generation'),storage_user_check=evidence.get('storage_user_check'),lifecycle=evidence.get('lifecycle'),journal=evidence.get('journal',[]),recovery_status=ctx.native_workflow.apply.storage_status(ctx,evidence) if evidence.get('storage') else ctx.native_workflow.apply.recovery_status(ctx,evidence) if evidence.get('lifecycle') else {},
                         available=operation.get("phase")=="recovery_required" and not others and not job_is_running(ctx)))
     if operation.get("command") == "native_save":
         evidence = operation.get("evidence") or {}
@@ -792,13 +792,17 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 result = workflow.apply.review(ctx, envelope_payload["selected"], selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), **display)
             elif command == "native_apply":
                 result = workflow.apply.execute(ctx,envelope_payload,command_id)
+            elif command in {'native_stop_storage_core','native_start_storage_core'}:
+                if set(envelope_payload)!={'operation_id','confirmed','lifecycle_identity'}:raise ValueError('Exact confirmed storage lifecycle payload required')
+                result=workflow.apply.storage_core(ctx,envelope_payload['operation_id'],
+                    'stop' if command=='native_stop_storage_core' else 'start',envelope_payload['confirmed'],command_id,envelope_payload['lifecycle_identity'])
             elif command in {'native_verify_apply','native_reboot_host'}:
                 required={'operation_id','confirmed'} if command=='native_reboot_host' else {'operation_id'}
                 if set(envelope_payload)!=required:raise ValueError('Exact recovery payload required')
-                result=(workflow.apply.verify(ctx,envelope_payload['operation_id']) if command=='native_verify_apply' else workflow.apply.reboot(ctx,envelope_payload['operation_id'],envelope_payload['confirmed']))
+                result=(workflow.apply.verify(ctx,envelope_payload['operation_id'],command_id) if command=='native_verify_apply' else workflow.apply.reboot(ctx,envelope_payload['operation_id'],envelope_payload['confirmed']))
             elif command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply"}:
-                if set(envelope_payload) != {"operation_id"}: raise ValueError("Exact Apply operation required")
-                result = (workflow.apply.inspect(ctx,envelope_payload["operation_id"]) if command == "native_inspect_apply" else workflow.apply.resolve(ctx,envelope_payload["operation_id"],command=="native_rollback_apply"))
+                if set(envelope_payload) != {"operation_id"} and not (command=="native_leave_apply" and set(envelope_payload)=={"operation_id","confirmed","confirmation_id"}): raise ValueError("Exact Apply operation required")
+                result = (workflow.apply.inspect(ctx,envelope_payload["operation_id"]) if command == "native_inspect_apply" else workflow.apply.resolve(ctx,envelope_payload["operation_id"],command=="native_rollback_apply",command_id,envelope_payload.get("confirmed"),envelope_payload.get("confirmation_id")))
             elif command == "native_save":
                 result = workflow.save.execute(ctx, ctx.load_options(), envelope_payload, command_id)
             elif command == "native_inspect_save":
@@ -820,7 +824,8 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             settled = (ctx.read_state().get("command_records") or {}).get(command_id) or {}
             if not (command == "native_apply" and settled.get("status") == "terminal"):
                 ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
-                    **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {})})
+                    **({key: result.get(key) for key in ("published", "commit", "message")} if command in {"native_save", "native_inspect_save"} else {}),
+                    **({key:result.get(key) for key in ("message","rolled_back","storage_tree_receipt")} if command=="native_rollback_apply" else {})})
             # Display payload belongs only to this response, never durable approval state.
             response = command_result(True, native_result=result, **_snapshot_payload(ctx))
             if command in {'native_preview', 'native_review_save', 'native_review_apply'}:
@@ -860,7 +865,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, str(error), status=409)
         finally:
             release_action_slot(ctx, locked)
-            if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host"}:
+            if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host", "native_stop_storage_core", "native_start_storage_core"}:
                 ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.
     if command in {"select_retained_device"}:
         return command_result(True, "Selection updated.", **_snapshot_payload(ctx))

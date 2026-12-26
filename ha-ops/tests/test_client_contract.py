@@ -126,13 +126,13 @@ class ClientContractTests(unittest.TestCase):
                 store = state.OperationStore(path)
                 command_id = str(uuid.uuid4())
                 payload = {"direction":"retained"} if command=="clear_preview" else {}
-                if command in {"native_leave_apply", "native_rollback_apply", "native_verify_apply", "native_reboot_host"}:
+                if command in {"native_leave_apply", "native_rollback_apply", "native_verify_apply", "native_reboot_host", "native_stop_storage_core", "native_start_storage_core"}:
                     owner = str(uuid.uuid4())
                     store.claim_command(owner, "native_apply", 0, {})
                     store.update_command(owner, "running")
                     store.update_command(owner, "terminal", {"ok": False})
                     payload = {"operation_id": owner}
-                    if command == "native_reboot_host":payload["confirmed"] = True
+                    if command in {"native_reboot_host", "native_stop_storage_core", "native_start_storage_core"}:payload["confirmed"] = True
                 store.claim_command(command_id, command, 0, payload)
                 store.update_command(command_id, "running")
                 restarted = state.OperationStore(path)
@@ -195,7 +195,7 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
  assert.equal(sent.length,0);
  n.config.apply_operation.recovery_status.rollback_blocked=false;await n.resolveApply('native_rollback_apply');assert.deepEqual(sent,[{command:'native_rollback_apply',payload:{operation_id:'owned'}}]);
  n.applyReview={storage:true,service_policy:{restart:true},source:'source',message:'Exact storage patch',attributes:[],parent_changes:[],backup_status:'fresh'};
- const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed .storage patch'));assert(rendered.includes('Core is stopped before the recovery point is captured'));
+ const rendered=n.applyTemplate(false);assert(rendered.includes('Stop Core, apply the exact reviewed .storage patch'));assert(rendered.includes('Core is stopped before the Snapshot is captured'));
  assert(!rendered.includes('restart Core once'));assert(!rendered.includes('Leave as Is'));assert(!rendered.includes('>Verify Apply<'));assert(!rendered.includes('>Reboot HA<'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

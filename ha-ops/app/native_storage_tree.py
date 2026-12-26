@@ -1,4 +1,4 @@
-"""Private stopped-Core checkpoints; never use Git for protected storage bytes."""
+"""Private stopped-Core Snapshots; never use Git for protected storage bytes."""
 import base64
 import ctypes
 import hashlib
@@ -19,7 +19,7 @@ XATTR_LIMIT = 1024 * 1024
 
 
 def storage_file_policy(name, head=b''):
-    """Shared precise database exclusion for checkpoints and patch candidates."""
+    """Shared precise database exclusion for Snapshots and patch candidates."""
     lower = os.fsdecode(name).rsplit('/', 1)[-1].lower()
     if any(lower.endswith(s) for s in ('.db', '.sqlite', '.sqlite3', '-wal', '-shm', '-journal', '.wal', '.shm', '.journal')):
         raise GitFailure('Database-like storage content is excluded')
@@ -49,7 +49,7 @@ def exchange(config_fd, private_fd, stage_name="stage"):
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
     if rename(config_fd, b'.storage', private_fd, os.fsencode(stage_name), 2):
-        raise GitFailure('Atomic storage exchange failed; checkpoint retained')
+        raise GitFailure('Atomic storage exchange failed; Snapshot retained')
 
 
 class StorageTree:
@@ -180,6 +180,7 @@ class StorageTree:
         expected = {'ownership.json', 'baseline.json', 'baseline'}
         optional=set()
         attempts=list(self.record.get('storage_abandoned') or [])
+        attempts.extend(row['stage'] for row in self.record.get('storage_completed_exchanges',[]))
         if self.record.get('storage_stage'):attempts.append(self.record['storage_stage'])
         for attempt in attempts:
             name,owner=self.stage_names(attempt);optional.update({name,owner,owner+'.tmp',self.exchange_name(attempt)})
@@ -192,7 +193,7 @@ class StorageTree:
         manifest = self._read('baseline.json')
         actual = self.inventory(self.private / 'baseline')
         if actual != manifest or actual['seal'] != self.resource.get('seal'):
-            raise GitFailure('Private storage checkpoint changed')
+            raise GitFailure('Private storage Snapshot changed')
         return actual
 
     def capacity(self, size):
@@ -339,7 +340,7 @@ class StorageTree:
                 publish('storage_tree_stage_retired')
             baseline = self.baseline()
             self.capacity(baseline['bytes']); stopped()
-            if self.record.get('storage_abandoned'):
+            if self.record.get('storage_abandoned') or self.record.get('storage_completed_exchanges'):
                 name='stage-'+secrets.token_hex(12);owner=name+'-owned.json'
             else:name,owner='stage','stage-owned.json'
             self.record['storage_stage']={'name':name,'owner':owner,'creating':True}
@@ -388,19 +389,49 @@ class StorageTree:
         publish('storage_tree_restored')
         return restored
 
-    def cleanup(self):
+    def retire_completed_exchange(self):
+        """Keep the old displaced tree sealed while a new confirmed cycle begins."""
+        if not self.record.get('storage_exchange'):return
+        self.baseline()
+        exact=self._read(self.exchange_name())
+        if seal(exact)!=self.record['storage_exchange'].get('authority'):
+            raise GitFailure('Prior storage exchange authority changed')
+        displaced=self.inventory(self.private/self.stage_names()[0])
+        if displaced!=exact.get('live'):
+            raise GitFailure('Prior displaced storage tree changed; Snapshot retained')
+        self.record.setdefault('storage_completed_exchanges',[]).append(dict(
+            stage=self.record['storage_stage'],exchange=self.record['storage_exchange'],displaced=displaced))
+        self.record.pop('storage_stage');self.record.pop('storage_exchange')
+
+    def cleanup(self,started=False):
         self.owned()
         if self.record.get('storage_abandoned'):raise GitFailure('Ambiguous old stage attempts retained for explicit inspection')
         baseline=self.baseline()
         displaced=None
         if self.record.get('storage_exchange'):
-            state,live,displaced=self.observation()
-            if state!='after':raise GitFailure('Storage cleanup requires restored terminal tree')
+            if started:
+                # Core may migrate the live tree after the exact stopped receipt.
+                # Cleanup owns only the sealed private displaced tree.
+                exact=self._read(self.exchange_name())
+                displaced=self.inventory(self.private/self.stage_names()[0])
+                if (seal(exact)!=self.record['storage_exchange'].get('authority')
+                        or exact.get('live')!=displaced or exact.get('stage')!=self.record.get('storage_restored')):
+                    raise GitFailure('Storage cleanup requires the exact durable rollback receipt')
+            else:
+                state,live,displaced=self.observation()
+                if state!='after':raise GitFailure('Storage cleanup requires restored terminal tree')
         if displaced:self._remove_tree(self.stage_names()[0],displaced['ids'])
+        retired=set()
+        for row in self.record.get('storage_completed_exchanges',[]):
+            name,owner=self.stage_names(row['stage']);exchange_name=self.exchange_name(row['stage'])
+            exact=self._read(exchange_name)
+            if seal(exact)!=row['exchange']['authority'] or self.inventory(self.private/name)!=row['displaced'] or exact.get('live')!=row['displaced']:
+                raise GitFailure('Retired storage exchange changed; private copies retained')
+            self._remove_tree(name,row['displaced']['ids']);retired.update({owner,exchange_name})
         self._remove_tree('baseline',baseline['ids'])
         with directory_at(self.config) as config, directory_at(self.private) as private:
             if identity(os.fstat(private))!=self.resource['identity']:raise GitFailure('Cleanup identity changed')
-            expected={'ownership.json','baseline.json'} | ({self.stage_names()[1]} if self.record.get('storage_stage') else set()) | ({self.exchange_name()} if self.record.get('storage_exchange') else set())
+            expected={'ownership.json','baseline.json'} | retired | ({self.stage_names()[1]} if self.record.get('storage_stage') else set()) | ({self.exchange_name()} if self.record.get('storage_exchange') else set())
             if set(os.listdir(private))!=expected:raise GitFailure('Unknown retained private child')
             for name in expected:
                 self._read(name)
@@ -413,7 +444,7 @@ def _private_errors(method):
         try:return method(*args, **kwargs)
         except GitFailure:raise
         except (OSError,ValueError,KeyError,TypeError,AttributeError):
-            raise GitFailure('Private storage operation refused; checkpoint retained for inspection') from None
+            raise GitFailure('Private storage operation refused; Snapshot retained for inspection') from None
     return guarded
 
 

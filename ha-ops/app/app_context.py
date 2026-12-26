@@ -559,6 +559,9 @@ class AppContext:
     def core_disposition(self):
         return supervisor.core_disposition(lambda method,path,payload=None:self.call_supervisor(method,path,payload,timeout=8),self.observe_supervisor)
 
+    def storage_core_stop_disposition(self):
+        return supervisor.storage_core_stop_disposition(lambda method,path,payload=None:self.call_supervisor(method,path,payload,timeout=8),self.observe_supervisor)
+
     def observe_supervisor(self,method,path,payload=None):
         return supervisor.observe_supervisor(method,path,payload,lambda command:self.run_command(command,timeout=10))
 

@@ -5,6 +5,7 @@ ownership. Native Save/Apply retain those responsibilities and acknowledgements.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import tempfile
@@ -12,7 +13,8 @@ import time
 
 from native_git import GitFailure, PATCH_DIFF_OPTIONS, PATCH_RESULT_LIMIT
 from native_preview import _observe
-from native_paths import path_bytes
+from native_paths import path_bytes, refusal
+from native_storage_tree import storage_file_policy
 
 LIMIT = 65536
 MAX_CANDIDATES = 2000
@@ -37,7 +39,7 @@ def text_bytes(value):
 
 def syntax(path, value):
     try:
-        if path.endswith('.json'):
+        if path.endswith('.json') or path.startswith('homeassistant/.storage/'):
             def pairs(items):
                 result = {}
                 for key, value in items:
@@ -54,9 +56,13 @@ def syntax(path, value):
                 if depth > 100:
                     raise ValueError('JSON nesting limit exceeded')
                 if isinstance(node, dict):
+                    for key in node:key.encode('utf8','strict')
                     pending.extend((child, depth + 1) for child in node.values())
                 elif isinstance(node, list):
                     pending.extend((child, depth + 1) for child in node)
+                elif isinstance(node,str):node.encode('utf8','strict')
+                elif isinstance(node,float) and not math.isfinite(node):
+                    raise ValueError('JSON number exceeds finite range')
         else:
             import yaml
             depth = 0
@@ -111,14 +117,21 @@ def reload_snapshot(workflow, options, generation, version, ticket, direction, p
 
 def snapshot(workflow, options, generation, version, ticket, direction, path, proof=None):
     if (direction not in {'save', 'apply'} or not isinstance(path, str)
-            or not re.fullmatch(r'homeassistant/[A-Za-z0-9_./-]+\.(?:yaml|yml|json)', path)
-            or '/.storage/' in path):
+            or not re.fullmatch(r'homeassistant/[A-Za-z0-9_./-]+', path)
+            or not (path.startswith('homeassistant/.storage/') or path.endswith(('.yaml','.yml','.json')))):
         raise GitFailure('CM6 is unavailable for this path; use whole-file review')
+    key = path_bytes(path)
+    if refusal(key) or not workflow.scope.load().selected(key):
+        raise GitFailure('CM6 path is protected or outside tracked folders')
+    if path.startswith('homeassistant/.storage/'):
+        storage_file_policy(path)
     original = workflow.display_preview(options, generation, version, ticket, direction)
     if proof is None:
         workflow.preview_file(options, generation, version, ticket, direction, path)
     display = proof if proof is not None else file_proof(original, path)
     workflow._check_display_path(display, path)
+    if not display['details'].get(path,{}).get('eligible'):
+        raise GitFailure('The current Preview did not admit this file')
     # Use Git's certified patch, which already honors core.filemode. Physical
     # chmod bits alone would incorrectly reject content-only edits when false.
     modes = re.search(r'^old mode (100644|100755)\nnew mode (100644|100755)$',
@@ -126,7 +139,6 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
     if modes and modes[1] != modes[2]:
         raise GitFailure('Git executable-mode change requires whole-file selection; CM6 text Result cannot represent it')
     tree = workflow._tree(display['binding'][0]['source'])
-    key = path_bytes(path)
     if key not in tree or tree[key][0] not in (b'100644', b'100755'):
         raise GitFailure('CM6 requires an existing regular Git file; use whole-file review')
     before = _observe(workflow.git.root, key)
@@ -134,6 +146,8 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
         raise GitFailure('CM6 requires an existing live file; use whole-file review')
     live = workflow._read_bounded_file(workflow.git.root, key, False, LIMIT)
     git = workflow.git._raw(('cat-file', 'blob', tree[key][1].decode()), blob_io_limit=LIMIT)
+    if path.startswith('homeassistant/.storage/'):
+        storage_file_policy(path, live[:16]); storage_file_policy(path, git[:16])
     try:
         H, G = live.decode('utf8', 'strict'), git.decode('utf8', 'strict')
     except UnicodeError as error:
@@ -144,7 +158,8 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
         raise GitFailure('Preview is stale; run a fresh Preview.')
     identity = hashlib.sha256(json.dumps([ticket, path, direction, binding, H, G], sort_keys=True).encode()).hexdigest()
     return dict(ok=True, capability='cm6-native-v1', identity=identity, path=path,
-                H=H, G=G, ticket=ticket, direction=direction)
+                H=H, G=G, ticket=ticket, direction=direction,
+                syntax='json' if path.startswith('homeassistant/.storage/') or path.endswith('.json') else 'yaml')
 
 
 def capture(workflow, options, generation, version, display, selected, candidates):

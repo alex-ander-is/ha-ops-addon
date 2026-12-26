@@ -228,3 +228,46 @@ One desktop Node sample with 3,001 target lines and 429 precise blocks planned
 The owned Chromium stand rendered 26 of 3,060 rows per pane (~30 ms mount and
 ~91 ms through six frames); a separate ~55 KiB insertion also stayed virtualized.
 These are individual diagnostic samples, not guarantees or mobile qualification.
+
+## Partial storage Result and explicit recovery
+
+Eligible tracked regular files beneath `homeassistant/.storage/` use the same
+single native Result editor, including extensionless filenames. Opening a file
+keeps it unchecked. Include/Exclude, manual Result edits and view-free draft
+history retain existing selection behavior. Protected credentials, private
+recovery resources, databases, unsafe filesystem nodes and files outside the
+current authenticated Preview remain unavailable. Result syntax is strict JSON
+for storage regardless of suffix; invalid syntax refuses Review without
+discarding the draft. Syntax checking does not validate component behavior.
+
+Apply binds the exact reviewed Result patch. Selected content and identity must
+still match after Core Stop; a shutdown flush requires a new Review. The private
+whole-storage Snapshot is captured only after positive stopped-Core and settled
+job observations. Result bytes and approved attributes are checked while stopped,
+including immediately before Start. Core may legitimately migrate or replace
+storage afterward. Configuration checking and Core readiness are technical gates;
+the user checks that their configuration and components work as intended.
+
+After Core is ready, an orange **Check changes** notice and **Confirm Changes**
+action retain the Snapshot and durable operation until fresh explicit acceptance.
+The confirmation explains that it finishes the operation and discards the private
+whole-storage Snapshot. Reload and App restart preserve this waiting state and
+never restore consent or replay effects. Each ready cycle has an exact durable
+confirmation identity; the dialog freezes it and expires when that identity or
+operation generation changes. Confirmation cannot settle an unknown
+lifecycle request, failed configuration check or unavailable Core readiness.
+
+A definitive Start error permits separately confirmed **Stop Core**, followed
+by explicit whole-tree **Roll Back**. Roll Back rewinds all `.storage` content
+since the Snapshot, including unselected settings and credentials, and leaves
+Core stopped. Its durable exact receipt and Snapshot survive restart. **Start
+Core** is a further confirmation that checks the restored receipt and configuration
+before one new request. After Core readiness, the same orange user-check and
+confirmation flow retains the Snapshot until the user accepts. Failed confirmed
+recovery Start retains it for another explicitly confirmed settled recovery cycle.
+Original and subsequent Stop/Start attempts retain independent command, generation,
+worker, boot, dispatch, response and observation records. Unknown requests stay
+fenced until existing qualified recovery evidence resolves their ability to execute.
+
+Historical `.storage` Restore remains a separate delivery unit and continues to
+be refused by Git History in this change.

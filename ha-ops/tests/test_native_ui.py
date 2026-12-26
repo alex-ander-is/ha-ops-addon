@@ -1572,3 +1572,91 @@ def test_unchecked_open_read_survives_uncheck_but_closed_read_cannot_replace_new
  finish(jsonResponse({ok:true,ticket:'one',intent:'save',file:validFile(b)}));await n.detailQueue;
  assert.equal(n.fileDetails.get(b).file.path,b);assert.equal(n.selectedFiles.size,0);
  """)
+
+
+def test_storage_rollback_receipt_retains_separately_confirmed_start_continuation():
+    _rollback_js("""
+ const frame=snapshot('terminal');
+ frame.state.command_records[owner].status='failed_unknown';
+ frame.state.command_records[owner].result={ok:false,message:'Original Start failed'};
+ frame.state.command_records[request].generation=1;
+ frame.state.command_records[request].result={ok:true,message:'Whole storage restored; Core remains stopped',rolled_back:true};
+ frame.state.active_operation={command:'native_apply',command_id:owner,phase:'recovery_required',evidence:{kind:'redacted'}};
+ frame.view.native.apply_operation={operation_id:owner,phase:'recovery_required',write_phase:'storage_rolled_back',storage_rollback_receipt:{core:'stopped',seal:'a'.repeat(64),entries:2,bytes:64},storage_rollback_command_id:request,storage_rollback_generation:1};
+ const receipt=nativeRollbackReceipt(frame.state,frame.view.native,{id:request,ownerId:owner});
+ assert.equal(receipt.kind,'completed');assert(receipt.settled);
+ frame.state.command_records[request].status='running';frame.state.command_records[request].result=null;
+ assert.equal(nativeRollbackReceipt(frame.state,frame.view.native,{id:request,ownerId:owner}).kind,'completed');
+ frame.state.command_records[request].status='terminal';frame.state.command_records[request].result={ok:false,message:'Interrupted owned recovery request'};
+ assert.equal(nativeRollbackReceipt(frame.state,frame.view.native,{id:request,ownerId:owner}).kind,'completed');
+ frame.state.command_records[request].result={ok:true,message:'Native operation complete',rolled_back:true};
+ for(const tamper of [s=>s.view.native.apply_operation.storage_rollback_command_id=other,s=>delete s.view.native.apply_operation.storage_rollback_receipt,s=>s.view.native.apply_operation.write_phase='storage_recovery_start_intent',s=>s.view.native.apply_operation.storage_rollback_generation=2]){
+  const changed=structuredClone(frame);tamper(changed);assert.equal(nativeRollbackReceipt(changed.state,changed.view.native,{id:request,ownerId:owner}).kind,'unknown');
+ }
+ """)
+
+
+def test_storage_recovery_summary_owns_generic_warning_and_preserves_unknown():
+    _rollback_js("""
+ const app=application(),panel=new HaOpsNativePreview();
+ app.state.active_operation={command:'native_apply',command_id:owner,phase:'recovery_required'};
+ app.view.native.apply_operation={operation_id:owner,storage:true,phase:'recovery_required',write_phase:'storage_rolled_back',storage_rollback_receipt:{core:'stopped'}};
+ assert.equal(app.nativeStorageRecoveryOwnsPanel(),true);
+ assert.match(panel.storageRecoveryMessage(app.view.native.apply_operation),/completed.*separate Start Core/);
+ assert(!panel.storageRecoveryMessage(app.view.native.apply_operation).includes('recovery_required'));
+ app.view.native.apply_operation={operation_id:owner,storage:true,phase:'recovery_required',storage_lifecycle:{start:{outcome:'unknown'}}};
+ assert.equal(app.nativeStorageRecoveryOwnsPanel(),true);
+ assert.match(panel.storageRecoveryMessage(app.view.native.apply_operation),/unconfirmed.*fenced/);
+ app.view.native.apply_operation.operation_id=other;assert.equal(app.nativeStorageRecoveryOwnsPanel(),false);
+ assert.equal(panel.storageAttemptText({outcome:'returned_error'}),'request returned an error');
+ """)
+
+
+def test_storage_manual_confirmation_uses_existing_leave_adapter_and_fresh_consent():
+    _rollback_js("""
+ const panel=new HaOpsNativePreview();panel.connection='http';panel.config={apply_operation:{operation_id:owner,available:true,storage:true,write_phase:'storage_awaiting_confirmation',generation:1,storage_user_check:{start_sequence:2,confirmation_id:'ready1'},recovery_status:{confirmation_available:true}}};
+ let sent=[];panel.runCommand=async(command,payload)=>{sent.push({command,payload});return {ok:true,native_result:{message:'Changes confirmed'}};};
+ assert.match(panel.storageRecoveryMessage(panel.config.apply_operation),/Check your changes.*Confirm Changes/);
+ panel.openStorageConfirmation();
+ await panel.resolveApply('native_leave_apply',false);assert.equal(sent.length,0);
+ await panel.resolveApply('native_leave_apply',true);assert.deepEqual(sent,[{command:'native_leave_apply',payload:{operation_id:owner,confirmation_id:'ready1',confirmed:true}}]);
+ panel.config.apply_operation.recovery_status.confirmation_available=false;
+ await panel.resolveApply('native_leave_apply',true);assert.equal(sent.length,1);
+ """)
+    source=SOURCE.read_text()
+    assert 'data-testid="storage-user-check"' in source and 'background:#ffedd5' in source
+    assert 'data-testid="native-confirm-storage-changes"' in source and 'background:#f59e0b' in source
+
+
+def test_storage_manual_dialog_context_expires_for_new_ready_identity_generation_and_reload():
+    _rollback_js("""
+ const panel=new HaOpsNativePreview();panel.connection='http';panel.config={apply_operation:{operation_id:owner,generation:1,available:true,storage:true,write_phase:'storage_awaiting_confirmation',storage_user_check:{confirmation_id:'ready1'},recovery_status:{confirmation_available:true}}};
+ let sent=[];panel.runCommand=async(...args)=>{sent.push(args);return {ok:true};};
+ panel.openStorageConfirmation();assert.equal(panel.recoveryConfirm,'native_leave_apply');
+ const old=structuredClone(panel.config);panel.config.apply_operation.storage_user_check.confirmation_id='ready2';
+ panel.updated(new Map([['config',old]]));assert.equal(panel.recoveryConfirm,null);assert.equal(panel.storageConfirmation,null);
+ await panel.resolveApply('native_leave_apply',true);assert.equal(sent.length,0);
+ panel.openStorageConfirmation();const previous=structuredClone(panel.config);panel.config.apply_operation.generation=2;
+ panel.updated(new Map([['config',previous]]));assert.equal(panel.recoveryConfirm,null);assert.equal(panel.storageConfirmation,null);
+ const reload=new HaOpsNativePreview();reload.connection='http';reload.config=panel.config;reload.runCommand=panel.runCommand;
+ await reload.resolveApply('native_leave_apply',true);assert.equal(sent.length,0);
+ """)
+
+
+def test_storage_lifecycle_dialog_binds_generation_attempt_receipt_and_requires_fresh_open():
+    _rollback_js("""
+ for(const command of ['native_stop_storage_core','native_start_storage_core']){
+  const action=command==='native_stop_storage_core'?'stop':'start',flag=action+'_available',key=action+'_identity';
+  const panel=new HaOpsNativePreview();panel.connection='http';panel.config={apply_operation:{operation_id:owner,generation:1,available:true,storage:true,recovery_status:{[flag]:true,[key]:'a'.repeat(64)}}};
+  let sent=[];panel.runCommand=async(command,payload)=>{sent.push({command,payload});return {ok:true};};
+  panel.openStorageLifecycleConfirmation(command);assert.equal(panel.recoveryConfirm,command);
+  const old=structuredClone(panel.config);panel.config.apply_operation.generation=2;
+  panel.updated(new Map([['config',old]]));assert.equal(panel.recoveryConfirm,null);assert.equal(panel.storageLifecycleConfirmation,null);
+  await panel.resolveApply(command,true);assert.equal(sent.length,0);
+  panel.openStorageLifecycleConfirmation(command);const prior=structuredClone(panel.config);panel.config.apply_operation.recovery_status[key]='b'.repeat(64);
+  panel.updated(new Map([['config',prior]]));assert.equal(panel.recoveryConfirm,null);
+  await panel.resolveApply(command,true);assert.equal(sent.length,0);
+  panel.openStorageLifecycleConfirmation(command);await panel.resolveApply(command,true);
+  assert.deepEqual(sent,[{command,payload:{operation_id:owner,lifecycle_identity:'b'.repeat(64),confirmed:true}}]);
+ }
+ """)

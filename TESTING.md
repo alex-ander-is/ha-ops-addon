@@ -1063,3 +1063,24 @@ provenance/actor ownership, exact dirty state, unchecked open/read retention,
 late-response cancellation and native candidate filtering. The foreman's normal
 App Shared MCP check supplies current desktop/mobile-emulated UX evidence before
 the additive plan/backlog update. No live HA or physical-device result is claimed.
+
+## Partial storage Result and durable lifecycle recovery
+
+Use the protected runner with fresh primary-GID scratch for affected storage and
+candidate selectors in `test_native_apply.py`. Actual Git checks exact partial
+Result bytes before Start and legitimate Core replacement afterward, with stable
+index/neighbors. Manual-confirmation cases retain the private whole-storage
+Snapshot across reload/startup, refuse unknown lifecycle/configuration/readiness
+failures, then consume one fresh confirmed acceptance and retire the Snapshot.
+Repeated recovery Start/Stop/Roll Back cases preserve independent attempts and use
+the same manual user-check completion after technical readiness.
+
+`test_storage_recovery_direct_routes_keep_exact_envelopes_and_authentication` in
+`test_server.py` uses the real protected direct handler for exact confirmed
+payloads, Origin and CSRF rejection. Receipt tests join real public state/native
+projection to the production frontend selector; private operation evidence stays
+redacted. Existing interrupted-exchange and private ownership regressions remain
+applicable. Native History storage refusal remains selected as an adjacent guard.
+Actual normal-App desktop/narrow rendering and isolated Linux whole-tree metadata
+proof are separate evidence. The user explicitly checks configuration and
+component behavior before confirmation.

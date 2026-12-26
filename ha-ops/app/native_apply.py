@@ -199,7 +199,8 @@ class NativeApply:
         if not self._binding_matches(ctx,record,recovery):
             raise GitFailure('Apply mount binding changed; retain recovery evidence')
         for key in ('created_parents','rollback_parents'):
-            if recovery and (record.get('storage_tree') or {}).get('ready'):continue
+            if ((recovery or (record.get('storage_lifecycle') or {}).get('start',{}).get('outcome')=='returned_success')
+                    and (record.get('storage_tree') or {}).get('ready')):continue
             owned=record.get(key,{})
             for path,value in self._parent_states(owned).items():
                 if path in record.get('removed_parents',[]):continue
@@ -338,6 +339,8 @@ class NativeApply:
             if not storage and not app and service_policy['restart'] and not path.endswith(('.yaml','.yml')):raise GitFailure('Core restart is qualified only for ordinary reviewed YAML Apply')
         tree=self.w._tree(prepared['source']);patches=[];patch_paths=[];attributes=[];parent_targets={};target_bytes=0
         file_metadata_required=False
+        if storage:
+            for path in selected:storage_file_policy(path)
         current=self._capture(selected)
         for path in sorted(selected):
             row=rows[path];target=row['metadata']['before']
@@ -422,6 +425,7 @@ class NativeApply:
         record=dict(candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],snapshot=c['snapshot']) for p,c in candidate_values.items()},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
+        if storage:self._storage_projection(record,current,patch)
         payload = dict(candidate_noops=[p for p,c in candidate_values.items() if c['raw']==c['snapshot']['H'].encode()],candidate_paths=list(candidate_values),review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
                     app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
         if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
@@ -554,17 +558,31 @@ class NativeApply:
                 self.w._read_file(self.w.data,b'selection.json'),self.w._index_snapshot(),refs,
                 json.dumps(ctx.load_options(),sort_keys=True),ctx.addon_version(),ctx.host_boot_id())
 
-    def _core_boundary(self,ctx,record,expected,recovery=False,check=None,same_boot=False):
+    def _core_boundary(self,ctx,record,expected,recovery=False,check=None,same_boot=False,storage_stop=False):
         before=self._boundary_inputs(ctx,record,recovery)
         self._guard(ctx,record,recovery)
         if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final lifecycle guard')
         if check:check()
-        disposition=ctx.core_disposition()
-        # Jobs is the final remote observation; everything afterward is local authority and tree readback.
-        if record.get('storage') and getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)():raise GitFailure('A Core lifecycle job is in flight or unknown; storage effects are fenced')
+        # Retain the Core/jobs observation and refresh Core after the blocking
+        # jobs read. Neither a stale stopped result nor already-observed job debt
+        # can authorize the effect. All following checks are local.
+        observe=ctx.storage_core_stop_disposition if storage_stop else ctx.core_disposition
+        if record.get('storage'):
+            first=observe()
+            if (expected=='unavailable' and first=='running') or (expected!='unavailable' and first!=expected):
+                raise GitFailure('Core disposition changed at lifecycle boundary; recovery retained')
+            if getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)():raise GitFailure('A Core lifecycle job is in flight or unknown; storage effects are fenced')
+        disposition=observe()
         if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final Core observation')
         if check:check()
         if (record.get('storage_tree') or {}).get('ready'):StorageTree(ctx,record).baseline()
+        if record.get('storage'):
+            channel=getattr(ctx,'direct_channel',None)
+            worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+            if (channel is None or getattr(self,'storage_channel',())[:2]!=(record['operation_id'],worker) or self.storage_channel[2] is not channel
+                    or ctx.host_boot_id()!=record.get('storage_command_boot_id')):raise GitFailure('Storage command boot or recovery channel changed')
+            channel.storage_ready()
+            if getattr(ctx,'direct_channel',None) is not channel:raise GitFailure('Protected recovery channel changed')
         if self._boundary_inputs(ctx,record,recovery)!=before:raise GitFailure('Apply authority changed during final local readback')
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
         if ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)!=before[0]:raise GitFailure('Apply owner changed after final selected readback')
@@ -820,29 +838,120 @@ class NativeApply:
                 finally:os.close(fd)
         self._phase(ctx,record,record['phase'])
 
-    def _storage_outcome(self,ctx,record,action,outcome,status=None):
-        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['generation'])
-        if (operation.get('evidence') or {}).get('storage_lifecycle')!=record.get('storage_lifecycle'):raise GitFailure('Storage lifecycle owner changed')
-        record['storage_lifecycle'][action].update(outcome=outcome,http_status=status)
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+    def _storage_bind(self,ctx,record,recovery=False):
+        boot=ctx.host_boot_id();channel=getattr(ctx,'direct_channel',None)
+        if not valid_boot_id(boot) or channel is None:raise GitFailure('Protected recovery channel and host boot required')
+        channel.storage_ready()
+        if ctx.host_boot_id()!=boot or getattr(ctx,'direct_channel',None) is not channel:raise GitFailure('Storage command authority changed')
+        record['storage_command_boot_id']=boot
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        self.storage_channel=(record['operation_id'],worker,channel)
 
-    def _storage_action(self,ctx,record,action,check):
-        if record['storage_lifecycle'].get(action):raise GitFailure('Storage lifecycle request is already consumed')
-        record['storage_lifecycle'][action]={'outcome':'unknown','dispatch_at':datetime.now(timezone.utc).isoformat()}
+    def _await_user_confirmation(self,ctx,record,recovery=False):
+        self._core_boundary(ctx,record,'running',recovery)
+        if self._storage_uncertain(ctx,record):raise GitFailure('Unknown lifecycle cannot enter manual confirmation')
+        start=max(((record.get('storage_lifecycle') or {}).get('start') or {},self._storage_latest(record,'recovery_start')),key=lambda row:row.get('sequence',0))
+        if start.get('outcome')!='returned_success':raise GitFailure('Successful Start and Core readiness required')
+        owner=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+        if (owner.get('evidence') or {}).get('storage_lifecycle')!=record['storage_lifecycle']:raise GitFailure('Storage lifecycle changed before user-check publication')
+        record['storage_lifecycle']['configuration_verified']=True
+        record['storage_user_check']=dict(confirmation_id=secrets.token_urlsafe(24),start_sequence=start['sequence'],ready_at=datetime.now(timezone.utc).isoformat(),
+            boot_id=ctx.host_boot_id(),rolled_back=bool(record.get('storage_restored')))
+        self._phase(ctx,record,'storage_awaiting_confirmation',recovery)
+        # The existing command journal settles transport, while its operation
+        # retains the Snapshot and requires a fresh explicit user decision.
+        ctx.update_command(record['operation_id'],'terminal',dict(ok=True,awaiting_user_confirmation=True,
+            message='Core is ready. Check your changes, then Confirm Changes to discard the Snapshot.'))
+
+    def _complete_user_confirmation(self,ctx,record,command_id,message,final_guard,proof=None):
+        final_guard()
+        confirmation=dict(command_id=command_id,generation=record['recovery_generation'],
+            operation_id=record['operation_id'],at=datetime.now(timezone.utc).isoformat())
+        if proof is not None:
+            proof=dict(proof,user_confirmation=confirmation)
+            return self._storage_terminal(ctx,record,proof,record['recovery_generation'])
+        record['user_confirmation']=confirmation
+        self._finish(ctx,record,message,True)
+        return dict(message=message)
+
+    def _storage_accept(self,ctx,record,confirmed,command_id,confirmation_id):
+        if confirmed is not True:raise GitFailure('Explicit confirmation that changes were checked is required')
+        self._storage_bind(ctx,record,True)
+        check=record.get('storage_user_check') or {};lifecycle=record.get('storage_lifecycle') or {}
+        start=max((lifecycle.get('start') or {},self._storage_latest(record,'recovery_start')),key=lambda row:row.get('sequence',0))
+        if (not isinstance(confirmation_id,str) or confirmation_id!=check.get('confirmation_id')
+                or record.get('phase')!='storage_awaiting_confirmation' or not lifecycle.get('configuration_verified')
+                or start.get('outcome')!='returned_success' or check.get('start_sequence')!=start.get('sequence')
+                or self._storage_uncertain(ctx,record)):raise GitFailure('Changes are not eligible for manual confirmation')
+        proof=dict(ok=True,message='Changes confirmed by the user',storage_lifecycle=lifecycle,
+            confirmed_start_sequence=start['sequence'],confirmed_ready_id=confirmation_id,rolled_back=check.get('rolled_back',False))
+        if record.get('storage_rollback_receipt'):proof['storage_tree_receipt']=record['storage_rollback_receipt']
+        def final_guard():
+            def current():
+                owner=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],record['recovery_generation'])
+                evidence=owner.get('evidence') or {}
+                if any(evidence.get(key)!=record.get(key) for key in ('phase','storage_lifecycle','storage_user_check')):
+                    raise GitFailure('Manual confirmation evidence changed; Snapshot retained')
+            current();self._core_boundary(ctx,record,'running',True);current()
+        proof=self._complete_user_confirmation(ctx,record,command_id,proof['message'],final_guard,proof)
+        return dict(message=proof['message'],confirmed=True)
+
+    def _storage_latest(self,record,action):
+        attempts=[value for key,value in (record.get('storage_lifecycle') or {}).items()
+                  if (key==action or key.startswith(action+'_')) and isinstance(value,dict) and 'outcome' in value]
+        return max(attempts,key=lambda value:value.get('sequence',0),default={})
+
+    def _storage_sequence(self,record):
+        return max((value.get('sequence',0) for value in (record.get('storage_lifecycle') or {}).values()
+                    if isinstance(value,dict) and 'outcome' in value),default=0)
+
+    def _storage_outcome(self,ctx,record,action,outcome,status=None,recovery=False):
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        if (operation.get('evidence') or {}).get('storage_lifecycle')!=record.get('storage_lifecycle'):raise GitFailure('Storage lifecycle owner changed')
+        record['storage_lifecycle'][action].update(outcome=outcome,http_status=status,response_at=datetime.now(timezone.utc).isoformat())
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+
+    def _storage_observation(self,ctx,record,action,core,recovery=False):
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        owner=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
+        if (owner.get('evidence') or {}).get('storage_lifecycle')!=record['storage_lifecycle']:raise GitFailure('Storage observation owner changed')
+        attempt=self._storage_latest(record,('recovery_' if recovery else '')+action)
+        attempt['post_observation']=dict(core=core,jobs='settled',at=datetime.now(timezone.utc).isoformat())
+        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+
+    def _storage_action(self,ctx,record,action,check,recovery=False,command_id=None):
+        slot=('recovery_' if recovery else '')+action
+        if recovery:
+            number=1+sum(key==slot or key.startswith(slot+'_') for key in record['storage_lifecycle'])
+            if number>1:slot+='_'+str(number)
+        elif record['storage_lifecycle'].get(slot):raise GitFailure('Storage lifecycle request is already consumed')
+        boot=ctx.host_boot_id();channel=getattr(ctx,'direct_channel',None)
+        if not valid_boot_id(boot) or channel is None:raise GitFailure('Protected recovery channel and host boot required')
+        worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
+        def authority():
+            check()
+            if ctx.host_boot_id()!=boot or getattr(ctx,'direct_channel',None) is not channel:raise GitFailure('Storage lifecycle authority changed')
+            channel.storage_ready()
+            if ctx.host_boot_id()!=boot or getattr(ctx,'direct_channel',None) is not channel:raise GitFailure('Storage lifecycle authority changed')
+        record['storage_lifecycle'][slot]=dict(outcome='unknown',dispatch_at=datetime.now(timezone.utc).isoformat(),
+            command_id=command_id or record['operation_id'],generation=worker,boot_id=boot,worker_token=ctx.lifecycle_worker_token,sequence=self._storage_sequence(record)+1)
         try:
-            self._phase(ctx,record,'storage_'+action+'_intent')
-            self._core_boundary(ctx,record,'running' if action=='stop' else 'stopped',check=check)
-            if action == 'stop':
-                self._warn_live_write(ctx, record)
-                self._core_boundary(ctx, record, 'running', check=check)
+            self._phase(ctx,record,'storage_'+slot+'_intent',recovery)
+            expected=ctx.storage_core_stop_disposition() if recovery and action=='stop' else 'running' if action=='stop' else 'stopped'
+            if expected not in ({'running','stopped','starting'} if recovery and action=='stop' else {'running','stopped'}):raise GitFailure('Core disposition is unknown')
+            self._core_boundary(ctx,record,expected,recovery,authority,storage_stop=recovery and action=='stop')
+            if action=='stop' and not recovery:
+                self._warn_live_write(ctx,record)
+                self._core_boundary(ctx,record,expected,recovery,authority)
         except Exception:
-            try:self._storage_outcome(ctx,record,action,'never_sent')
+            try:self._storage_outcome(ctx,record,slot,'never_sent',recovery=recovery)
             except Exception:pass
             raise
         try:(ctx.native_storage_stop if action=='stop' else ctx.native_storage_start)()
         except supervisor.CoreLifecycleReturnedError as error:
-            self._storage_outcome(ctx,record,action,'returned_error',error.status);raise
-        self._storage_outcome(ctx,record,action,'returned_success',200)
+            self._storage_outcome(ctx,record,slot,'returned_error',error.status,recovery);raise
+        self._storage_outcome(ctx,record,slot,'returned_success',200,recovery)
 
     def _execute_storage(self,ctx,record,review,payload):
         current=self._storage_readback(record);self._guard(ctx,record)
@@ -855,6 +964,7 @@ class NativeApply:
         channel=getattr(ctx,'direct_channel',None)
         if channel is None:raise GitFailure('Open the protected recovery browser before storage Apply')
         channel.storage_ready()
+        self._storage_bind(ctx,record)
         record['storage_lifecycle']={'boot_id':boot,'worker_token':ctx.lifecycle_worker_token,'configuration_verified':False}
         def prestop():
             self._storage_readback(record)
@@ -864,6 +974,7 @@ class NativeApply:
         self._storage_action(ctx,record,'stop',prestop)
         self._phase(ctx,record,'storage_stopped')
         self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record))
+        self._storage_observation(ctx,record,'stop','stopped')
         current=self._storage_readback(record);parents=self._parent_states(record['storage_parents'])
         self._phase(ctx,record,'snapshotting')
         StorageTree(ctx,record).capture(lambda phase:self._phase(ctx,record,phase),lambda:self._core_boundary(ctx,record,'stopped',check=lambda:self._storage_readback(record)))
@@ -896,16 +1007,30 @@ class NativeApply:
         ctx.do_core_check();self._core_boundary(ctx,record,'stopped',check=lambda:self._expect_output(record))
         self._phase(ctx,record,'storage_before_start')
         self._storage_action(ctx,record,'start',lambda:self._expect_output(record))
-        self._core_boundary(ctx,record,'running',check=lambda:self._expect_output(record))
+        self.strict=None
+        self._core_boundary(ctx,record,'running')
+        self._storage_observation(ctx,record,'start','running')
         self._finish(ctx,record,'Reviewed .storage patch applied; Core started and ready')
-        return dict(message='Reviewed .storage patch applied; Core started and ready',applied=True)
+        return dict(message='Core is ready. Check your changes, then Confirm Changes to discard the Snapshot.',applied=True,awaiting_user_confirmation=True)
+
+    def _storage_uncertain(self,ctx,record):
+        lifecycle=record.get('storage_lifecycle') or {};boot=ctx.host_boot_id()
+        for name,attempt in lifecycle.items():
+            if not isinstance(attempt,dict) or 'outcome' not in attempt:continue
+            if not attempt or attempt.get('outcome') in {'never_sent','returned_success','returned_error'}:continue
+            original=attempt.get('boot_id',lifecycle.get('boot_id'))
+            if not (valid_boot_id(original) and valid_boot_id(boot) and original!=boot):return True
+        return False
 
     def _storage_rollback_allowed(self,ctx,record):
-        lifecycle=record.get('storage_lifecycle') or {};start=lifecycle.get('start') or {}
+        lifecycle=record.get('storage_lifecycle') or {}
+        start=max((lifecycle.get('start') or {},self._storage_latest(record,'recovery_start')),key=lambda row:row.get('sequence',0))
+        stop=self._storage_latest(record,'recovery_stop')
+        if self._storage_uncertain(ctx,record):raise GitFailure('Storage lifecycle may still execute on this boot; recovery remains fenced')
         if (lifecycle.get('stop') or {}).get('outcome')!='returned_success':raise GitFailure('Storage rollback requires a durably known completed Stop')
-        original=lifecycle.get('boot_id');boot=ctx.host_boot_id()
-        new_boot=valid_boot_id(original) and valid_boot_id(boot) and original!=boot
-        if start and start.get('outcome') not in {'never_sent','returned_success'} and not new_boot:raise GitFailure('Storage Start may still execute on this host boot; rollback remains fenced')
+        if start and start.get('outcome')!='never_sent' and not (stop.get('outcome')=='returned_success' and stop.get('sequence',0)>start.get('sequence',0)):
+            original=lifecycle.get('boot_id');boot=ctx.host_boot_id()
+            if not (valid_boot_id(original) and valid_boot_id(boot) and original!=boot):raise GitFailure('Confirm Stop Core before Roll Back after a Start attempt')
         if getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)():raise GitFailure('A Core lifecycle job is in flight or unknown; storage recovery remains fenced')
 
     def _storage_no_write(self,record):
@@ -914,19 +1039,69 @@ class NativeApply:
                 and record.get('phase') in {'storage_stop_intent','storage_stopped','snapshotting','storage_tree_create_intent','storage_tree_capturing'}
                 and not (record.get('storage_lifecycle') or {}).get('start'))
 
+    def _storage_lifecycle_identity(self,ctx,record,action):
+        value=[record['operation_id'],ctx.read_state()['operation_generation'],action,record.get('phase'),
+               record.get('storage_lifecycle'),record.get('storage_rollback_receipt'),
+               record.get('storage_rollback_command_id'),record.get('storage_rollback_generation'),
+               (record.get('storage_tree') or {}).get('identity'),(record.get('storage_tree') or {}).get('seal')]
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
     def storage_status(self,ctx,record):
         lifecycle=record.get('storage_lifecycle') or {};stop=lifecycle.get('stop') or {};start=lifecycle.get('start') or {}
-        key=(record.get('operation_id'),ctx.read_state()['operation_generation'],record.get('phase'),stop.get('outcome'),start.get('outcome'))
+        key=(record.get('operation_id'),ctx.read_state()['operation_generation'],record.get('phase'),json.dumps(lifecycle,sort_keys=True))
         cache=getattr(self,'_storage_status_cache',None)
         if not cache or cache[0]!=key or time.monotonic()-cache[1]>3:
-            cache=(key,time.monotonic(),ctx.core_disposition(),getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)(),ctx.host_boot_id());self._storage_status_cache=cache
-        _,_,core,inflight,boot=cache;original=lifecycle.get('boot_id')
-        new_boot=valid_boot_id(original) and valid_boot_id(boot) and original!=boot
-        pending_start=bool(start and start.get('outcome') not in {'never_sent','returned_success'} and not new_boot)
-        if record.get('snapshot') or (record.get('storage_tree') or {}).get('ready'):safe=stop.get('outcome')=='returned_success' and core=='stopped' and not pending_start and not inflight
-        else:safe=self._storage_no_write(record) and ((stop.get('outcome')=='returned_success' and core=='stopped') or stop.get('outcome')=='never_sent' and core in {'running','stopped'}) and not inflight
-        reason=('Storage Start may still execute on this boot; recovery writes remain blocked.' if pending_start else 'Storage recovery requires a settled Stop/no-write record, a positively safe Core disposition and no known in-flight lifecycle job.')
-        return dict(core=core,rollback_blocked=not safe,reason='' if safe else reason,verify_available=False,reboot_available=False)
+            cache=(key,time.monotonic(),ctx.core_disposition(),getattr(ctx,'storage_lifecycle_remote_inflight',ctx.lifecycle_remote_inflight)(),ctx.host_boot_id(),ctx.storage_core_stop_disposition());self._storage_status_cache=cache
+        _,_,core,inflight,boot,stop_core=cache
+        uncertain=self._storage_uncertain(ctx,record)
+        new_boot=valid_boot_id(lifecycle.get('boot_id')) and valid_boot_id(boot) and lifecycle['boot_id']!=boot
+        latest_start=max((start,self._storage_latest(record,'recovery_start')),key=lambda row:row.get('sequence',0))
+        latest_stop=self._storage_latest(record,'recovery_stop')
+        stopped=(stop.get('outcome')=='returned_success' and (not start or start.get('outcome')=='never_sent' or new_boot)
+                 or latest_stop.get('outcome')=='returned_success' and latest_stop.get('sequence',0)>latest_start.get('sequence',0))
+        restored=bool(record.get('storage_restored'))
+        if record.get('snapshot') or (record.get('storage_tree') or {}).get('ready'):safe=stopped and core=='stopped' and not uncertain and not inflight and not restored
+        else:safe=self._storage_no_write(record) and ((stop.get('outcome')=='returned_success' and core=='stopped') or stop.get('outcome')=='never_sent' and core in {'running','stopped'}) and not inflight and not uncertain
+        stop_available=bool((record.get('storage_tree') or {}).get('ready') and latest_start and latest_start.get('outcome')!='never_sent' and not (latest_stop.get('outcome')=='returned_success' and latest_stop.get('sequence',0)>latest_start.get('sequence',0)) and not uncertain and not inflight and stop_core in {'running','stopped','starting'})
+        confirmation_available=bool(record.get('phase')=='storage_awaiting_confirmation' and (record.get('storage_user_check') or {}).get('start_sequence')==latest_start.get('sequence') and lifecycle.get('configuration_verified') and latest_start.get('outcome')=='returned_success' and core=='running' and not uncertain and not inflight)
+        start_available=restored and core=='stopped' and not uncertain and not inflight and (latest_start.get('sequence',0)<=record.get('storage_rollback_sequence',0) or latest_start.get('outcome')=='never_sent')
+        reason=('Check that your changes work, then Confirm Changes to discard the Snapshot.' if confirmation_available else 'Storage lifecycle outcome is unknown on this host boot; no lifecycle or rollback request is permitted.' if uncertain else
+                'Whole storage is restored; confirm Start Core separately.' if restored else
+                'Confirm Stop Core before Roll Back.' if stop_available else
+                'Recovery requires positively stopped Core and settled lifecycle jobs.' if not safe else '')
+        return dict(core=core,stop_identity=self._storage_lifecycle_identity(ctx,record,'stop'),start_identity=self._storage_lifecycle_identity(ctx,record,'start'),confirmation_available=confirmation_available,rollback_blocked=not safe,reason=reason,stop_available=stop_available,start_available=start_available,verify_available=False,reboot_available=False)
+
+    def storage_core(self,ctx,operation_id,action,confirmed,command_id,lifecycle_identity):
+        if confirmed is not True or action not in {'stop','start'}:raise GitFailure('Explicit storage lifecycle confirmation required')
+        record=self._recovery(ctx,operation_id)
+        if not record.get('storage_tree'):raise GitFailure('Operation-scoped whole-storage recovery required')
+        if lifecycle_identity!=self._storage_lifecycle_identity(ctx,record,action):raise GitFailure('Lifecycle confirmation changed; reopen the current action')
+        self._storage_bind(ctx,record,True)
+        if self._storage_uncertain(ctx,record):raise GitFailure('Unknown lifecycle attempt remains fenced')
+        lifecycle=record.get('storage_lifecycle') or {}
+        if action=='stop':
+            start=max((lifecycle.get('start') or {},self._storage_latest(record,'recovery_start')),key=lambda row:row.get('sequence',0))
+            stop=self._storage_latest(record,'recovery_stop')
+            if not start or start.get('outcome')=='never_sent' or stop.get('outcome')=='returned_success' and stop.get('sequence',0)>start.get('sequence',0):raise GitFailure('No fresh Stop Core recovery attempt is available')
+            record.pop('storage_restored',None);record.pop('storage_rollback_receipt',None);record.pop('storage_user_check',None)
+            self._storage_action(ctx,record,'stop',lambda:None,True,command_id)
+            self._core_boundary(ctx,record,'stopped',True)
+            self._storage_observation(ctx,record,'stop','stopped',True)
+            StorageTree(ctx,record).retire_completed_exchange()
+            self._phase(ctx,record,'storage_recovery_stopped',True)
+            return dict(message='Core stopped; inspect and confirm whole-storage Roll Back separately')
+        if not record.get('storage_restored') or (self._storage_latest(record,'recovery_start').get('sequence',0)>record.get('storage_rollback_sequence',0) and self._storage_latest(record,'recovery_start').get('outcome')!='never_sent'):raise GitFailure('Exact stopped Roll Back receipt required for Start Core')
+        tree=StorageTree(ctx,record)
+        def restored():
+            if tree.observation()[0]!='after' or tree.inventory(tree.config/'.storage')!=record['storage_restored']:raise GitFailure('Restored storage receipt changed; Start refused')
+        self._core_boundary(ctx,record,'stopped',True,restored)
+        ctx.do_core_check();self._core_boundary(ctx,record,'stopped',True,restored)
+        self._storage_action(ctx,record,'start',restored,True,command_id)
+        self._core_boundary(ctx,record,'running',True)
+        self._storage_observation(ctx,record,'start','running',True)
+        self._await_user_confirmation(ctx,record,True)
+        return dict(message='Core is ready after Roll Back. Check your changes, then Confirm Changes to discard the Snapshot.',
+                    rolled_back=True,started=True,awaiting_user_confirmation=True)
 
     def _storage_pending(self,ctx,operation_id):
         operation=ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
@@ -1215,7 +1390,7 @@ class NativeApply:
         if operation.get('command_id')==operation_id and record.get('operation_id')==operation_id and record.get('storage_tree'):
             record=dict(record,recovery_generation=ctx.read_state()['operation_generation'],recovery_version=ctx.addon_version())
             self._guard(ctx,record,True)
-            if not record['storage_tree'].get('ready'):raise GitFailure('Private storage capture interrupted before ready; no live write authorized. Preserve partial checkpoint for inspection')
+            if not record['storage_tree'].get('ready'):raise GitFailure('Private storage capture interrupted before ready; no live write authorized. Preserve partial Snapshot for inspection')
             StorageTree(ctx,record).baseline()
             self._guard(ctx,record,True)
             return record
@@ -1398,7 +1573,7 @@ class NativeApply:
         record['reboot'].update(outcome=outcome,http_status=status)
         ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
 
-    def verify(self,ctx,operation_id):
+    def verify(self,ctx,operation_id,command_id=None):
         record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
         reboot=record.get('reboot') or {}
         if reboot and reboot.get('outcome') not in {'returned_error','never_sent'}:
@@ -1420,7 +1595,9 @@ class NativeApply:
         record['lifecycle'].update(configuration_verified=True,restart_count_verified=False,late_effect_possible=late_possible)
         message='Current configuration verified. Restart outcome/count remains unknown.'
         message+=(' A late same-boot restart cannot be ruled out.' if late_possible else ' A verified new host boot ended the original host request.')
-        self._finish(ctx,record,message,True)
+        def final_guard():
+            self._lifecycle_recovery_guard(ctx,record);self._expect_output(record)
+        self._complete_user_confirmation(ctx,record,command_id,message,final_guard)
         return dict(message=message,configuration_verified=True,restart_count_verified=False)
 
     def inspect(self,ctx,operation_id):
@@ -1428,7 +1605,7 @@ class NativeApply:
         pending=self._storage_pending(ctx,operation_id)
         if pending is not None:
             status=self.storage_status(ctx,pending)
-            return dict(message='Storage lifecycle inspected; no live-write intent recorded. Explicit Roll Back closes this no-write operation without starting Core. Any partial private checkpoint is retained for inspection.',operation_id=operation_id,rollback_available=not status['rollback_blocked'],reason=status['reason'])
+            return dict(message='Storage lifecycle inspected; no live-write intent recorded. Explicit Roll Back closes this no-write operation without starting Core. Any partial private Snapshot is retained for inspection.',operation_id=operation_id,rollback_available=not status['rollback_blocked'],reason=status['reason'])
         if self._unstarted(ctx,operation_id):return dict(message='Apply interrupted before live write intent; unchanged prepared index verified',rollback_available=True,unstarted=True)
         record=self._recovery(ctx,operation_id)
         if record.get('app_service'):
@@ -1438,8 +1615,8 @@ class NativeApply:
         if record.get('storage_tree'):
             status=self.storage_status(ctx,record);available=not status['rollback_blocked'];reason=status['reason']
             try:outcome,live,stage=StorageTree(ctx,record).observation()
-            except (GitFailure,OSError,ValueError) as error:available=False;reason='Private storage readback refused; checkpoint retained';outcome='unknown'
-            return dict(message='Roll Back rewinds ALL .storage changes since the stopped checkpoint, including credentials and integration settings. Core remains stopped. Private copies can be included in whole-config backups.',operation_id=operation_id,rollback_available=available,reason=reason,recovery_status=status,storage_tree_outcome=outcome,storage_entries=record['storage_tree']['entries'],storage_bytes=record['storage_tree']['bytes'])
+            except (GitFailure,OSError,ValueError) as error:available=False;reason='Private storage readback refused; Snapshot retained';outcome='unknown'
+            return dict(message='Roll Back rewinds ALL .storage changes since the stopped Snapshot, including credentials and integration settings. Core remains stopped. Private copies can be included in whole-config backups.',operation_id=operation_id,rollback_available=available,reason=reason,recovery_status=status,storage_tree_outcome=outcome,storage_entries=record['storage_tree']['entries'],storage_bytes=record['storage_tree']['bytes'])
         try:
             current,before,parents,captured=self._recovery_inputs(ctx,record);available=True;reason=''
         except GitFailure as error:
@@ -1453,10 +1630,11 @@ class NativeApply:
         if status.get('rollback_blocked'):available=False;reason='Original restart may still execute on this host boot. Verify current configuration when Core is ready, or wait and explicitly reboot HA.'
         return dict(recovery_status=status,message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
 
-    def resolve(self,ctx,operation_id,rollback):
+    def resolve(self,ctx,operation_id,rollback,command_id=None,confirmed=None,confirmation_id=None):
         self.clear_review()
         pending=self._storage_pending(ctx,operation_id)
         if pending is not None:
+            self._storage_bind(ctx,pending,True)
             outcome=(pending.get('storage_lifecycle',{}).get('stop') or {}).get('outcome')
             if not rollback or outcome not in {'returned_success','never_sent'} or not self._storage_no_write(pending):raise GitFailure('Uncertain storage lifecycle cannot be abandoned')
             disposition='stopped' if outcome=='returned_success' else ctx.core_disposition()
@@ -1483,9 +1661,11 @@ class NativeApply:
             if not rollback:raise GitFailure('App lifecycle cannot be left as is')
             return self._resolve_app(ctx,record)
         if record.get('storage_tree'):
-            if not rollback:raise GitFailure('Storage lifecycle cannot be left as is')
+            if not rollback:return self._storage_accept(ctx,record,confirmed,command_id,confirmation_id)
+            record['storage_rollback_command_id']=command_id
             return self._resolve_storage_tree(ctx,record)
         if record.get('storage'):
+            self._storage_bind(ctx,record,True)
             if not rollback:raise GitFailure('Storage lifecycle cannot be left as is')
             self._storage_rollback_allowed(ctx,record)
         if self._unsettled_restart(record):
@@ -1555,19 +1735,20 @@ class NativeApply:
 
     def _storage_terminal(self,ctx,record,proof,worker):
         original=proof['message']
-        proof=dict(proof,message=original+'. Private checkpoint cleanup pending; protected copies may remain.',private_checkpoint=dict(name=record['storage_tree']['name'],identity=record['storage_tree']['identity'],cleanup='pending'))
+        proof=dict(proof,message=original+'. Private Snapshot cleanup pending; protected copies may remain.',private_checkpoint=dict(name=record['storage_tree']['name'],identity=record['storage_tree']['identity'],cleanup='pending'))
         if record.get('live_write_warning'):proof['live_write_warning']=record['live_write_warning']
         ctx.operation_store.complete_native_apply_operation(record['operation_id'],record['generation'],proof,worker)
         try:
-            StorageTree(ctx,record).cleanup()
-            settled=dict(proof,message=original,private_checkpoint=dict(proof['private_checkpoint'],cleanup='removed'))
+            StorageTree(ctx,record).cleanup(started=(record.get('storage_lifecycle') or {}).get('configuration_verified') is True)
+            settled=dict(proof,message=original+'; Snapshot discarded',private_checkpoint=dict(proof['private_checkpoint'],cleanup='removed'))
         except Exception:
-            settled=dict(proof,message=original+'. Private checkpoint cleanup incomplete; protected copies retained for explicit inspection.',private_checkpoint=dict(proof['private_checkpoint'],cleanup='retained'))
+            settled=dict(proof,message=original+'. Private Snapshot cleanup incomplete; protected copies retained for explicit inspection.',private_checkpoint=dict(proof['private_checkpoint'],cleanup='retained'))
         ctx.operation_store.update_command(record['operation_id'],'terminal',settled)
         return settled
 
     def _resolve_storage_tree(self,ctx,record):
         self.strict=None
+        self._storage_bind(ctx,record,True)
         tree=StorageTree(ctx,record);authority={}
         def stopped():
             self._storage_rollback_allowed(ctx,record)
@@ -1583,16 +1764,18 @@ class NativeApply:
         self.checkpoint('storage_tree_before_terminal')
         self._core_boundary(ctx,record,'stopped',True,readback)
         proof=dict(ok=True,message='Whole .storage restored exactly; Core remains stopped',rolled_back=True,storage_tree_receipt=dict(seal=restored['seal'],entries=restored['entries'],bytes=restored['bytes'],live_identity=restored['ids']['.'],core='stopped'),storage_tree_seal=record['storage_tree']['seal'],storage_lifecycle=record['storage_lifecycle'],journal=record.get('journal',[]))
-        proof=self._storage_terminal(ctx,record,proof,record['recovery_generation'])
-        return dict(message=proof['message'],rolled_back=True)
+        record['storage_restored']=restored
+        record['storage_rollback_sequence']=self._storage_sequence(record)
+        record['storage_rollback_generation']=record['recovery_generation']
+        record.setdefault('storage_rollback_receipts',[]).append(dict(proof['storage_tree_receipt'],sequence=record['storage_rollback_sequence']))
+        record['storage_rollback_receipt']=proof['storage_tree_receipt']
+        self._phase(ctx,record,'storage_rolled_back',True)
+        return dict(message=proof['message']+'; private Snapshot retained; confirm Start Core separately',rolled_back=True,storage_tree_receipt=proof['storage_tree_receipt'])
 
     def _finish(self,ctx,record,message,recovery=False):
         if record.get('storage_tree'):
-            self._core_boundary(ctx,record,'running',False,lambda:self._expect_output(record))
             StorageTree(ctx,record).baseline()
-            record['storage_lifecycle']['configuration_verified']=True
-            proof=dict(ok=True,message=message,journal=record.get('journal',[]),storage_tree_seal=record['storage_tree']['seal'],storage_lifecycle=record['storage_lifecycle'])
-            self._storage_terminal(ctx,record,proof,record['generation'])
+            self._await_user_confirmation(ctx,record,recovery)
             return
         self._guard(ctx,record,recovery)
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
@@ -1610,7 +1793,7 @@ class NativeApply:
                 if self._capture(record['paths'])!=captured or self._parent_states(parents)!=parents:raise GitFailure('Rollback changed at final disposition boundary')
             self._core_boundary(ctx,record,record['rollback_disposition'],True,rollback_readback)
         elif not recovery and record.get('storage'):
-            self._core_boundary(ctx,record,'running',False,lambda:self._expect_output(record))
+            self._core_boundary(ctx,record,'running')
             record['storage_lifecycle']['configuration_verified']=True
         elif not recovery and record['service_policy']['restart'] or recovery and record.get('lifecycle',{}).get('configuration_verified'):
             self._core_boundary(ctx,record,'running',recovery,lambda:self._expect_output(record))
@@ -1621,8 +1804,9 @@ class NativeApply:
         if record.get('live_write_warning'):proof['live_write_warning']=record['live_write_warning']
         if record.get('storage_lifecycle'):proof['storage_lifecycle']=dict(record['storage_lifecycle'])
         if record.get('lifecycle'):proof['lifecycle']=dict(record['lifecycle'])
+        if record.get('user_confirmation'):proof['user_confirmation']=dict(record['user_confirmation'])
         if record.get('reboot'):proof['reboot']=dict(record['reboot'])
-        if record.get('selected_directories') and not recovery:
+        if record.get('selected_directories') and not recovery and not record.get('storage'):
             # _finish's final ownership/source guard may block after all caller
             # readbacks. Verify exact known outputs again before completion.
             self._expect_output(record)
