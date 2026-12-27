@@ -3274,3 +3274,133 @@ def test_storage_lifecycle_server_rejects_delayed_confirmation_for_previous_cycl
     original=list(calls);old_id=old_stop if action=='stop' else old_start
     result=command(ctx,'native_'+action+'_storage_core',dict(operation_id=oid,confirmed=True,lifecycle_identity=old_id))
     assert not result['ok'] and calls==original and ctx.read_state()['active_operation'],result
+
+
+def test_new_candidate_roundtrip_save_metadata_and_exact_apply(apply_fixture):
+    from test_native_save import candidate_review, save
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/.vscode/settings.json'
+    (root / path).parent.mkdir()
+    (root / path).write_bytes(b'{"accepted": true, "omitted": "source"}\n')
+    desired = '{"accepted": true, "manual": "saved"}\n'
+    reviewed, _, _ = candidate_review(ctx, path, desired)
+    assert reviewed['ok'], reviewed
+    assert save(ctx, reviewed['native_result'])['ok']
+    (root / path).unlink()
+    (root / path).parent.rmdir()
+    result = '{"manual": "applied"}\n'
+    reviewed, snapshot, _ = candidate_review(ctx, path, result, 'apply')
+    assert snapshot['G_exists'] is True and snapshot['H_exists'] is False
+    assert reviewed['ok'], reviewed
+    index = w._index()
+    outcome = _creation_apply(ctx, reviewed['native_result'])
+    assert outcome['ok'], outcome
+    assert (root / path).read_bytes() == result.encode()
+    assert (root / path).stat().st_uid == os.getuid()
+    assert (root / path).stat().st_gid == os.getgid()
+    assert w._index() == index
+    assert calls == ['check']
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_new_candidate_apply_exact_absence_rollback(creation_fixture, empty):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls, _ = creation_fixture
+    path = 'homeassistant/new-parent/deep/new.yaml'
+    result = '' if empty else 'manual: only selected\n'
+    reviewed, _, _ = candidate_review(ctx, path, result, 'apply')
+    assert reviewed['ok'], reviewed
+    ctx.do_core_check = lambda: (_ for _ in ()).throw(RuntimeError('new candidate recovery proof'))
+    outcome = _creation_apply(ctx, reviewed['native_result'])
+    assert not outcome['ok'], outcome
+    assert (root / path).read_bytes() == result.encode()
+    operation = ctx.read_state()['active_operation']
+    ctx.do_core_check = lambda: None
+    outcome = command(ctx, 'native_rollback_apply', dict(operation_id=operation['command_id']))
+    assert outcome['ok'], outcome
+    assert not (root / path).exists() and not (root / 'homeassistant/new-parent').exists()
+
+
+@pytest.mark.parametrize('racing', [b'', b'independent: target\n'])
+def test_new_candidate_apply_racing_target_after_capacity_is_preserved(creation_fixture, racing):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls, _ = creation_fixture
+    path = 'homeassistant/git-add.yaml'
+    reviewed, _, _ = candidate_review(ctx, path, 'manual: selected\n', 'apply')
+    assert reviewed['ok'], reviewed
+    admit = w.apply._admit_capacity
+    raced = []
+    def wait(*args, **kwargs):
+        value = admit(*args, **kwargs)
+        if not raced:
+            (root / path).write_bytes(racing)
+            raced.append((root / path).stat().st_ino)
+        return value
+    with mock.patch.object(w.apply, '_admit_capacity', side_effect=wait):
+        outcome = _creation_apply(ctx, reviewed['native_result'])
+    assert not outcome['ok'], outcome
+    assert (root / path).read_bytes() == racing and (root / path).stat().st_ino == raced[0]
+    assert calls == []
+
+
+def test_new_candidate_no_create_apply_has_no_effects(creation_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls, _ = creation_fixture
+    path = 'homeassistant/new-parent/deep/new.yaml'
+    reviewed, _, payload = candidate_review(ctx, path, '', 'apply')
+    payload['candidates'][0]['result_exists'] = False
+    with mock.patch('native_apply.backups.read_only_admission', side_effect=AssertionError('no-create backup')):
+        refused = command(ctx, 'native_review_apply', payload)
+    assert not refused['ok'] and 'No Result' in refused['message'], refused
+    assert not (root / 'homeassistant/new-parent').exists() and calls == []
+
+
+def test_existing_candidate_empty_apply_is_not_deletion(apply_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls = apply_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, snapshot, _ = candidate_review(ctx, path, '', 'apply')
+    assert snapshot['H_exists'] is True and reviewed['ok'], reviewed
+    assert _apply(ctx, reviewed['native_result'])['ok']
+    assert (root / path).is_file() and (root / path).read_bytes() == b''
+
+
+def test_mixed_no_create_apply_never_creates_parent_or_file(creation_fixture):
+    from test_native_save import candidate_review
+    ctx, w, root, remote, calls, _ = creation_fixture
+    selected = 'homeassistant/configuration.yaml'
+    skipped = 'homeassistant/new-parent/deep/new.yaml'
+    reviewed, _, payload = candidate_review(ctx, selected, 'manual: only this\n', 'apply')
+    ticket = payload['preview_ticket']
+    import web
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=ticket, direction='apply', path=skipped))
+    payload['selected'].append(skipped)
+    payload['candidates'].append(dict(path=skipped, identity=read['snapshot']['identity'], revision=1, result='', result_exists=False))
+    reviewed = command(ctx, 'native_review_apply', payload)
+    assert reviewed['ok'], reviewed
+    assert reviewed['native_result']['paths'] == [selected]
+    assert not reviewed['native_result']['parent_required']
+    assert _apply(ctx, reviewed['native_result'])['ok']
+    assert not (root / 'homeassistant/new-parent').exists()
+    assert (root / selected).read_bytes() == b'manual: only this\n'
+
+
+def test_skipped_ordinary_creation_preserves_storage_apply_policy(lovelace_fixture):
+    from test_native_save import candidate_review
+    import web
+    ctx, w, root, remote, calls, state, before, after = lovelace_fixture
+    path = 'homeassistant/.storage/lovelace'
+    skipped = 'homeassistant/nested/deleted.yaml'
+    result = before.replace(b'Live', b'Accepted')
+    reviewed, _, payload = candidate_review(ctx, path, result.decode(), 'apply')
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=payload['preview_ticket'], direction='apply', path=skipped))
+    assert read.get('snapshot') and not read['snapshot']['H_exists'], read
+    payload['selected'].append(skipped)
+    payload['candidates'].append(dict(path=skipped, identity=read['snapshot']['identity'], revision=1, result='', result_exists=False))
+    reviewed = command(ctx, 'native_review_apply', payload)
+    assert reviewed['ok'] and reviewed['native_result']['storage'], reviewed
+    assert reviewed['native_result']['paths'] == [path]
+    assert _apply(ctx, reviewed['native_result'])['ok']
+    assert (root / path).read_bytes() == result and not (root / skipped).exists()
+    assert calls == ['stop', 'check', 'start']
+    _confirm_storage(ctx)

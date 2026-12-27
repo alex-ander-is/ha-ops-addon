@@ -1,7 +1,7 @@
 import "./button-theme.js";
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
-import { mdiFileOutline, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline } from "@mdi/js";
+import { mdiFileOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -821,7 +821,7 @@ class HaOpsNativePreview extends LitElement {
     }
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
-    .candidate-title{display:flex;align-items:baseline;gap:20px}.candidate-file{border-bottom:1px solid var(--ha-border,#d7dce0);min-width:0}.candidate-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;min-width:0}.candidate-identity{display:flex;align-items:center;gap:8px;min-height:44px;min-width:200px;flex:1}.candidate-heading svg{width:20px;height:20px;fill:currentColor;flex:none}.candidate-name{font:16px/24px system-ui;user-select:text;overflow-wrap:anywhere;min-width:80px;flex:1}.candidate-tools{margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;flex:none}.candidate-disclosure{width:24px;min-width:24px;height:32px;padding:0}.candidate-select::part(label){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+    .candidate-title{display:flex;align-items:baseline;gap:20px}.candidate-file{border-bottom:1px solid var(--ha-border,#d7dce0);min-width:0}.candidate-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;min-width:0}.candidate-identity{display:flex;align-items:center;gap:8px;min-height:44px;min-width:200px;flex:1}.candidate-heading svg{width:20px;height:20px;fill:currentColor;flex:none}.candidate-name{font:16px/24px system-ui;user-select:text;overflow-wrap:anywhere;min-width:80px;flex:1}.new-file-label{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.candidate-tools{margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;flex:none}.candidate-disclosure{width:24px;min-width:24px;height:32px;padding:0}.candidate-select::part(label){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
     .file-row-header, .change-columns { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; align-items:center; }
     .change-columns { font-weight:600; padding-block:8px; }
@@ -1040,7 +1040,7 @@ class HaOpsNativePreview extends LitElement {
         <div class="candidate-heading"><div class="candidate-identity">
           <vaadin-checkbox class="candidate-select" label=${`Select ${path}`} .checked=${live(selected)} ?disabled=${this.fileChoiceBlocked()||!eligible} @change=${event=>this.toggleFile(path,event.target.checked,event.target)}></vaadin-checkbox>
           <vaadin-button class="candidate-disclosure" theme="icon tertiary" aria-label=${`${open?'Collapse':'Expand'} ${path}`} aria-expanded=${String(open)} aria-controls=${this.fileRegionId(path)} ?disabled=${!content||this.fileChoiceBlocked()} @click=${()=>this.expandFile(path,!open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${open?mdiChevronDown:mdiChevronRight}></path></svg></vaadin-button>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${directory?mdiFolder:mdiFileOutline}></path></svg><span class="candidate-name" title=${path}>${path}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${directory?mdiFolder:patch.kind==='added'?mdiFileStarFourPointsOutline:['modified','metadata'].includes(patch.kind)?mdiFileEditOutline:mdiFileOutline}></path></svg><span class="candidate-name" title=${path}>${path}</span>${!directory&&patch.kind==='added'?html`<span class="new-file-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${mdiStarFourPoints}></path></svg>New file</span>`:nothing}
         </div>${content?html`<div class="candidate-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.nativeWrap} @checked-changed=${event=>{this.nativeWrap=event.detail.value;for(const node of this.renderRoot.querySelectorAll('ha-ops-cm6-prototype'))node.setWrap(this.nativeWrap);}}></vaadin-checkbox><vaadin-button theme="secondary" ?disabled=${!open||this.fileChoiceBlocked()} @click=${()=>detail?.snapshot?this.nativeEditor(path)?.reloadFile():this.loadFile(path,true)}>Reload File</vaadin-button></div>`:nothing}</div>
         ${!eligible?html`<p>${reason}</p>`:nothing}${this.rowMetadataText(patch.metadata)?html`<p>${this.rowMetadataText(patch.metadata)}</p>`:nothing}
         ${open&&content?html`<div class="file-content" id=${this.fileRegionId(path)} role="region" aria-label=${`Diff for ${path}`}>${detail?.snapshot?this.nativeEditorTemplate(path,detail):detail?.file?html`${this.nativeDrafts.has(this.nativeDraftKey(path))?html`<p role="alert">Cached Result preserved. This file cannot use whole-file fallback; unselect it or reopen a compatible Preview.</p>`:nothing}<p>Whole-file selection: ${detail.cm6Reason||'CM6 is unavailable for this file.'}</p>${this.fileDetailTemplate(detail.file)}`:detail?.error?html`<p role="alert">${detail.error}</p><vaadin-button theme="secondary" @click=${()=>this.loadFile(path,true)}>Retry file</vaadin-button>`:html`<p role="status">Loading file…</p>`}</div>`:nothing}
@@ -1129,7 +1129,7 @@ class HaOpsNativePreview extends LitElement {
         if (editor?.session) candidates.push(editor.captureCandidate());
         else if (saved?.candidate && saved.candidate.identity === detail.snapshot.identity) candidates.push(saved.candidate);
         else throw Error('Open the selected file and wait for Result before continuing.');
-      } else if (this.result?.patches.some(row => row.path === path && row.kind === 'modified'
+      } else if (this.result?.patches.some(row => row.path === path && ['modified','added'].includes(row.kind)
           && (/^homeassistant\/.*\.(yaml|yml|json)$/.test(path) || path.startsWith('homeassistant/.storage/'))) && !detail?.file) {
         throw Error('Open the selected file and wait for its content eligibility.');
       }

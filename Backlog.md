@@ -6,11 +6,12 @@
   - Plan and acceptance: [Planned 3.1.3 active change highlight](docs/planned-3.1.3-active-change-highlight.md), including actual normal-App light/dark, narrow/wrapped and forced-colors verification.
   - Boundary: planning only; no application styling, version, tag, release or live HA change is represented here. The separate 3.1.2 plan remains unchanged.
 
-- 15. [PLANNED] Recognizable new/edited file icons and editable new-file Results in 3.1.2
+- 15. [IMPLEMENTED] Recognizable new/edited file icons and editable new-file Results in 3.1.2
   - User outcome: recognize a new file immediately, include only wanted content, and edit the Result before confirming it; a new file does not require accepting all source content unchanged.
   - Requested icons: `mdi:file-star-four-points-outline` for new files, `mdi:file-edit-outline` for modified files; replace the technical new-file whole-file/CM6 explanation with `mdi:star-four-points` and `New file`.
   - Plan and acceptance: [Planned 3.1.2 new-file Results](docs/planned-3.1.2-new-file-results.md). Required demonstration is HA to Git; reverse-direction and empty-file details are explicitly proposed for implementation intake, not silently approved new storage scope.
   - Boundary: planning only; preserve existing limits, selection/freshness/metadata/recovery and publication safeguards. No version bump, release or home HA installation is represented by this entry.
+  - Current implementation/status update (2026-12-27): IMPLEMENTED, pending release. Accepted scope includes both already-admitted directions. Native candidate snapshots, exact capture, Review, Commit/Apply and native editor history distinguish absence from an existing empty file. Explicit Include All Changes can accept an empty YAML source; clearing a new Result creates nothing, and clearing an existing Result never deletes it. Exclusion retains draft/history, ordinary editing never selects it, and pinned Preview identity controls bundled new/edit icons and New file text. Focused real-Git and Node checks cover exact partial/manual creation, strict JSON/existence validation, metadata, racing targets and absence-safe recovery. Normal App rendering/confirmation remains the independent integration-review gate. No release version, tag, installation, broader storage admission or physical-phone qualification is claimed.
 
 # 2026-12-11
 

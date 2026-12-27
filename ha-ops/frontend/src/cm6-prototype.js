@@ -7,7 +7,7 @@ import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { getOriginalDoc } from "@codemirror/merge";
 import { editExtensions, editPosition, editAnchor, editCompartment, editLineTop, uiCompartment, wrapCompartment } from "./cm6-edit.js";
 import { ProposedSession, changes } from "./cm6-proposed.js";
-import { DraftSession, serialize, decodeText, undo, redo, undoDepth, redoDepth, RequestFence, MAX_EVENTS, recovery } from "./cm6-session.js";
+import { DraftSession, serialize, decodeText, undo, redo, undoDepth, redoDepth, RequestFence, MAX_EVENTS, recovery, existence } from "./cm6-session.js";
 import { pairedRows, resolveAnchor } from "./cm6-paired.js";
 import { rowDecorations, estimateHeights, ROW_HEIGHT } from "./cm6-paired-view.js";
 const theme = EditorView.theme({ "&": { height: "100%", backgroundColor: "var(--ha-card-bg,#fff)", color: "var(--ha-text,#222)" }, ".cm-scroller": { overflowY: "scroll", scrollbarGutter: "stable", fontFamily: "monospace", fontSize: "13px", lineHeight: "20px" }, ".cm-content": { padding: "4px 0", minWidth: "0", width: "100%" }, ".cm-line": { padding: "0" }, ".paired-row": { position: "relative", boxSizing: "border-box", paddingLeft: "62px", paddingRight: "4px", lineHeight: "20px", overflow: "hidden" }, ".paired-row-text": { display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere", minHeight: "20px", tabSize: "4" }, ".paired-number": { position: "absolute", left: "0", top: "0", width: "40px", textAlign: "right", color: "var(--ha-muted,#777)" }, ".paired-sign": { position: "absolute", left: "44px", top: "0", width: "14px" }, ".paired-row.removed": { backgroundColor: "color-mix(in srgb,#d33 18%,var(--ha-card-bg,#fff))" }, ".paired-row.added": { backgroundColor: "color-mix(in srgb,#198c35 26%,var(--ha-card-bg,#fff))" }, ".paired-row.alignment": { backgroundColor: "var(--ha-code-bg,rgba(127,127,127,.05))" }, ".active-block": { boxShadow: "inset 2px 0 #888, inset -2px 0 #888" }, ".frame-top": { borderTop: "none", backgroundImage: "linear-gradient(#888,#888)", backgroundSize: "100% 2px", backgroundRepeat: "no-repeat" }, ".frame-bottom::after": { content: '""', position: "absolute", left: "0", right: "0", bottom: "0", height: "2px", background: "#888" }, ".paired-row.source-pane.removed": { backgroundColor: "color-mix(in srgb,#d33 18%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.added": { backgroundColor: "color-mix(in srgb,#198c35 26%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.removed.accepted, .source-pane.removed .accepted-part": { backgroundColor: "color-mix(in srgb,#d33 4.5%,var(--ha-card-bg,#fff))" }, ".paired-row.source-pane.added.accepted, .source-pane.added .accepted-part": { backgroundColor: "color-mix(in srgb,#198c35 6.5%,var(--ha-card-bg,#fff))" }, ".selected-span": { textDecoration: "underline", textDecorationThickness: "2px", backgroundColor: "transparent" } });
@@ -36,7 +36,7 @@ class CM6Prototype extends LitElement {
     this.lastScrolled = "source";
   }
   render() {
-    return html`${this.fileMode ? "" : html`<h1>Proposed / Result</h1><p><strong>${this.snapshot?.path}</strong> · ${this.session?.dirty ? "Modified draft" : "Unchanged target"}</p>`}<div class="controls">${this.fileMode ? "" : html`<vaadin-select label="Direction" .value=${this.direction} .items=${[{ label: "HA \u2192 Git", value: "ha-to-git" }, { label: "Git \u2192 HA", value: "git-to-ha" }]} @value-changed=${this.changeDirection}></vaadin-select>`}${this.fileMode ? "" : html`<span class="file-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.wrapLines} @checked-changed=${(e) => this.setWrap(e.detail.value)}></vaadin-checkbox><vaadin-button theme="secondary" ?disabled=${this.busy} @click=${this.reloadFile}>Reload File</vaadin-button></span>`}<vaadin-button theme="secondary" ?disabled=${this.busy || !!this.session?.conflict || !this.pendingCount} @click=${() => this.includeAll()}>Include All Changes</vaadin-button><vaadin-button theme="secondary" @click=${() => {
+    return html`${this.fileMode ? "" : html`<h1>Proposed / Result</h1><p><strong>${this.snapshot?.path}</strong> · ${this.session?.dirty ? "Modified draft" : "Unchanged target"}</p>`}<div class="controls">${this.fileMode ? "" : html`<vaadin-select label="Direction" .value=${this.direction} .items=${[{ label: "HA \u2192 Git", value: "ha-to-git" }, { label: "Git \u2192 HA", value: "git-to-ha" }]} @value-changed=${this.changeDirection}></vaadin-select>`}${this.fileMode ? "" : html`<span class="file-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.wrapLines} @checked-changed=${(e) => this.setWrap(e.detail.value)}></vaadin-checkbox><vaadin-button theme="secondary" ?disabled=${this.busy} @click=${this.reloadFile}>Reload File</vaadin-button></span>`}<vaadin-button theme="secondary" ?disabled=${this.busy || !!this.session?.conflict || !(this.pendingCount || this.session?.emptyCreationAvailable)} @click=${() => this.includeAll()}>Include All Changes</vaadin-button>${this.session?.emptyCreationAvailable ? html`<span>Create an empty file with Include All Changes.</span>` : ""}<vaadin-button theme="secondary" @click=${() => {
       this.pendingDirection = null;
       this.openReset();
     }}>Clean All Changes</vaadin-button><vaadin-button theme="secondary" ?disabled=${!this.session || !undoDepth(this.session.state)} @click=${() => this.history(undo)}>Undo</vaadin-button><vaadin-button theme="secondary" ?disabled=${!this.session || !redoDepth(this.session.state)} @click=${() => this.history(redo)}>Redo</vaadin-button><vaadin-checkbox class="linked-control" label="Linked Scrolling" .checked=${this.linked} @checked-changed=${(e) => {
@@ -96,7 +96,7 @@ class CM6Prototype extends LitElement {
     return [uiCompartment.of([])];
   }
   uiExtensions() {
-    return [theme, this.editDiff.of([]), wrapCompartment.of(this.wrapExtensions()), keymap.of([...defaultKeymap, ...historyKeymap]), EditorState.transactionFilter.of((tr) => tr.docChanged && this.session?.events >= MAX_EVENTS && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") && !tr.annotation(recovery) ? [] : tr)];
+    return [theme, this.editDiff.of([]), wrapCompartment.of(this.wrapExtensions()), keymap.of([...defaultKeymap, ...historyKeymap]), EditorState.transactionFilter.of((tr) => (tr.docChanged || tr.effects.some(effect => effect.is(existence))) && this.session?.events >= MAX_EVENTS && !tr.isUserEvent("undo") && !tr.isUserEvent("redo") && !tr.annotation(recovery) ? [] : tr)];
   }
   wrapExtensions() {
     return [this.wrapLines ? EditorView.lineWrapping : [], EditorView.theme({ ".cm-content .cm-deletedLine": { whiteSpace: this.wrapLines ? "pre-wrap" : "pre", overflowWrap: this.wrapLines ? "anywhere" : "normal" } })];
@@ -127,7 +127,7 @@ class CM6Prototype extends LitElement {
   captureCandidate() {
     if (!this.session || this.session.conflict || this.comparisonError || this.busy) throw Error("Reload or resolve this file before continuing.");
     return Object.freeze({path:this.session.snapshot.path, identity:this.session.snapshot.identity,
-      revision:this.session.revision, result:serialize(this.session.state)});
+      revision:this.session.revision, result_exists:this.session.resultExists, result:serialize(this.session.state)});
   }
   suspend() {
     if (!this.session) return this.restored || null;
@@ -535,7 +535,7 @@ class CM6Prototype extends LitElement {
     this.session.update(tr);
     this.updateEditor([tr], intent);
     if (this.session.revision !== before) {
-      if (serialize(tr.startState) === serialize(this.session.state)) this.emitMutation("change",tr.startState,true);
+      if (serialize(tr.startState) === serialize(this.session.state)) this.emitMutation(intent,tr.startState,true);
       if (refresh) this.refresh();
       return true;
     }
@@ -844,6 +844,7 @@ function openPrototype(snapshot, base) {
   document.querySelector("ha-ops-app")?.replaceWith(el);
 }
 function validateNativeSnapshot(snapshot, direction) {
+  if (typeof snapshot.H_exists !== "boolean" || typeof snapshot.G_exists !== "boolean" || !snapshot.H_exists && snapshot.H !== "" || !snapshot.G_exists && snapshot.G !== "") throw Error("Invalid file existence snapshot.");
   if(snapshot.capability!=="cm6-native-v1")throw Error("Expected a native file snapshot.");
   new DraftSession(snapshot,direction);
   return snapshot;

@@ -87,7 +87,7 @@ const inverse=new ProposedSession(pair(inverseS,inverseT));apply(inverse,inverse
 const {readFileSync}=await import('node:fs');const sourceUI=readFileSync(new URL('../src/cm6-prototype.js',import.meta.url),'utf8');
 const uiMethod=(name,next)=>eval('({'+sourceUI.slice(sourceUI.indexOf('\n  '+name),sourceUI.indexOf('\n  '+next))+'})')[name.split('(')[0].replace('async ','')];
 const captureCandidate=uiMethod('captureCandidate()','suspend()');
-const nativeSession=new DraftSession({...snapshot('source: omitted\n','\ufefftarget: retained\r\n'),capability:'cm6-native-v1'});
+const nativeSession=new DraftSession({...snapshot('source: omitted\n','\ufefftarget: retained\r\n'),capability:'cm6-native-v1',H_exists:true,G_exists:true});
 apply(nativeSession,{changes:{from:nativeSession.state.doc.length,insert:'manual: selected\n'},userEvent:'input.type'});
 const candidateOwner={session:nativeSession,busy:false,comparisonError:''};
 const exactCandidate=captureCandidate.call(candidateOwner);
@@ -102,7 +102,7 @@ try {
  const c=ui();const delivered=[];c.dispatchEvent=event=>delivered.push(event);
  apply(c.session,{changes:{from:c.session.state.doc.length,insert:'manual: native reload\n'},userEvent:'input.type'});
  const exact=serialize(c.session.state),historyDepth=undoDepth(c.session.state);
- const fresh={...pair(S.replace('light: on','light: fresh source'),T,'native-fresh'),capability:'cm6-native-v1',ticket:'one',direction:'save'};
+ const fresh={...pair(S.replace('light: on','light: fresh source'),T,'native-fresh'),capability:'cm6-native-v1',H_exists:true,G_exists:true,ticket:'one',direction:'save'};
  c.nativeRead=async()=>fresh;
  await reloadFile.call(c);
  assert.equal(serialize(c.session.state),exact);assert.equal(undoDepth(c.session.state),historyDepth);
@@ -443,3 +443,109 @@ for(const targetRaw of ['\ufeffa: target\r\n'+('keep: same\r\n'.repeat(12)), 'a:
  apply(s,s.moveBlock('result',sourceAccepted.key,s.token()));assert(s.dirty);assert(serialize(s.state).includes('manual: residue'));
  apply(s,s.clean(s.resetToken()));assert.equal(serialize(s.state),targetRaw);assert.equal(s.dirty,false);
 }
+
+// Creation intent is native history state, distinct from equal empty text.
+for (const direction of ['ha-to-git','git-to-ha']) {
+ const fresh=(source='',identity='new')=>({...snapshot(direction==='ha-to-git'?source:'',direction==='ha-to-git'?'':source),identity,H_exists:direction==='ha-to-git',G_exists:direction==='git-to-ha'});
+ const s=new ProposedSession(fresh(),direction);
+ assert.equal(s.targetExists,false);assert.equal(s.resultExists,false);assert.equal(s.dirty,false);
+ assert.equal(s.emptyCreationAvailable,true);const revision=s.revision;
+ apply(s,s.includeAll());assert.equal(s.resultExists,true);assert.equal(s.dirty,true);assert.equal(s.revision,revision+1);
+ undo(target(s));assert.equal(s.resultExists,false);assert.equal(s.dirty,false);
+ redo(target(s));assert.equal(s.resultExists,true);
+ apply(s,s.clean(s.resetToken()));assert.equal(s.resultExists,false);assert.equal(s.dirty,false);
+ undo(target(s));assert.equal(s.resultExists,true);redo(target(s));assert.equal(s.resultExists,false);
+ apply(s,{changes:{from:0,insert:'manual: kept\n'},userEvent:'input.type'});assert.equal(s.resultExists,true);
+ apply(s,{changes:{from:0,to:s.state.doc.length,insert:''},userEvent:'delete'});assert.equal(s.resultExists,false);
+ undo(target(s));assert.equal(s.resultExists,false);assert.equal(serialize(s.state),'');redo(target(s));assert.equal(s.resultExists,false);
+ const included=new ProposedSession(fresh('source: accepted\nomitted: true\n'),direction);
+ apply(included,included.includeAll());assert.equal(included.resultExists,true);
+ apply(included,included.clean(included.resetToken()));assert.equal(included.resultExists,false);
+ undo(target(included));assert.equal(included.resultExists,true);
+ const draft=serialize(included.state);
+ const appeared={...fresh('source: accepted\nomitted: true\n','appeared'),H_exists:true,G_exists:true};
+ included.reload(appeared);assert.match(included.conflict,/existence/);assert.equal(serialize(included.state),draft);
+ apply(included,included.clean(included.resetToken()));assert.equal(included.targetExists,true);assert.equal(included.resultExists,true);
+ apply(included,{changes:{from:0,insert:'text'},userEvent:'input.type'});
+ apply(included,{changes:{from:0,to:included.state.doc.length,insert:''},userEvent:'delete'});assert.equal(included.resultExists,true);
+}
+console.log('New-file existence, zero-byte Include/Clean/history and reload assertions passed');
+
+// The actual UI dispatcher preserves explicit Include provenance for equal-byte effects.
+{
+ const s=new ProposedSession({...snapshot('',''),H_exists:true,G_exists:false});
+ const events=[],prior=globalThis.CustomEvent;
+ globalThis.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};
+ try {
+  const owner={session:s,editor:null,refresh(){},dispatchEvent:e=>events.push(e)};
+  owner.emitMutation=uiMethod('emitMutation(intent, beforeState, contextChanged = false)','dispatch(spec, refresh = true, intent = "change")');
+  owner.updateEditor=uiMethod('updateEditor(transactions, intent = "change")','emitMutation(intent, beforeState, contextChanged = false)');
+  const dispatch=uiMethod('dispatch(spec, refresh = true, intent = "change")','move(kind, key, token)');
+  const history=uiMethod('history(command)','configureEdit()');
+  assert.equal(dispatch.call(owner,s.includeAll(),true,'include-all'),true);
+  assert.equal(events.at(-1).detail.intent,'include-all');assert.equal(captureCandidate.call(owner).result_exists,true);
+  history.call(owner,undo);assert.equal(s.resultExists,false);assert.equal(events.at(-1).detail.intent,'change');
+  history.call(owner,redo);assert.equal(s.resultExists,true);assert.equal(events.at(-1).detail.intent,'change');
+ } finally {globalThis.CustomEvent=prior;}
+}
+
+// New destinations inherit source encoding without materializing absent/BOM-only drafts.
+for (const direction of ['ha-to-git','git-to-ha']) {
+ const fresh=(raw,id='encoding')=>({...snapshot(direction==='ha-to-git'?raw:'',direction==='ha-to-git'?'':raw),identity:id,H_exists:direction==='ha-to-git',G_exists:direction==='git-to-ha'});
+ for (const raw of ['\uFEFFtitle: Привет 🌟\r\nnext: true\r\n','title: Привет 🌟\r\nnext: true','\uFEFFtitle: Привет 🌟\n','\uFEFF','']) {
+  const s=new ProposedSession(fresh(raw),direction),p=decodeText(raw).policy;
+  assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);assert.equal(s.dirty,false);
+  assert.deepEqual(captureCandidate.call({session:s}),{path:s.snapshot.path,identity:s.snapshot.identity,revision:0,result_exists:false,result:''});
+  apply(s,s.includeAll());assert.equal(serialize(s.state),raw);assert.equal(s.resultExists,true);
+  undo(target(s));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  redo(target(s));assert.equal(serialize(s.state),raw);assert.equal(s.resultExists,true);
+  apply(s,s.clean(s.resetToken()));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  undo(target(s));assert.equal(serialize(s.state),raw);assert.equal(s.resultExists,true);
+  redo(target(s));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  apply(s,{changes:{from:0,insert:'manual: Привет 🌟\n'},userEvent:'input.type'});
+  assert.equal(serialize(s.state),(p.bom?'\uFEFF':'')+'manual: Привет 🌟'+p.eol);
+  apply(s,{changes:{from:0,to:s.state.doc.length,insert:''},userEvent:'delete'});
+  assert.equal(s.resultExists,false);assert.equal(serialize(s.state),'');
+  assert.equal(captureCandidate.call({session:s}).result,'');
+  apply(s,{changes:{from:0,insert:'next: chosen\n'},userEvent:'input.type'});
+  assert.equal(serialize(s.state),(p.bom?'\uFEFF':'')+'next: chosen'+p.eol);
+ }
+ const original='\uFEFFtitle: Привет 🌟\r\nnext: true\r\n';
+ const sourceOnly=new ProposedSession(fresh(original),direction);apply(sourceOnly,sourceOnly.includeAll());
+ const depthBefore=undoDepth(sourceOnly.state);sourceOnly.reload(fresh(original.replace('next: true','next: changed'),'source-only'));
+ assert.equal(serialize(sourceOnly.state),original);assert.equal(undoDepth(sourceOnly.state),depthBefore);
+ apply(sourceOnly,sourceOnly.clean(sourceOnly.resetToken()));assert.equal(serialize(sourceOnly.state),'');assert.equal(sourceOnly.resultExists,false);
+ undo(target(sourceOnly));assert.equal(serialize(sourceOnly.state),original);redo(target(sourceOnly));assert.equal(serialize(sourceOnly.state),'');
+ apply(sourceOnly,sourceOnly.includeAll());assert.equal(serialize(sourceOnly.state),original.replace('next: true','next: changed'));
+ const clean=new ProposedSession(fresh(original),direction);
+ clean.reload(fresh('title: fresh\n','new-policy'));apply(clean,clean.includeAll());assert.equal(serialize(clean.state),'title: fresh\n');
+ const dirty=new ProposedSession(fresh(original),direction);apply(dirty,{changes:{from:0,insert:'manual: retained\n'},userEvent:'input.type'});
+ const retained=serialize(dirty.state);dirty.reload(fresh(original.replaceAll('\r\n','\n'),'new-policy'));
+ assert.match(dirty.conflict,/policy/);assert.equal(serialize(dirty.state),retained);
+ apply(dirty,dirty.clean(dirty.resetToken()));apply(dirty,dirty.includeAll());assert.equal(serialize(dirty.state),original.replaceAll('\r\n','\n'));
+ const bom=new ProposedSession(fresh('\uFEFF'),direction);apply(bom,bom.includeAll());bom.reload(fresh('','bom-disappeared'));assert.match(bom.conflict,/policy/);assert.equal(serialize(bom.state),'\uFEFF');
+ const existing=new ProposedSession({...fresh(original),H_exists:true,G_exists:true},direction);apply(existing,existing.includeAll());assert.equal(serialize(existing.state),decodeText(original).text);
+}
+console.log('New-destination BOM/CRLF, absent capture, manual clear, history and reload policy assertions passed');
+
+// Every serialized-state history event binds encoding, including existence-only Include.
+for (const direction of ['ha-to-git','git-to-ha']) {
+ const fresh=(raw,id)=>({...snapshot(direction==='ha-to-git'?raw:'',direction==='ha-to-git'?'':raw),identity:id,H_exists:direction==='ha-to-git',G_exists:direction==='git-to-ha'});
+ for (const [accepted,refreshed] of [['\uFEFF','new: source\n'],['','\uFEFF'],['\uFEFFa: Привет 🌟\r\n','new: source\n']]) {
+  const s=new ProposedSession(fresh(accepted,'accepted'),direction);apply(s,s.includeAll());
+  assert.equal(serialize(s.state),accepted);assert.equal(s.resultExists,true);
+  undo(target(s));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  s.reload(fresh(refreshed,'refreshed'));assert.equal(s.conflict,'');
+  for(let repetition=0;repetition<3;repetition++) {
+   redo(target(s));assert.equal(serialize(s.state),accepted);assert.equal(s.resultExists,true);
+   undo(target(s));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  }
+  redo(target(s));apply(s,s.clean(s.resetToken()));assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+  undo(target(s));assert.equal(serialize(s.state),accepted);assert.equal(s.resultExists,true);
+  redo(target(s));apply(s,s.includeAll());assert.equal(serialize(s.state),refreshed);assert.equal(s.resultExists,true);
+  apply(s,{changes:{from:0,to:s.state.doc.length,insert:'manual: partial\n'},userEvent:'input.type'});
+  const policy=decodeText(refreshed).policy;assert.equal(serialize(s.state),(policy.bom?'\uFEFF':'')+'manual: partial'+policy.eol);
+  apply(s,{changes:{from:0,to:s.state.doc.length,insert:''},userEvent:'delete'});assert.equal(serialize(s.state),'');assert.equal(s.resultExists,false);
+ }
+}
+console.log('Existence-only history preserves exact accepted encoding across source Reload');

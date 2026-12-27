@@ -16,6 +16,23 @@ function decodeText(raw) {
 }
 const recovery = Annotation.define();
 const metadata = StateEffect.define();
+const existence = StateEffect.define();
+const existenceField = StateField.define({
+  create: () => true,
+  update(value, tr) {
+    const effects = tr.effects.filter(effect => effect.is(existence));
+    if (effects.length) return effects.at(-1).value;
+    if (tr.docChanged || tr.effects.some(effect => effect.is(metadata))) {
+      return tr.newDoc.length > 0 || tr.startState.field(targetPresence);
+    }
+    return value;
+  }
+});
+const targetExistence = StateEffect.define();
+const targetPresence = StateField.define({ create: () => true, update(value, tr) {
+  for (const effect of tr.effects) if (effect.is(targetExistence)) value = effect.value;
+  return value;
+} });
 const metaField = StateField.define({
   create: () => ({ policy: { bom: false, eol: "\n" }, touched: [] }),
   update(value, tr) {
@@ -27,16 +44,21 @@ const metaField = StateField.define({
   }
 });
 function serialize(state) {
+  if (!state.field(existenceField)) return "";
   const { policy } = state.field(metaField);
   return (policy.bom ? "\uFEFF" : "") + state.doc.toString().replace(/\n/g, policy.eol);
 }
 function makeState(raw, extensions = [], onRefusal = () => {
-}) {
+}, targetExists = true, resultExists = targetExists, initialPolicy = null) {
   const parsed = decodeText(raw);
   return EditorState.create({ doc: parsed.text, extensions: [
-    metaField.init(() => ({ policy: parsed.policy, touched: [] })),
+    targetPresence.init(() => targetExists),
+    existenceField.init(() => resultExists),
+    invertedEffects.of(tr => tr.effects.some(e => e.is(targetExistence)) ? [targetExistence.of(tr.startState.field(targetPresence))] : []),
+    invertedEffects.of(tr => tr.docChanged || tr.effects.some(e => e.is(existence) || e.is(metadata)) ? [existence.of(tr.startState.field(existenceField))] : []),
+    metaField.init(() => ({ policy: initialPolicy || parsed.policy, touched: [] })),
     history({ minDepth: MAX_EVENTS, newGroupDelay: 350 }),
-    invertedEffects.of((tr) => tr.docChanged || tr.effects.some((e) => e.is(metadata)) ? [metadata.of(tr.startState.field(metaField))] : []),
+    invertedEffects.of((tr) => tr.docChanged || tr.effects.some((e) => e.is(metadata) || e.is(existence) || e.is(targetExistence)) ? [metadata.of(tr.startState.field(metaField))] : []),
     EditorState.changeFilter.of((tr) => {
       if (!tr.docChanged) return true;
       const effect = tr.effects.find((e) => e.is(metadata));
@@ -57,13 +79,14 @@ class DraftSession {
   constructor(snapshot, direction = "ha-to-git", extensions = [], onRefusal = () => {
   }) {
     if (!snapshot || snapshot.ok !== true || !["cm6-fixture-v1", "cm6-native-v1"].includes(snapshot.capability) || typeof snapshot.identity !== "string" || typeof snapshot.path !== "string" || !["ha-to-git", "git-to-ha"].includes(direction)) throw Error("Invalid file snapshot.");
+    if (snapshot.capability === "cm6-native-v1" && (typeof snapshot.H_exists !== "boolean" || typeof snapshot.G_exists !== "boolean" || !snapshot.H_exists && snapshot.H !== "" || !snapshot.G_exists && snapshot.G !== "")) throw Error("Invalid file existence snapshot.");
     this.documents = { H: decodeText(snapshot.H), G: decodeText(snapshot.G) };
     this.snapshot = Object.freeze({ ...snapshot });
     this.direction = direction;
     this.source = direction === "ha-to-git" ? "H" : "G";
     this.target = direction === "ha-to-git" ? snapshot.G : snapshot.H;
     this.refusal={notify:onRefusal};
-    this.state = makeState(this.target, extensions, message=>this.refusal.notify(message));
+    this.state = makeState(this.target, extensions, message=>this.refusal.notify(message), this.targetExists, this.targetExists, this.targetExists ? null : this.documents[this.source].policy);
     this.revision = 0;
     this.review = null;
     this.events = 0;
@@ -77,8 +100,10 @@ class DraftSession {
     this.chunkCache = { doc: this.state.doc, source: this.source, chunks };
     return chunks;
   }
+  get targetExists() { return this.snapshot[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true; }
+  get resultExists() { return this.state.field(existenceField); }
   get dirty() {
-    return serialize(this.state) !== this.target;
+    return this.resultExists !== this.targetExists || serialize(this.state) !== this.target;
   }
   switchSource(source) {
     if (!["H", "G"].includes(source)) throw Error("Unknown source.");
@@ -86,7 +111,7 @@ class DraftSession {
   }
   update(tr) {
     this.state = tr.state;
-    if (tr.docChanged || tr.effects.some((e) => e.is(metadata))) {
+    if (tr.docChanged || tr.effects.some((e) => e.is(metadata) || e.is(existence))) {
       this.revision++;
       this.review = null;
       this.events++;
@@ -192,6 +217,9 @@ export {
   makeState,
   metaField,
   metadata,
+  existence,
+  existenceField,
+  targetExistence,
   recovery,
   redo,
   redoDepth,

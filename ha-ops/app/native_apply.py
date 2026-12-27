@@ -309,9 +309,6 @@ class NativeApply:
         directories=self.w.selected_directories(selected, [] if selected_directories is None else selected_directories)
         if not selected and not directories:raise GitFailure('Choose a bounded nonempty file or directory set')
         if any(path.startswith('addon_configs/') or path=='homeassistant/.storage' or path.startswith('homeassistant/.storage/') for path in directories):raise GitFailure('Storage/App directory Apply is unqualified and disabled')
-        storage=bool(selected) and all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
-        app=bool(len(selected)==1 and path_bytes(selected[0]).startswith(b'addon_configs/'))
-        if directories and (storage or app or any(path.startswith('addon_configs/') or path.startswith('homeassistant/.storage/') for path in selected)):raise GitFailure('Directory Apply cannot mix lifecycle policies')
         binding = self._binding(ctx)
         prepared=self.w._prepared()
         if not prepared:raise GitFailure('Prepare a native source before Apply')
@@ -320,7 +317,6 @@ class NativeApply:
         for path,row in directories.items():
             reason=self.directory_refusal(path,row['before'],service_policy['restart'])
             if reason:raise GitFailure(reason)
-        if not storage and not app and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
         self.w.save._source_fresh(ctx,prepared)
         scope_raw=self.w._read_file(self.w.data,b'selection.json').decode()
         index_digest=hashlib.sha256(self.w._index()).hexdigest()
@@ -328,6 +324,13 @@ class NativeApply:
         from native_candidate import capture, patch as candidate_patch, file_proof
         candidate_values = capture(self.w, configuration, generation, version, display, selected, candidates)
         if display is not None:self.w.admit_display_paths(display, [path for path in selected if path not in candidate_values] + list(directories))
+        selected = [path for path in selected if path not in candidate_values or candidate_values[path]['result_exists']]
+        if not selected and not directories:
+            raise GitFailure('No Result creation or changes selected')
+        storage=bool(selected) and all(path_bytes(path).startswith(b'homeassistant/.storage/') for path in selected)
+        app=bool(len(selected)==1 and path_bytes(selected[0]).startswith(b'addon_configs/'))
+        if directories and (storage or app or any(path.startswith('addon_configs/') or path.startswith('homeassistant/.storage/') for path in selected)):raise GitFailure('Directory Apply cannot mix lifecycle policies')
+        if not storage and not app and service_policy['rollback_restart']:raise GitFailure('Core-restart rollback remains unqualified and disabled')
         preview = self.w.preview(ctx.load_options(), exact_paths=selected)
         if preview['source']!=prepared['source']:raise GitFailure('Apply source changed during review')
         rows = {row['path']:row for row in preview['patches']}
@@ -355,7 +358,7 @@ class NativeApply:
             patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_STREAM_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_STREAM_LIMIT))
             if path in candidate_values:
                 candidate = candidate_values[path]
-                patch = candidate_patch(self.w, path, candidate['snapshot']['H'].encode(), candidate['raw'])
+                patch = candidate_patch(self.w, path, candidate['snapshot']['H'].encode(), candidate['raw'], int(target['mode'], 8) if target else 0o644, before_exists=candidate['snapshot']['H_exists'])
             if path.encode() in tree:
                 size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
                 if path in candidate_values:
@@ -423,11 +426,11 @@ class NativeApply:
             if self.w.display_binding(ctx.load_options(), generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         if self.w.selected_directories(selected, list(directories))!=directories:raise GitFailure('Directory changed during Apply Review')
-        record=dict(candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],snapshot=c['snapshot']) for p,c in candidate_values.items()},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+        record=dict(candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],result_exists=c['result_exists'],snapshot=c['snapshot']) for p,c in candidate_values.items() if c['result_exists']},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
         if storage:self._storage_projection(record,current,patch)
-        payload = dict(candidate_noops=[p for p,c in candidate_values.items() if c['raw']==c['snapshot']['H'].encode()],candidate_paths=list(candidate_values),review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
+        payload = dict(candidate_noops=[p for p,c in candidate_values.items() if not c['result_exists'] or c['snapshot']['H_exists'] and c['raw']==c['snapshot']['H'].encode()],candidate_paths=list(candidate_values),review_id=record['nonce'],source=prepared['source'],selected_directories=list(directories),paths=record['paths'],patch=patch.decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=file_metadata_required,parent_required=record['parent_required'],
                     app_service=app_witness['identity']['slug'] if app else None,storage=storage,service_policy=None if app else service_policy,backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message=('Stop App '+app_witness['identity']['slug']+', capture its exact selected-file recovery point, apply the reviewed patch, then Start once. Explicit Roll Back leaves the App stopped.' if app else 'Exact reviewed .storage patch. Selected bytes and identity must remain unchanged before and after Core Stop; any change requires new Review.' if storage else 'Exact live-to-Git patch. Existing unapproved attributes and compatible edits are preserved.'))
         if len(json.dumps(payload).encode()) > PATCH_RESULT_LIMIT:
             raise GitFailure(f'Encoded Apply Review exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
@@ -1146,7 +1149,8 @@ class NativeApply:
         self._guard(ctx,record)
         current=self._capture(record['paths']);self._guard(ctx,record)
         for path, candidate in record.get('candidate_inputs', {}).items():
-            if current[path] is None or current[path]['raw'] != candidate['snapshot']['H'].encode():
+            if ((current[path] is not None) != candidate['snapshot']['H_exists']
+                    or current[path] is not None and current[path]['raw'] != candidate['snapshot']['H'].encode()):
                 raise GitFailure('Candidate live target changed; Reload File and review again')
         parents=self._parent_states(row['path'] for row in record['parent_rows']);self._guard(ctx,record)
         for row in record['attributes']:

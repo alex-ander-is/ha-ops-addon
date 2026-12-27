@@ -1099,3 +1099,33 @@ pre-publication authority loss, restart/no replay and whole-tree Roll Back are
 separate focused cases. Live temporary files are preserved if stopped/ownership
 proof is lost; cleanup is never an unguarded write. Installed App/Lab and actual
 rendered desktop/mobile proof remain separate evidence.
+
+## Editable new destination Results
+
+`test_native_save.py` selectors `new_candidate`, `candidate_existence_schema`,
+`candidate_invalid_absence`, `existing_candidate_empty` and `mixed_no_create`
+exercise strict existence intent, actual exact new JSON Commit, intentional empty
+YAML, mixed no-create omission and stale target observation.
+`test_native_apply.py` selectors `new_candidate`, `existing_candidate_empty` and
+`mixed_no_create` exercise actual Save-produced metadata followed by reverse
+Apply, exact bytes/attributes/index, empty versus absent output, absence rollback
+and late independent-target preservation. Existing `candidate` selectors retain
+exact capture, source/index/owner/backup gates and uncertain-outcome recovery.
+Use these affected selectors with fresh protected-runner basetemps; editing shared
+modules alone is not a reason to run their entire modules.
+
+`node ha-ops/frontend/test/cm6-prototype.test.mjs` includes both directions' native
+existence-only Include/Clean/Undo/Redo, grouped history, manual clearing,
+source-derived new-file BOM/uniform-EOL policy (including BOM-only source, absent
+capture, manual clearing and policy-changing Reload), and existence-changing
+Reload. `test_native_ui.py` selectors `new_file_icons`,
+`exact_result_capture`, `native_drafts_are_isolated`, `cached_result_never`,
+`per_file_reload`, `unchecked_inspection` and `unchecked_open` cover icon identity,
+existence fingerprints, retained draft/history and explicit Include selection.
+`test_cm6_prototype.py::test_native_candidate_http_bound_and_envelope_refuse_before_claim`
+retains bounded HTTP entrypoint refusal. Normal App Shared MCP verification must
+also inspect new/edit SVG icons, visible New file text and empty-source Include
+availability at desktop/narrow widths, preserve manual exclusion across edits
+and history, then confirm actual native Save/Apply and independently read outputs.
+Strict empty JSON remains invalid; intentional zero-byte creation uses supported
+YAML and the existing Include All Changes action.

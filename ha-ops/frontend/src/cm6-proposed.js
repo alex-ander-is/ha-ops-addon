@@ -1,7 +1,7 @@
 import { Chunk } from "@codemirror/merge";
 import { Text, StateEffect, StateField, Transaction } from "@codemirror/state";
 import { isolateHistory, invertedEffects } from "@codemirror/commands";
-import { DraftSession, decodeText, serialize, makeState, metadata, recovery } from "./cm6-session.js";
+import { DraftSession, decodeText, serialize, makeState, metadata, metaField, recovery, existence, targetExistence } from "./cm6-session.js";
 function codePointBoundary(text, position2) {
   if (position2 <= 0 || position2 >= text.length) return true;
   const before = text.charCodeAt(position2 - 1), after = text.charCodeAt(position2);
@@ -142,7 +142,7 @@ class ProposedSession extends DraftSession {
       const latest = this.latestSnapshot;
       if (latest.identity !== this.snapshot.identity) {
         const target = latest[this.direction === "ha-to-git" ? "G" : "H"];
-        if (target !== this.target || latest.path !== this.snapshot.path || latest.metadata_policy !== this.snapshot.metadata_policy) this.conflict = "Historical draft uses an older target; Clean All Changes to use the latest loaded pair.";
+        if ((latest[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true) !== this.targetExists || target !== this.target || latest.path !== this.snapshot.path || latest.metadata_policy !== this.snapshot.metadata_policy) this.conflict = "Historical draft uses an older target; Clean All Changes to use the latest loaded pair.";
         else this.reload(latest);
       }
       this.syncContext();
@@ -151,18 +151,23 @@ class ProposedSession extends DraftSession {
   clean(token) {
     if (token.session !== this || token.revision !== this.revision || token.identity !== this.snapshot.identity || token.latest !== this.latestSnapshot.identity) throw Error("Draft or loaded file changed; confirm Clean All Changes again.");
     const snapshot = this.latestSnapshot, raw = snapshot[this.direction === "ha-to-git" ? "G" : "H"], parsed = decodeText(raw);
-    if (raw === serialize(this.state) && snapshot.identity === this.snapshot.identity && !this.conflict) return {};
-    return { changes: { from: 0, to: this.state.doc.length, insert: parsed.text }, effects: [metadata.of({ policy: parsed.policy, touched: [] }), contextEffect.of({ snapshot, conflict: "" })], annotations: [isolateHistory.of("full"), recovery.of(true)], userEvent: "input.accept" };
+    const targetExists = snapshot[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true;
+    const resultPolicy = targetExists ? parsed.policy : decodeText(snapshot[this.direction === "ha-to-git" ? "H" : "G"]).policy;
+    if (this.resultExists === (snapshot[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true) && raw === serialize(this.state) && snapshot.identity === this.snapshot.identity && !this.conflict) return {};
+    return { changes: { from: 0, to: this.state.doc.length, insert: parsed.text }, effects: [targetExistence.of(snapshot[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true), existence.of(snapshot[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true), metadata.of({ policy: resultPolicy, touched: [] }), contextEffect.of({ snapshot, conflict: "" })], annotations: [isolateHistory.of("full"), recovery.of(true)], userEvent: "input.accept" };
+  }
+  get emptyCreationAvailable() {
+    return !this.targetExists && !this.resultExists && decodeText(this.sourceRaw).text === "" && (this.snapshot[this.direction === "ha-to-git" ? "H_exists" : "G_exists"] ?? true);
   }
   includeAll(token = this.token()) {
     if (token.session !== this || token.revision !== this.revision || token.identity !== this.snapshot.identity || this.conflict) throw Error("Draft authority changed; bulk inclusion refused.");
     const pending = this.proposed;
-    if (!pending.length) return {};
+    if (!pending.length) return this.emptyCreationAvailable ? { effects: existence.of(true), annotations: isolateHistory.of("full"), userEvent: "input.accept" } : {};
     const specs = pending.map((part) => this.move("source", part.key, token).changes).sort((a, b) => a.from - b.from || a.to - b.to);
     for (let i = 1; i < specs.length; i++) if (specs[i].from < specs[i - 1].to || specs[i].from === specs[i - 1].to && (specs[i].from === specs[i].to || specs[i - 1].from === specs[i - 1].to)) throw Error("Overlapping bulk changes; draft preserved.");
     const next = specs.slice().reverse().reduce((text, c) => text.slice(0, c.from) + c.insert + text.slice(c.to), this.state.doc.toString());
-    const parsed = decodeText(serialize(this.state));
-    decodeText((parsed.policy.bom ? "\uFEFF" : "") + next.replace(/\n/g, parsed.policy.eol));
+    const policy = this.state.field(metaField).policy;
+    decodeText((policy.bom ? "\uFEFF" : "") + next.replace(/\n/g, policy.eol));
     return { changes: specs, annotations: isolateHistory.of("full"), userEvent: "input.accept" };
   }
   get sourceRaw() {
@@ -250,10 +255,11 @@ class ProposedSession extends DraftSession {
     if (fresh.path !== this.snapshot.path || fresh.case !== this.snapshot.case) throw Error("Reload returned another file.");
     this.latestSnapshot = Object.freeze({ ...fresh });
     try {
+      if ((fresh[this.direction === "ha-to-git" ? "G_exists" : "H_exists"] ?? true) !== this.targetExists) throw Error("Target existence changed; draft preserved. Clean All Changes to use the latest target.");
       const oldT = this.targetText, oldS = decodeText(this.sourceRaw).text, R = this.state.doc.toString();
       const targetRaw = fresh[this.direction === "ha-to-git" ? "G" : "H"], sourceRaw = fresh[this.direction === "ha-to-git" ? "H" : "G"];
       const newT = decodeText(targetRaw).text, newS = decodeText(sourceRaw).text, local = this.local;
-      if (local.length && (policy(targetRaw) !== policy(this.target) || policy(sourceRaw) !== policy(this.sourceRaw))) throw Error("BOM/newline policy changed over a local draft.");
+      if (this.dirty && (policy(targetRaw) !== policy(this.target) || policy(sourceRaw) !== policy(this.sourceRaw))) throw Error("BOM/newline policy changed over a local draft.");
       const oldSource = this.canonical, sourceEdits = changes(oldS, newS), newSource = changes(oldT, newS);
       for (const edit of sourceEdits) {
         const spans = [];
@@ -280,6 +286,7 @@ class ProposedSession extends DraftSession {
         this.snapshot = Object.freeze({ ...fresh });
         this.documents = { H: decodeText(fresh.H), G: decodeText(fresh.G) };
         this.chunkCache = null;
+        if (!this.targetExists && !this.resultExists) this.state = this.state.update({ effects: metadata.of({ policy: decodeText(sourceRaw).policy, touched: [] }), annotations: Transaction.addToHistory.of(false) }).state;
         this.conflict = "";
         this.review = null;
         this.syncContext();
@@ -287,7 +294,7 @@ class ProposedSession extends DraftSession {
       }
       const next = new ProposedSession(fresh, this.direction, extensions, onRefusal), text = apply(newT, retained);
       const expected = (decodeText(targetRaw).policy.bom ? "\uFEFF" : "") + text.replace(/\n/g, decodeText(targetRaw).policy.eol);
-      next.state = makeState(expected, [...contextExtensions(fresh), ...extensions], message=>next.refusal.notify(message));
+      next.state = makeState(expected, [...contextExtensions(fresh), ...extensions], message=>next.refusal.notify(message), next.targetExists, this.resultExists);
       if (serialize(next.state) !== expected) throw Error("Rebased result was refused; exact old draft preserved.");
       return next;
     } catch (error) {

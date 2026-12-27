@@ -951,7 +951,7 @@ def candidate_review(ctx, path, result, direction='save', revision=1):
     ticket = preview['native_result']['ticket']
     read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=ticket, direction=direction, path=path))
     assert read['ok'] and read.get('snapshot'), read
-    candidate = dict(path=path, identity=read['snapshot']['identity'], revision=revision, result=result)
+    candidate = dict(path=path, identity=read['snapshot']['identity'], revision=revision, result=result, result_exists=True)
     payload = dict(selected=[path], preview_ticket=ticket, candidates=[candidate])
     if direction == 'save':
         payload['subject'] = 'Commit exact selected Result'
@@ -1206,3 +1206,129 @@ def test_cached_candidate_refuses_later_exec_mode_change_without_dropping_result
     fresh_ticket = command(ctx, 'native_preview', {'direction':'save'})['native_result']['ticket']
     read = web.dispatch_command(ctx, 'native_preview_file', dict(request,ticket=fresh_ticket))
     assert read['ok'] and 'snapshot' not in read and 'executable-mode' in read['cm6_reason']
+
+
+def test_new_candidate_json_real_save_checkpoint(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/.vscode/settings.json'
+    (root / path).parent.mkdir()
+    source = b'{"accepted": true, "omitted": "source only"}\n'
+    (root / path).write_bytes(source)
+    result = '{"accepted": true, "manual": "kept"}\n'
+    reviewed, snapshot, _ = candidate_review(ctx, path, result)
+    assert snapshot['H_exists'] is True and snapshot['G_exists'] is False
+    assert reviewed['ok'], reviewed
+    assert 'new file mode' in reviewed['native_result']['files'][0]['patch']
+    outcome = save(ctx, reviewed['native_result'])
+    assert outcome['ok'], outcome
+    assert git(remote, 'cat-file', 'blob', tip(remote) + ':' + path) == result.encode()
+    assert (root / path).read_bytes() == source
+    assert git(remote, 'show', tip(remote) + ':README.md') == b'repository only\n'
+
+
+@pytest.mark.parametrize('exists', [False, True])
+def test_new_candidate_empty_intent_never_falls_back(save_fixture, exists):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/new.yaml'
+    reviewed, snapshot, payload = candidate_review(ctx, path, '')
+    payload['candidates'][0]['result_exists'] = exists
+    reviewed = command(ctx, 'native_review_save', payload)
+    assert reviewed['ok'], reviewed
+    assert bool(reviewed['native_result']['files']) == exists
+    outcome = save(ctx, reviewed['native_result'])
+    assert outcome['ok'], outcome
+    names = git(remote, 'ls-tree', '-r', '--name-only', tip(remote)).splitlines()
+    assert (path.encode() in names) == exists
+    manifest = Manifest.parse(git(remote, 'show', tip(remote) + ':.ha-ops/permissions.json'))
+    assert any(r.path == path.encode() for r in manifest.entries) == exists
+    if exists:
+        assert git(remote, 'cat-file', 'blob', tip(remote) + ':' + path) == b''
+    else:
+        before = tip(remote)
+        _, _, payload = candidate_review(ctx, path, '')
+        payload['candidates'][0]['result_exists'] = False
+        reviewed = command(ctx, 'native_review_save', payload)
+        assert reviewed['ok'], reviewed
+        outcome = save(ctx, reviewed['native_result'])
+        assert outcome['ok'] and not outcome['native_result']['published'], outcome
+        assert tip(remote) == before
+
+
+@pytest.mark.parametrize('existence', [None, 0, 1, 'true', [], {}])
+def test_candidate_existence_schema_is_strict(save_fixture, existence):
+    ctx, w, root, remote = save_fixture
+    reviewed, _, payload = candidate_review(ctx, 'homeassistant/configuration.yaml', 'manual: kept\n')
+    before = tip(remote)
+    payload['candidates'][0]['result_exists'] = existence
+    refused = command(ctx, 'native_review_save', payload)
+    assert not refused['ok'] and tip(remote) == before
+
+
+@pytest.mark.parametrize('path,result,existence', [
+    ('homeassistant/configuration.yaml', '', False),
+    ('homeassistant/new.yaml', 'source: no fallback\n', False),
+    ('homeassistant/.vscode/settings.json', '', True),
+])
+def test_candidate_invalid_absence_and_empty_json_refuse(save_fixture, path, result, existence):
+    ctx, w, root, remote = save_fixture
+    if path.endswith('.json'):
+        (root / path).parent.mkdir()
+        (root / path).write_text('{}\n')
+    reviewed, snapshot, payload = candidate_review(ctx, path, result)
+    payload['candidates'][0]['result_exists'] = existence
+    before = tip(remote)
+    refused = command(ctx, 'native_review_save', payload)
+    assert not refused['ok'] and tip(remote) == before
+
+
+def test_new_candidate_snapshot_rejects_target_appearance_during_read(save_fixture):
+    from native_candidate import snapshot
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/nested/deleted.yaml'
+    # This Git-to-HA destination is absent, with a pinned regular source.
+    preview = command(ctx, 'native_preview', {'direction': 'apply'})['native_result']
+    raw = w.git._raw
+    def appeared(args, **kwargs):
+        value = raw(args, **kwargs)
+        if args[:2] == ('cat-file', 'blob'):
+            (root / path).write_bytes(b'')
+        return value
+    with mock.patch.object(w.git, '_raw', side_effect=appeared):
+        with pytest.raises(GitFailure, match='stale|changed'):
+            snapshot(w, ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(), preview['ticket'], 'apply', path)
+    assert (root / path).read_bytes() == b''
+
+
+def test_existing_candidate_empty_result_is_not_deletion(save_fixture):
+    ctx, w, root, remote = save_fixture
+    path = 'homeassistant/configuration.yaml'
+    reviewed, snapshot, _ = candidate_review(ctx, path, '')
+    assert snapshot['G_exists'] is True and reviewed['ok'], reviewed
+    assert save(ctx, reviewed['native_result'])['ok']
+    assert path.encode() in git(remote, 'ls-tree', '-r', '--name-only', tip(remote)).splitlines()
+    assert git(remote, 'cat-file', 'blob', tip(remote) + ':' + path) == b''
+
+
+def test_mixed_no_create_save_omits_file_parent_and_manifest(save_fixture):
+    ctx, w, root, remote = save_fixture
+    skipped = 'homeassistant/.vscode/settings.json'
+    (root / skipped).parent.mkdir()
+    (root / skipped).write_text('{"do_not_copy": true}\n')
+    reviewed, _, payload = candidate_review(ctx, skipped, '{}\n')
+    no_create = dict(payload['candidates'][0], result='', result_exists=False)
+    selected = 'homeassistant/configuration.yaml'
+    reviewed, _, payload = candidate_review(ctx, selected, 'manual: only selected\n')
+    # Both files share the newly displayed complete Preview.
+    ticket = payload['preview_ticket']
+    read = web.dispatch_command(ctx, 'native_preview_file', dict(ticket=ticket, direction='save', path=skipped))
+    no_create['identity'] = read['snapshot']['identity']
+    payload['selected'].append(skipped); payload['candidates'].append(no_create)
+    reviewed = command(ctx, 'native_review_save', payload)
+    assert reviewed['ok'], reviewed
+    assert [row['path'] for row in reviewed['native_result']['files']] == [selected]
+    assert save(ctx, reviewed['native_result'])['ok']
+    names = git(remote, 'ls-tree', '-r', '--name-only', tip(remote)).splitlines()
+    assert skipped.encode() not in names
+    manifest = Manifest.parse(git(remote, 'show', tip(remote) + ':.ha-ops/permissions.json'))
+    assert all(not row.path.startswith(b'homeassistant/.vscode') for row in manifest.entries)
+    assert (root / skipped).read_text() == '{"do_not_copy": true}\n'

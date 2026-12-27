@@ -139,13 +139,14 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
     if modes and modes[1] != modes[2]:
         raise GitFailure('Git executable-mode change requires whole-file selection; CM6 text Result cannot represent it')
     tree = workflow._tree(display['binding'][0]['source'])
-    if key not in tree or tree[key][0] not in (b'100644', b'100755'):
+    if key in tree and tree[key][0] not in (b'100644', b'100755'):
         raise GitFailure('CM6 requires an existing regular Git file; use whole-file review')
     before = _observe(workflow.git.root, key)
-    if not before[1]:
-        raise GitFailure('CM6 requires an existing live file; use whole-file review')
-    live = workflow._read_bounded_file(workflow.git.root, key, False, LIMIT)
-    git = workflow.git._raw(('cat-file', 'blob', tree[key][1].decode()), blob_io_limit=LIMIT)
+    H_exists, G_exists = bool(before[1]), key in tree
+    if not (H_exists if direction == 'save' else G_exists):
+        raise GitFailure('CM6 requires a present source; use whole-file review')
+    live = workflow._read_bounded_file(workflow.git.root, key, False, LIMIT) if H_exists else b''
+    git = workflow.git._raw(('cat-file', 'blob', tree[key][1].decode()), blob_io_limit=LIMIT) if G_exists else b''
     if path.startswith('homeassistant/.storage/'):
         storage_file_policy(path, live[:16]); storage_file_policy(path, git[:16])
     try:
@@ -156,9 +157,9 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
     binding = workflow.display_binding(options, generation, version)
     if _observe(workflow.git.root, key) != before or binding != display['binding']:
         raise GitFailure('Preview is stale; run a fresh Preview.')
-    identity = hashlib.sha256(json.dumps([ticket, path, direction, binding, H, G], sort_keys=True).encode()).hexdigest()
+    identity = hashlib.sha256(json.dumps([ticket, path, direction, binding, H, G, H_exists, G_exists], sort_keys=True).encode()).hexdigest()
     return dict(ok=True, capability='cm6-native-v1', identity=identity, path=path,
-                H=H, G=G, ticket=ticket, direction=direction,
+                H=H, G=G, H_exists=H_exists, G_exists=G_exists, ticket=ticket, direction=direction,
                 syntax='json' if path.startswith('homeassistant/.storage/') or path.endswith('.json') else 'yaml')
 
 
@@ -172,7 +173,8 @@ def capture(workflow, options, generation, version, display, selected, candidate
     for item in candidates:
         if time.monotonic() > deadline:
             raise GitFailure('Candidate preparation timed out; choose fewer files')
-        if (not isinstance(item, dict) or set(item) != {'path', 'identity', 'revision', 'result'}
+        if (not isinstance(item, dict) or set(item) != {'path', 'identity', 'revision', 'result', 'result_exists'}
+                or type(item['result_exists']) is not bool
                 or type(item['revision']) is not int or item['revision'] < 0
                 or not isinstance(item['identity'], str) or item['path'] not in selected
                 or item['path'] in result):
@@ -184,7 +186,11 @@ def capture(workflow, options, generation, version, display, selected, candidate
         raw = text_bytes(item['result']); total += len(raw)
         if total > TOTAL_LIMIT:
             raise GitFailure('Aggregate candidate byte limit exceeded')
-        syntax(item['path'], item['result'])
+        target_exists = snap['G_exists'] if display['direction'] == 'save' else snap['H_exists']
+        if not item['result_exists'] and (raw or target_exists):
+            raise GitFailure('Absent Result requires an absent target and empty bytes')
+        if item['result_exists']:
+            syntax(item['path'], item['result'])
         if time.monotonic() > deadline:
             raise GitFailure('Candidate preparation timed out; choose fewer files')
         result[item['path']] = dict(item, raw=raw, snapshot=snap,
@@ -192,17 +198,19 @@ def capture(workflow, options, generation, version, display, selected, candidate
     return result
 
 
-def patch(workflow, path, before, after, mode=0o644):
-    if before == after:
+def patch(workflow, path, before, after, mode=0o644, before_exists=True):
+    if before_exists and before == after:
         return b''
     with tempfile.TemporaryDirectory(prefix='cm6-candidate-', dir=workflow.data) as name:
         root = Path(name)
         a, b = root / 'a' / path, root / 'b' / path
         a.parent.mkdir(parents=True); b.parent.mkdir(parents=True)
-        a.write_bytes(before); b.write_bytes(after)
-        a.chmod(mode); b.chmod(mode)
+        if before_exists:
+            a.write_bytes(before); a.chmod(mode)
+        b.write_bytes(after); b.chmod(mode)
         # Same owned no-index construction as native historical Restore.
-        options = PATCH_DIFF_OPTIONS[:-2] + ('--src-prefix=', '--dst-prefix=')
-        return workflow.git._raw(('-C', str(root), 'diff', '--no-index') + options
-                                 + ('--', str(a.relative_to(root)), str(b.relative_to(root))),
+        options = PATCH_DIFF_OPTIONS[:-2] + ('--src-prefix=', '--dst-prefix=') if before_exists else PATCH_DIFF_OPTIONS
+        directory = root if before_exists else root / 'b'
+        return workflow.git._raw(('-C', str(directory), 'diff', '--no-index') + options
+                                 + ('--', str(a.relative_to(root)) if before_exists else '/dev/null', str(b.relative_to(directory))),
                                  framed=False, allowed_returncodes=(0, 1), discovery_ceiling=workflow.data)

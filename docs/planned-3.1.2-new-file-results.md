@@ -1,7 +1,8 @@
 # Planned 3.1.2: recognizable file changes and editable new-file Results
 
-Status: PLANNED. This document records the requested outcome, not implementation,
-release approval, a version bump, a tag or Home Assistant installation.
+Status: IMPLEMENTED, pending release. The implementation
+uses the accepted clarifications below. This status grants no release approval,
+version bump, tag or Home Assistant installation.
 Decision recorded: December 27, 2026.
 
 ## User outcome and agreed requirements
@@ -32,10 +33,9 @@ The required demonstrated case is HA to Git: a small ordinary UTF-8 YAML/JSON
 file exists in live HA and is absent from the pinned Git source, as with
 `homeassistant/.vscode/settings.json` in the user's screenshot.
 
-Proposed consistent extension: use the same new-destination behavior for Git to
-HA where the existing native engine already permits creating that path. Confirm
-this direction and any new `.storage` creation coverage at implementation intake;
-do not silently broaden storage admission or introduce another recovery engine.
+Accepted scope: use the same new-destination behavior for Git to HA where the
+existing native engine already permits creating that path. Storage admission
+remains unchanged; this work introduces no new recovery engine.
 Existing supported `.storage` operations continue to use their current policy
 and stopped-Core Snapshot/recovery boundary.
 
@@ -49,9 +49,14 @@ Only selected, reviewed creation intent may enter Commit or Apply.
 
 Rejecting all source content leaves no file creation to perform. Model absence
 separately from an existing zero-byte file: equal empty text is not proof of
-equal file state. Preserve any already supported explicit empty-file creation;
-settle its minimal unambiguous representation before coding the affected case.
-Do not silently create an empty file or discard an explicitly intended one.
+equal file state. An absent destination starts with no creation intent. Include All Changes on a
+present zero-byte source explicitly accepts an empty file using the existing
+action and a short explanation; native Undo/Redo restores that existence state.
+Clean returns to absence, and clearing all new Result bytes removes creation
+intent. An existing destination stays present when its Result is empty. Strict
+JSON syntax still rejects zero-byte JSON; zero-byte YAML is supported. A checkbox
+alone never grants empty creation. Manual exclusion preserves draft and history;
+ordinary editing and history never automatically select an excluded file.
 
 Determine the icon from the pinned change/destination identity. Including,
 excluding or editing a draft does not turn a new file into an existing-file edit.
@@ -99,7 +104,7 @@ locally. No icon dependency or new editor/diff library is proposed.
 | Metadata and adjacent paths | Creation uses reviewed attributes; unselected files/index entries remain unchanged. Preserve protected-path and ignore refusals. |
 | Existing modified file | Edit icon; current partial Result/whole-file behavior and operation guards remain intact. |
 | Reload/restart/uncertain publication | No approval or write/publication replay. Use existing durable operation evidence; do not invent draft persistence across restart beyond the current contract. |
-| Optional Apply direction | If confirmed in scope, isolated creation/readback and interruption/recovery proof through the actual native Apply entrypoint, including a racing independent target. |
+| Admitted Apply direction | Isolated exact creation/readback with Save-produced same-commit metadata; absence rollback and racing independent-target preservation through actual native entrypoints. |
 
 Use behavior-based affected backend/frontend tests and the normal App harness,
 not only a standalone editor fixture. Reuse unchanged prior proofs, and run the
@@ -114,7 +119,38 @@ fix the separate oversized `automations.yaml` case. It does not add binary,
 symlink, arbitrary-extension or protected-file editing, component API probes,
 automatic acceptance, a new synchronization layer or release recovery protocol.
 
-Implementation must resolve the explicitly proposed direction/empty-file
-details above, use the normal audit and commit gates, and review the rendered
-workflow. Updating this plan alone does not authorize implementation, release
-publication, version/tag changes or installation on home HA.
+Implementation follows the accepted direction and empty-file contract above and
+retains the normal independent audit, rendered workflow and commit gates. No
+release publication, version/tag change or installation on home HA is included.
+
+## Implemented contour and verification boundary
+
+Native snapshots and candidate identity bind `H_exists` and `G_exists`; strict
+candidate envelopes bind boolean `result_exists` with exact bytes/revision.
+Absent no-create entries suppress whole-source fallback and are omitted from
+file patches, blobs, attributes, parent creation and permissions metadata. A
+no-create-only Apply refuses before backup/lifecycle work. Existing independent
+control-only Save behavior remains available. Native Git generates creation
+patches from `/dev/null`; the ordinary Save index/publication and Apply
+metadata/freshness/recovery engines retain authority.
+
+CodeMirror native history includes existence-only actions, and cached/mounted
+captures and review fingerprints retain existence. New destinations inherit the
+source BOM and uniform newline policy for accepted and manual content; that
+latent policy emits no bytes while Result is absent. Existing destinations
+retain their own policy. Reload treats destination
+appearance/disappearance as a target change and preserves draft/history behind
+a conflict until explicit Clean. Newness and bundled icons derive from pinned
+Preview identity, independently of Result edits or selection.
+
+Focused real-Git checks cover exact new `.vscode/settings.json` Commit; explicit
+empty YAML versus no creation; mixed skipped/materialized candidates; strict
+existence schema and JSON syntax; Save-to-Apply same-commit metadata; exact new
+Apply bytes/attributes/index; absence rollback; and zero/nonzero racing targets
+after capacity waits. Existing candidate ownership, index, stale-proof and
+publication/recovery checks remain in the affected selection. Node checks cover
+existence-only Include/Clean/Undo/Redo, grouped history, manual clearing,
+existing-empty preservation and existence-changing Reload. Normal App Shared MCP
+rendering and confirmation are independent integration-review obligations;
+physical Android/iOS qualification and a complete release-input suite are not
+claimed by these developer checks. See `TESTING.md` for the focused selectors.

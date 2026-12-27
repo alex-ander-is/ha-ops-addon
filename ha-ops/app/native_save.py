@@ -109,7 +109,7 @@ class NativeSave:
         if any(path not in rows for path in selected):
             raise GitFailure('Selected file is no longer eligible; Preview again')
         selected = sorted(selected)
-        files = [rows[path] for path in selected]
+        files = [rows[path] for path in selected if path not in candidate_values or candidate_values[path]['result_exists']]
         live = self._live(selected)
         if live != live_before:
             raise GitFailure("Selected input changed across displayed Save evidence")
@@ -122,9 +122,9 @@ class NativeSave:
             if path in candidate_values:
                 candidate = candidate_values[path]
                 oid = g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=candidate['raw']).strip()
-                row['patch'] = patch(w, path, candidate['snapshot']['G'].encode(), candidate['raw'], int(tree[key][0], 8)).decode('utf8')
+                row['patch'] = patch(w, path, candidate['snapshot']['G'].encode(), candidate['raw'], int(tree[key][0], 8) if key in tree else int(row['metadata']['after']['mode'], 8), before_exists=candidate['snapshot']['G_exists']).decode('utf8')
                 row.pop('intraline', None)
-                row['candidate'] = dict(revision=candidate['revision'], sha256=candidate['sha256'], noop=candidate['raw'] == candidate['snapshot']['G'].encode())
+                row['candidate'] = dict(revision=candidate['revision'], sha256=candidate['sha256'], result_exists=candidate['result_exists'], noop=candidate['snapshot']['G_exists'] and candidate['raw'] == candidate['snapshot']['G'].encode())
             else:
                 oid = g._raw(('hash-object', '--path=' + path, '--', str(g.root / path))).strip()
             if not re.fullmatch(b'[0-9a-f]{40}', oid):

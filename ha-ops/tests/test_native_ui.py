@@ -938,7 +938,7 @@ def _diff_row_js(body):
     setup = """
 const assert=require('node:assert/strict');class LitElement{}
 const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null,live=value=>value;
-const mdiChevronDown='down',mdiChevronRight='right',mdiFolder='folder',mdiFileOutline='file';
+const mdiChevronDown='down',mdiChevronRight='right',mdiFolder='folder',mdiFileOutline='file',mdiFileStarFourPointsOutline='new-file',mdiFileEditOutline='edit-file',mdiStarFourPoints='star';
 const baseUrl=()=> 'http://127.0.0.1/';
 const allTemplates=value=>Array.isArray(value)?value.flatMap(allTemplates):value?.strings?[value,...value.values.flatMap(allTemplates)]:[];
 const eventHandler=(template,event)=>{const owner=allTemplates(template).find(t=>t.strings.some(part=>part.includes('@'+event+'=')));return owner?.values[owner.strings.findIndex(part=>part.includes('@'+event+'='))];};
@@ -1471,7 +1471,7 @@ def test_exact_result_capture_fences_delayed_review_and_cached_selection():
  const path='homeassistant/a.yaml';n.result={ticket:'one',intent:'save',patches:[{path,kind:'modified'}]};
  n.selectedFiles.add(path);n.fileDetails.set(path,{snapshot:{path,identity:'native'}});
  let revision=1,text='accepted: yes\\nmanual: keep\\n',nodes=[];
- const editor={snapshot:{path},session:{direction:'ha-to-git'},captureCandidate:()=>Object.freeze({path,identity:'native',revision,result:text}),suspend:()=>({session:{nativeHistory:'retained',direction:'ha-to-git'}}),remove:()=>{nodes=[];}};
+ const editor={snapshot:{path},session:{direction:'ha-to-git'},captureCandidate:()=>Object.freeze({path,identity:'native',revision,result:text,result_exists:true}),suspend:()=>({session:{nativeHistory:'retained',direction:'ha-to-git'}}),remove:()=>{nodes=[];}};
  nodes=[editor];n.renderRoot={querySelectorAll:()=>nodes};
  let finish,body;n.runCommand=async(command,payload)=>{body=payload;return new Promise(resolve=>finish=resolve);};
  const waiting=n.reviewSave();assert.equal(body.candidates[0].result,text);
@@ -1480,7 +1480,7 @@ def test_exact_result_capture_fences_delayed_review_and_cached_selection():
  n.openFiles.add(path);n.expandFile(path,false);assert.equal(nodes.length,0);assert.equal(n.nativeDrafts.get(n.nativeDraftKey(path)).session.nativeHistory,'retained');
  assert.equal(n.captureCandidates()[0].result,text);
  n.toggleFile(path,false);assert.deepEqual(n.captureCandidates(),[]);assert(n.nativeDrafts.has(n.nativeDraftKey(path)));
- n.toggleFile(path,true);assert.equal(n.openFiles.size,0);assert.equal(n.captureCandidates()[0].revision,revision);
+ n.toggleFile(path,true);assert.equal(n.openFiles.size,0);assert.equal(n.captureCandidates()[0].revision,revision);assert.equal(n.captureCandidates()[0].result_exists,true);
  // Changes that escape the event handler still cannot pass a frozen confirmation.
  n.saveReview={review_id:'new',source:'s',branch:'b',subject:n.saveSubject,files:[],selected_directories:[],parent_changes:[]};
  n.openSaveConfirmation();const context=n.saveConfirmation;n.nativeDrafts.get(n.nativeDraftKey(path)).candidate={...n.nativeDrafts.get(n.nativeDraftKey(path)).candidate,revision:99};
@@ -1670,3 +1670,22 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
 const view=n.applyTemplate(false,false);assert(view.includes('restore exact historical bytes and attributes'));assert(view.includes('Approve required historical parent attributes'));assert(view.includes('Confirm exact Restore'));assert(view.includes('a'.repeat(40)));assert(!view.includes('apply the exact reviewed .storage patch'));
 """
     result=subprocess.run(['node','-e',script],capture_output=True,text=True);assert result.returncode==0,result.stderr
+
+
+def test_new_file_icons_remain_pinned_and_existence_only_review_is_fenced():
+    _diff_row_js("""
+ const n=new HaOpsNativePreview();n.connection='http';
+ const path='homeassistant/.vscode/settings.json';n.result={ticket:'one',intent:'save',patches:[{path,kind:'added'}]};
+ let exists=false;const session={direction:'ha-to-git',dirty:false};
+ const editor={snapshot:{path},session,captureCandidate:()=>({path,identity:'native',revision:1,result:'',result_exists:exists})};
+ n.fileDetails.set(path,{snapshot:{path,identity:'native'}});n.renderRoot={querySelectorAll:()=>[editor]};n.selectedFiles.add(path);
+ const before=n.candidateSelectionIdentity();exists=true;assert.notEqual(n.candidateSelectionIdentity(),before);
+ const shown=allTemplates(fileRow(n,path));assert(shown.some(t=>t.values.includes('new-file')));assert(shown.some(t=>t.values.includes('star')));assert(shown.some(t=>t.strings.join('').includes('New file')));
+ n.toggleFile(path,false);session.dirty=true;
+ const event=intent=>({target:editor,detail:{actor:editor,session,revision:session.revision,intent,path,identity:session.snapshot?.identity,direction:session.direction}});
+ session.revision=2;session.snapshot={path,identity:'native',ticket:'one'};
+ n.nativeResultMutated(path,event('change'));assert(!n.selectedFiles.has(path));
+ session.revision++;n.nativeResultMutated(path,event('include-all'));assert(n.selectedFiles.has(path));
+ assert(allTemplates(fileRow(n,path)).some(t=>t.values.includes('new-file')));
+ n.result.patches=[{path,kind:'modified'}];assert(allTemplates(fileRow(n,path)).some(t=>t.values.includes('edit-file')));
+ """)
