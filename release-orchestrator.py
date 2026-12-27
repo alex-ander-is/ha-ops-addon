@@ -149,7 +149,9 @@ def validate_journal(state, root, gitdir):
             or not re.fullmatch('[0-9a-f]{64}', str(state.get('intent_digest')))):
         raise Blocked('coordinator identity/schema mismatch')
     validate_intent(state.get('intent'))
-    if state['intent_digest'] != digest({'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}):
+    identity = {'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}
+    if state.get('same_version'): identity['same_version'] = state['same_version']
+    if state['intent_digest'] != digest(identity):
         raise Blocked('coordinator immutable intent mismatch')
     if state['status'] == 'complete' and (state['phase'] != 'complete' or not isinstance(state.get('receipt'), dict)
             or state['receipt'].get('complete') is not True or state['receipt'].get('blockers') != []
@@ -167,6 +169,7 @@ class Runner:
         self.retry_effect = None
         self.observations = ci.Observations('release-runner')
         self.p.observations = self.observations
+        self.p.ci_module = ci
 
     def save(self, phase=None, **values):
         if phase or 'effect' in values or 'metadata_issuance' in values: self.observations.invalidate()
@@ -397,7 +400,8 @@ class Runner:
                 observed = self.p.remote('refs/heads/main')
                 if observed not in ({'refs/heads/main': self.p.state['old']}, {'refs/heads/main': sha}):
                     raise Blocked('origin main changed before push')
-            if gate == 'implementation': self.retired_metadata_guard()
+            if self.state.get('same_version'): self.p.same_version_guard(sha, tag=gate=='tag')
+            elif gate == 'implementation': self.retired_metadata_guard()
             self.hosted_guard()
             # CI and remote reads above may block: local authority must be last.
             self.guard(sha)
@@ -418,7 +422,32 @@ class Runner:
         state = self.ci_state('refs/tags/' + self.state['version'] if gate == 'tag' else 'refs/heads/main', sha, complete=complete)
         self.save(**{gate + '_ci': state})
 
+    def prepare_recovery_metadata(self):
+        self.context()
+        same=self.state['same_version']; implementation=same['implementation']
+        message=self.p.git('log','-1','--format=%B',same['original'])+'\n\nRelease-Recovery-For: '+same['original']
+        tree=self.p.git('rev-parse',implementation+'^{tree}')
+        issuance=dict(parent=implementation,tree=tree,message=message,same_version=same,intent_digest=self.state['intent_digest'])
+        head=self.p.git('rev-parse','HEAD')
+        if head==implementation:
+            self.guard(implementation); self.ci_state('refs/heads/main',implementation)
+            self.p.same_version_guard(head)
+            if self.p.remote('refs/heads/main')!={'refs/heads/main':implementation}:raise Blocked('main changed before recovery seal')
+            self.guard(implementation)
+            self.save('metadata-commit',version=same['version'],metadata_tree=tree,metadata_issuance=issuance,effect={'name':'recovery-seal','parent':implementation})
+            self.p.same_version_guard(head); self.guard(implementation)
+            self.p.git('commit','--allow-empty','-m',message)
+            head=self.p.git('rev-parse','HEAD')
+        elif self.state.get('metadata_issuance')!=issuance:
+            raise Blocked('recovery child lacks exact durable issuance')
+        seal=policy.recovery_seal(head)
+        if not seal or seal['original']!=same['original'] or seal['implementation']!=implementation or self.p.git('rev-parse',head+'^{tree}')!=tree:
+            raise Blocked('unexpected recovery child')
+        self.save('metadata-publication',metadata_sha=head)
+        self.guard(head)
+
     def prepare_metadata(self):
+        if self.state.get('same_version'): return self.prepare_recovery_metadata()
         self.context()
         implementation = self.state['intent']['implementation_sha']
         head = self.p.git('rev-parse', 'HEAD')
@@ -529,6 +558,7 @@ class Runner:
         self.guard(head)
 
     def verify_release(self):
+        if self.state.get('same_version'):self.p.same_version_guard(self.state['metadata_sha'],tag=True)
         sha, tag = self.state['metadata_sha'], self.state['version']
         self.guard(sha)
         ref = 'refs/tags/' + tag
@@ -548,6 +578,7 @@ class Runner:
                                         'published_at': release['published_at'], 'draft': False, 'prerelease': False, 'latest': True})
 
     def cleanup(self):
+        if self.state.get('same_version'):self.p.same_version_guard(self.state['metadata_sha'],tag=True)
         sha = self.state['metadata_sha']
         self.guard(sha)
         if self.p.remote('refs/heads/main') != {'refs/heads/main': sha}: raise Blocked('published main changed before cleanup')
@@ -645,12 +676,15 @@ class Runner:
     def retired_metadata_guard(self):
         record = self.state.get('retired_metadata')
         if not record: return
+        if self.state.get('same_version'):
+            self.p.same_version_guard(self.p.git('rev-parse','HEAD'))
+            return
         implementation = self.state['intent']['implementation_sha']
         observed = self.p.remote('refs/heads/main')
         if observed == {'refs/heads/main': implementation}: return
         self.failed_metadata_facts(record)
 
-    def rebind(self, intent_path, expected):
+    def rebind(self, intent_path, expected, same_version=False):
         """Archive an exactly named eligible coordinator before descendant admission."""
         if not re.fullmatch('[0-9a-f]{64}', str(expected)):
             raise Blocked('rebind requires the exact original coordinator SHA256')
@@ -662,9 +696,11 @@ class Runner:
             if old is None: raise Blocked('no original coordinator to rebind')
             raw = publication.read_private(self.path)
             if old['intent'] == intent and old.get('lineage', {}).get('original_sha256') == expected:
+                if bool(old.get('same_version')) != same_version: raise Blocked('rebind recovery mode conflicts')
                 archive = read_json(self.p.private / old['lineage']['file'], private=True)
                 if archive.get('successor') != old['intent_digest'] or hashlib.sha256(base64.b64decode(archive['original'], validate=True)).hexdigest() != expected:
                     raise Blocked('lineage archive mismatch')
+                if archive.get('same_version') != old.get('same_version'): raise Blocked('lineage recovery mode mismatch')
                 if 'checkpoint' in archive and hashlib.sha256(base64.b64decode(archive['checkpoint'], validate=True)).hexdigest() != archive.get('checkpoint_sha256'):
                     raise Blocked('lineage checkpoint archive mismatch')
                 return {'rebound': True, 'intent_digest': old['intent_digest']}
@@ -699,6 +735,7 @@ class Runner:
                 retirement['ci'] = self.failed_metadata_facts(retirement)
             elif old['status'] != 'active' or old['phase'] != 'admit' or set(old) - allowed or old.get('effect') is not None:
                 raise Blocked('only an allowlisted pre-effect or terminal failed metadata coordinator may be rebound')
+            if same_version and retirement is None: raise Blocked('same-version requires an issued failed untagged metadata attempt')
             prior = old['intent']
             for key in ('kind', 'impact', 'notes', 'context', 'failed_predecessor'):
                 if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
@@ -720,6 +757,12 @@ class Runner:
             workflow = self.workflow(intent['implementation_sha'])
             recovery.workflow(self.p.git, intent['implementation_sha'])
             identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow})
+            same = None
+            if same_version:
+                if read_json(Path(self.p.root)/intent['review']).get('audit_profile')!='full':raise Blocked('same-version repair requires a full independent audit')
+                policy.recovery_source(retirement['sha'], intent['implementation_sha'])
+                same = dict(original=retirement['sha'], version=retirement['version'], implementation=intent['implementation_sha'])
+                identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow, 'same_version': same})
             name = 'coordinator-lineage-' + expected + '-' + identity + ('-' + digest(retirement) if retirement else '') + '.json'
             archive = {'schema': 1, 'original': base64.b64encode(raw).decode(), 'original_sha256': expected, 'successor': identity}
             if retirement:
@@ -728,6 +771,7 @@ class Runner:
             self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
                               intent=intent, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
                               created=timestamp(), lineage={'file': name, 'original_sha256': expected})
+            if same: self.state['same_version'] = same; archive['same_version'] = same
             if retirement: self.state['retired_metadata'] = retirement
             self.guard(intent['implementation_sha'])
             if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before archival')
@@ -825,6 +869,7 @@ def main(argv=None):
     parser.add_argument('action', choices=('run', 'rebind', 'status', 'inspect', 'cleanup-guard', 'legacy-lock-guard'))
     parser.add_argument('--intent')
     parser.add_argument('--from-digest')
+    parser.add_argument('--same-version', action='store_true')
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--poll', type=float, default=10)
     parser.add_argument('--retry-effect', choices=('implementation', 'metadata-publication', 'tag'))
@@ -833,6 +878,7 @@ def main(argv=None):
     try:
         if args.action in ('run', 'rebind') and args.refs:
             raise Blocked('unexpected positional arguments for ' + args.action)
+        if args.same_version and args.action != 'rebind': raise Blocked('--same-version is only valid for rebind')
         if args.from_digest is not None and args.action != 'rebind':
             raise Blocked('--from-digest is only valid for rebind')
         if args.retry_effect is not None and args.action != 'run':
@@ -866,7 +912,7 @@ def main(argv=None):
             raise Blocked('rebind requires the exact original coordinator SHA256')
         publication.release_token()
         if args.action == 'rebind':
-            print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest), sort_keys=True)); return 0
+            print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest, args.same_version), sort_keys=True)); return 0
         receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
         print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
     except Pending as error:

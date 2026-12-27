@@ -79,7 +79,7 @@ def changelog_section(text, version):
     return index, text[match.end():end]
 
 
-def check_release(base, head, metadata_only=False, require_tag=True):
+def _standard_release(base, head, metadata_only=False, require_tag=True, check_existing_tag=True):
     old = version_at(base)
     new = version_at(head)
     message = run_git("log", "-1", "--format=%B", head)
@@ -114,12 +114,58 @@ def check_release(base, head, metadata_only=False, require_tag=True):
             raise ReleaseError("the metadata commit may change only the version line in config.yaml")
         if new_index != 0 or new_changelog.replace(f"## {new}{section}", "", 1) != old_changelog:
             raise ReleaseError("the metadata commit must prepend one section and preserve the changelog")
-    if require_tag or (metadata_only and run_git("tag", "--list", new)):
+    if require_tag or (check_existing_tag and metadata_only and run_git("tag", "--list", new)):
         if run_git("cat-file", "-t", f"refs/tags/{new}") != "tag":
             raise ReleaseError(f"tag {new} must be annotated")
         if run_git("rev-parse", f"refs/tags/{new}^{{}}") != run_git("rev-parse", head):
             raise ReleaseError(f"tag {new} must point to the release commit")
     return old, new, kind
+
+
+def recovery_source(original, implementation):
+    if not re.fullmatch('[0-9a-f]{40}', original): raise ReleaseError('invalid recovery predecessor')
+    if original == run_git('rev-parse', implementation): raise ReleaseError('recovery requires a strict descendant')
+    run_git('merge-base', '--is-ancestor', original, implementation)
+    message = run_git('log', '-1', '--format=%B', original)
+    if re.search(r'^Release-Recovery-For:', message, re.M | re.I): raise ReleaseError('recursive recovery predecessor')
+    parents = run_git('rev-list', '--parents', '-n', '1', original).split()[1:]
+    if len(parents) != 1: raise ReleaseError('ordinary recovery predecessor must have one parent')
+    result = _standard_release(parents[0], original, True, False, False)
+    if run_git('log', '--full-history', '--format=%H', original+'..'+implementation, '--', *sorted(METADATA_PATHS)):
+        raise ReleaseError('release metadata changed after failed predecessor')
+    for path in METADATA_PATHS:
+        if run_git('ls-tree', original, '--', path) != run_git('ls-tree', implementation, '--', path):
+            raise ReleaseError('recovery metadata identity differs')
+    return result
+
+
+def recovery_seal(head):
+    message = run_git('log', '-1', '--format=%B', head)
+    rows = re.findall(r'^release-recovery-for:.*$', message, re.M | re.I)
+    if not rows: return None
+    if len(rows) != 1 or not re.fullmatch(r'Release-Recovery-For: [0-9a-f]{40}', rows[0]):
+        raise ReleaseError('recovery requires one canonical provenance trailer')
+    original = rows[0].split(': ',1)[1]
+    parents = run_git('rev-list', '--parents', '-n', '1', head).split()[1:]
+    if len(parents) != 1: raise ReleaseError('recovery seal must have one parent')
+    implementation = parents[0]
+    if run_git('rev-parse', head+'^{tree}') != run_git('rev-parse', implementation+'^{tree}'):
+        raise ReleaseError('recovery seal must preserve the reviewed tree')
+    result = recovery_source(original, implementation)
+    if message != run_git('log','-1','--format=%B',original)+'\n\nRelease-Recovery-For: '+original:
+        raise ReleaseError('recovery business message differs from original metadata')
+    return dict(original=original, implementation=implementation, version=result[1], kind=result[2], old=result[0])
+
+
+def check_release(base, head, metadata_only=False, require_tag=True):
+    seal = recovery_seal(head) if metadata_only else None
+    if seal is None: return _standard_release(base, head, metadata_only, require_tag)
+    if run_git('rev-parse',base) != seal['implementation']: raise ReleaseError('recovery base must be its reviewed parent')
+    version=seal['version']
+    if require_tag or run_git('tag','--list',version):
+        if run_git('cat-file','-t','refs/tags/'+version) != 'tag' or run_git('rev-parse','refs/tags/'+version+'^{}') != run_git('rev-parse',head):
+            raise ReleaseError('recovery tag must be annotated and target the exact seal')
+    return seal['old'], version, seal['kind']
 
 
 def main():

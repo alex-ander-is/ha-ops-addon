@@ -1539,3 +1539,180 @@ def test_saved_observe_malformed_nested_ci_replaces_stale_green(release_fixture,
     assert all(after[key]==state[key] for key in ('status','ref','sha','old','origin','tag_object'))
     assert saved_git_witness(root)==before and len(control['pushes'])==2
     assert (p.private/'coordinator.json').read_bytes()==original
+
+
+def test_same_version_failed_metadata_real_git_seal_preserves_version_and_archives(release_fixture,monkeypatch):
+    import base64,hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    intent['kind']='minor';path.write_text(json.dumps(intent))
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    old=json.loads(original);original_sha=old['metadata_sha'];assert old['version']=='3.1.0'
+    expected=hashlib.sha256(original).hexdigest()
+    assert module.Runner(90,.01).rebind(path,expected,same_version=True)['rebound']
+    assert module.Runner(90,.01).rebind(path,expected,same_version=True)['rebound']
+    receipt=module.Runner(90,.01).run(path)
+    assert receipt['complete'] and receipt['version']=='3.1.0'
+    seal=receipt['metadata_sha'];implementation=intent['implementation_sha']
+    assert git(root,'rev-parse',seal+'^')==implementation
+    assert git(root,'rev-parse',seal+'^{tree}')==git(root,'rev-parse',implementation+'^{tree}')
+    assert git(root,'show',seal+':ha-ops/config.yaml')==git(root,'show',original_sha+':ha-ops/config.yaml')
+    assert git(root,'show',seal+':ha-ops/CHANGELOG.md')==git(root,'show',original_sha+':ha-ops/CHANGELOG.md')
+    state=json.loads((p.private/'coordinator.json').read_text());archive=json.loads((p.private/state['lineage']['file']).read_text())
+    assert base64.b64decode(archive['original'])==original and base64.b64decode(archive['checkpoint'])==checkpoint
+    assert module.policy.recovery_seal(seal)['original']==original_sha
+
+
+@pytest.mark.parametrize('bad',['pending','missing','cancelled','api','green','foreign-local-tag','archive','mode'])
+def test_same_version_local_authority_refuses_changed_witness(release_fixture,monkeypatch,bad):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    runner=module.Runner(90,.01);runner.rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    candidate=intent['implementation_sha'];runner.p.same_version_guard(candidate)
+    if bad in ('pending','missing','cancelled','api'):control['retirement_bad']=bad
+    elif bad=='green':control['red_metadata_sha']='0'*40
+    elif bad=='foreign-local-tag':git(root,'tag','-a','3.0.20','-m','Foreign annotation')
+    elif bad=='archive':
+        value=json.loads((p.private/'coordinator.json').read_text());archive=p.private/value['lineage']['file'];archive.write_text('{}');archive.chmod(0o600)
+    elif bad=='mode':
+        with pytest.raises(module.Blocked):module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest())
+        return
+    with pytest.raises((ValueError,KeyError)):runner.p.same_version_guard(candidate)
+    assert git(remote,'rev-parse','main')==json.loads(original)['metadata_sha']
+
+
+@pytest.mark.parametrize('bad',['duplicate','case','abbreviated','message','tree','same-parent','metadata-restored','invalid-original','merge'])
+def test_same_version_structural_seal_rejects_noncanonical_history(release_fixture,monkeypatch,bad):
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    old=json.loads(original);original_sha=old['metadata_sha']
+    if bad=='metadata-restored':
+        target=root/'ha-ops/config.yaml';raw=target.read_bytes();target.write_bytes(raw+b'# changed\n');git(root,'add','.');git(root,'commit','-m','Change metadata');target.write_bytes(raw);git(root,'add','.');git(root,'commit','-m','Restore endpoint')
+    parent=git(root,'rev-parse','HEAD')
+    if bad=='same-parent':git(root,'reset','--hard',original_sha);parent=original_sha
+    provenance=original_sha if bad!='invalid-original' else intent['implementation_sha']
+    trailer='Release-Recovery-For: '+provenance
+    message=git(root,'log','-1','--format=%B',original_sha)+'\n\n'+trailer
+    if bad=='duplicate':message+='\n'+trailer
+    elif bad=='case':message=message.replace('Release-Recovery-For:','release-recovery-for:')
+    elif bad=='abbreviated':message=message.replace(original_sha,original_sha[:12])
+    elif bad=='message':message='Unreviewed business notes\n\n'+trailer
+    elif bad=='tree':(root/'unreviewed.txt').write_text('not empty');git(root,'add','unreviewed.txt')
+    if bad=='merge':
+        seal=git(root,'commit-tree',git(root,'rev-parse','HEAD^{tree}'),'-p',parent,'-p',original_sha,'-m',message)
+    else:
+        git(root,'commit','--allow-empty','-m',message);seal=git(root,'rev-parse','HEAD')
+    with pytest.raises(module.policy.ReleaseError):module.policy.check_release(parent,seal,True,False)
+
+
+def test_same_version_lost_seal_response_reconciles_exact_single_child(release_fixture,monkeypatch):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    original_git=module.publication.Publication.git;interrupted=[]
+    def command(self,*args):
+        value=original_git(self,*args)
+        if args[:2]==('commit','--allow-empty') and not interrupted:interrupted.append(True);raise KeyboardInterrupt()
+        return value
+    monkeypatch.setattr(module.publication.Publication,'git',command)
+    with pytest.raises(KeyboardInterrupt):module.Runner(90,.01).run(path)
+    seal=git(root,'rev-parse','HEAD');assert interrupted
+    receipt=module.Runner(90,.01).run(path)
+    assert receipt['metadata_sha']==seal and git(root,'rev-list','--count',intent['implementation_sha']+'..'+seal)=='1'
+
+
+def test_same_version_hosted_public_authority_needs_no_private_coordinator(release_fixture,monkeypatch):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    receipt=module.Runner(90,.01).run(path);seal=receipt['metadata_sha']
+    issued=list(control['pushes']);resumer=module.Runner(90,.01).p;resumer.execute('resume',False);assert control['pushes']==issued
+    coordinator=p.private/'coordinator.json';retained=coordinator.read_bytes();coordinator.unlink()
+    assert module.ci.recovery_public_guard(seal)['original']==json.loads(original)['metadata_sha']
+    monkeypatch.setattr(module.github,'load_ci',lambda:module.ci)
+    original_github_git=module.github.git
+    monkeypatch.setattr(module.github,'git',lambda *args: 'git@github.com:'+module.github.REPO+'.git' if args==('remote','get-url','origin') else original_github_git(*args))
+    monkeypatch.setattr(sys,'argv',['release-github.py','publish',receipt['version'],seal])
+    monkeypatch.setenv('GITHUB_EVENT_NAME','workflow_dispatch');module.github.main()
+
+    with pytest.raises(module.Blocked):p.same_version_guard(seal,tag=True)
+    for phase in ('branch','tag','resume'):
+        with pytest.raises(module.Blocked):module.publication.Publication(30,.01).execute(phase,False)
+    for bad in ('pending','missing','cancelled','api'):
+        control['retirement_bad']=bad
+        with pytest.raises(ValueError):module.ci.recovery_public_guard(seal)
+    control.pop('retirement_bad');saved=control['red_metadata_sha'];control['red_metadata_sha']='0'*40
+    with pytest.raises(ValueError):module.ci.recovery_public_guard(seal)
+    with pytest.raises(ValueError):module.github.main()
+    control['red_metadata_sha']=saved
+    original_git=module.ci.git
+    def moved(*args):
+        value=original_git(*args)
+        if args[:2]==('ls-remote','origin'):return value.replace(seal+'\trefs/heads/main','0'*40+'\trefs/heads/main')
+        return value
+    monkeypatch.setattr(module.ci,'git',moved)
+    with pytest.raises(ValueError):module.ci.recovery_public_guard(seal)
+    module.publication.durable_json(coordinator,json.loads(retained))
+
+
+def test_direct_pre_push_recovery_seal_cannot_use_structural_provenance_as_authority(release_fixture,monkeypatch):
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    old=json.loads(original);message=git(root,'log','-1','--format=%B',old['metadata_sha'])+'\n\nRelease-Recovery-For: '+old['metadata_sha']
+    git(root,'commit','--allow-empty','-m',message);seal=git(root,'rev-parse','HEAD')
+    wrapper=Path(os.environ['PATH'].split(os.pathsep)[0])/'python3'
+    text=wrapper.read_text();assert "if args and Path(args[0]).name == 'release-ci.py':" in text
+    wrapper.write_text(text.replace("if args and Path(args[0]).name == 'release-ci.py':","if args and Path(args[0]).name == 'release-ci.py' and '--recovery-local' not in args:"))
+    result=subprocess.run([str(root/'.githooks/pre-push'),'origin',str(remote)],input='refs/heads/main '+seal+' refs/heads/main '+old['metadata_sha']+'\n',text=True,capture_output=True)
+    assert result.returncode!=0 and 'owned coordinator' in result.stderr,result.stderr
+    assert git(remote,'rev-parse','main')==old['metadata_sha']
+
+
+@pytest.mark.parametrize('boundary',['before','after','foreign-before','foreign-after'])
+def test_same_version_annotation_intent_recovers_only_exact_ref_object(release_fixture,monkeypatch,boundary):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    original_git=module.publication.Publication.git;events=[]
+    def command(self,*args):
+        if args[:2]==('update-ref','refs/tags/3.0.20') and len(args)==4 and not events:
+            record=json.loads(self.path.read_text());events.append(record['tag_object'])
+            assert record['annotation_intent']['object']==record['tag_object']==args[2]
+            if boundary=='foreign-before':git(root,'tag','-a','3.0.20','-m','Foreign before effect')
+            if boundary=='before':raise KeyboardInterrupt()
+            value=original_git(self,*args)
+            if boundary=='foreign-after':git(root,'tag','-f','-a','3.0.20','-m','Foreign after effect')
+            raise KeyboardInterrupt()
+        return original_git(self,*args)
+    monkeypatch.setattr(module.publication.Publication,'git',command)
+    with pytest.raises((KeyboardInterrupt,module.Blocked)):module.Runner(90,.01).run(path)
+    assert len(events)==1;seal=git(root,'rev-parse','HEAD')
+    if boundary.startswith('foreign'):
+        foreign=git(root,'rev-parse','refs/tags/3.0.20');assert foreign!=events[0]
+        with pytest.raises(module.Blocked):module.Runner(90,.01).run(path)
+        assert git(root,'rev-parse','refs/tags/3.0.20')==foreign and not git(remote,'tag','--list','3.0.20')
+    else:
+        receipt=module.Runner(90,.01).run(path)
+        assert receipt['metadata_sha']==seal and receipt['complete']
+        assert git(root,'rev-parse','refs/tags/3.0.20')==events[0] and len(control['pushes'])==5
+        assert git(root,'rev-list','--count',intent['implementation_sha']+'..'+seal)=='1'
+
+
+def test_completed_same_version_receipt_does_not_capture_later_ordinary_branch(release_fixture,monkeypatch):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    receipt=module.Runner(90,.01).run(path);coordinator=p.private/'coordinator.json';retained=coordinator.read_bytes()
+    original_runs=module.ci.push_runs;calls=[]
+    def runs(sha,*args,**kwargs):calls.append(sha);return original_runs(sha,*args,**kwargs)
+    monkeypatch.setattr(module.ci,'push_runs',runs)
+    (root/'ordinary-follow-up.txt').write_text('Ordinary independent work\n');git(root,'add','.');git(root,'commit','-m','Ordinary follow-up')
+    candidate=git(root,'rev-parse','HEAD');monkeypatch.setattr(sys,'argv',['publish-release','branch','--timeout','90','--poll','.01'])
+    assert module.publication.main()==0
+    assert git(remote,'rev-parse','main')==candidate and coordinator.read_bytes()==retained
+    assert json.loads(original)['metadata_sha'] not in calls
+    assert git(remote,'rev-parse','refs/tags/3.0.20^{}')==receipt['metadata_sha']

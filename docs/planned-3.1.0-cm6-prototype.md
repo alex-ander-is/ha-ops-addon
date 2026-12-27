@@ -1,7 +1,7 @@
 # Planned 3.1.0: selective editing prototype with CM6 and Vaadin
 
-Status: IMPLEMENTED, pending 3.1.0 release. No release completion version or tag
-is represented by this status. The original December 11 plan and December 25
+Status: IMPLEMENTED; release completion is recorded by version metadata, the
+matching tag and release receipt. The original December 11 plan and December 25
 update remain historical context; the December 26 addendum records current scope.
 Decision date: December 11, 2026.
 Delivery unit: a working, isolated UX prototype, with an explicit user review

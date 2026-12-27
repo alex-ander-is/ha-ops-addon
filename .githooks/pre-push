@@ -55,6 +55,12 @@ if [ -n "$branch_sha" ] || [ -n "$tag_ref" ]; then
   hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
   policy="$hook_dir/../release-policy.py"
   ci="$hook_dir/../release-ci.py"
+  recovery_guard() {
+    coordinator=$(git rev-parse --git-path ha-ops-publication/coordinator.json)
+    if [ -e "$coordinator" ] || [ -L "$coordinator" ] || git log -1 --format=%B "$2" | grep -qi '^Release-Recovery-For:'; then
+      python3 "$ci" "$1" "$2" --recovery-local
+    fi
+  }
   remote_main=$(git ls-remote --exit-code --heads "$REMOTE_NAME" refs/heads/main | awk '{print $1}')
   [ -n "$remote_main" ] || reject "could not verify remote main"
 fi
@@ -64,6 +70,7 @@ if [ -n "$branch_sha" ]; then
     reject "remote main moved from $remote_branch_sha to $remote_main"
   git merge-base --is-ancestor "$remote_main" "$branch_sha" ||
     reject "main updates must fast-forward"
+  recovery_guard branch "$branch_sha"
   old=$(python3 "$policy" version "$remote_main")
   new=$(python3 "$policy" version "$branch_sha")
   if [ "$old" != "$new" ]; then
@@ -79,6 +86,7 @@ if [ -n "$tag_ref" ]; then
   [ "${tag_ref#refs/tags/}" = "$(python3 "$policy" version "$target")" ] ||
     reject "tag must match the version in config.yaml"
   python3 "$policy" check "$target^" "$target" --metadata-only
+  recovery_guard tag "$target"
   python3 "$ci" main "$target"
 fi
 

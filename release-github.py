@@ -147,6 +147,12 @@ def _publish(tag, sha, notes, readback_timeout, authorize, observations):
     print('GitHub Release published and verified: ' + tag)
 
 
+def load_ci():
+    spec=importlib.util.spec_from_file_location('release_ci',Path(__file__).with_name('release-ci.py'))
+    ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
+    return ci
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('publish', 'verify'))
@@ -166,9 +172,7 @@ def main():
         args.sha = git('rev-parse', args.tag + '^{}')
     notes = notes_for(args.tag, args.sha)
     if args.action == 'publish':
-        spec = importlib.util.spec_from_file_location('release_ci', 'release-ci.py')
-        ci = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ci)
+        ci = load_ci()
         ref = 'refs/tags/' + args.tag
         observations = ci.Observations('github-release-publish')
         def authorize():
@@ -179,6 +183,7 @@ def main():
                 raise ValueError('Exact-tag complete CI profile is not green; no Release published')
             if notes_for(args.tag, args.sha) != notes:
                 raise ValueError('tag/notes changed after CI observations')
+            ci.recovery_public_guard(args.sha)
         publish(args.tag, args.sha, notes, args.timeout, authorize, observations)
     else:
         wait_for_release(args.tag, notes, args.timeout)

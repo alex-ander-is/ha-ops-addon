@@ -83,7 +83,7 @@ class GitHubReleaseTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             p.private=Path(tmp);status=p.private/'ci-status.json'
-            with patch.object(p,'command',side_effect=command),patch.object(p,'save') as save,patch.object(p,'reconcile',return_value=True):
+            with patch.object(p,'same_version_guard'),patch.object(p,'command',side_effect=command),patch.object(p,'save') as save,patch.object(p,'reconcile',return_value=True):
                 with self.assertRaisesRegex(publication.Blocked,'GitHub Release'):p.wait()
                 self.assertNotIn('green',[c.args[0] for c in save.call_args_list])
 
@@ -158,6 +158,10 @@ class SourceProfileTests(unittest.TestCase):
         combined=ci.source_profile('b'*40,read_for(ci.COMBINED_NATIVE),admission=True)
         self.assertEqual(combined['workflows'],[ci.NATIVE])
         self.assertNotEqual(combined['digest'],ci.source_profile('b'*40,read_for(ci.PRE_FIXTURE_NATIVE))['digest'])
+        locked=ci.source_profile('c'*40,read_for(ci.LOCKED_NATIVE),admission=True)
+        self.assertEqual(locked['workflows'],[ci.NATIVE])
+        self.assertNotEqual(locked['digest'],combined['digest'])
+        self.assertEqual((ROOT/ci.NATIVE).read_text().strip(),ci.LOCKED_NATIVE.strip())
         valid = read_for(ci.COMBINED_NATIVE)
         with self.assertRaises(ValueError):
             ci.source_profile('b'*40,lambda *args: '0'*40 if args[0]=='rev-parse' else valid(*args))
@@ -181,6 +185,11 @@ class SourceProfileTests(unittest.TestCase):
         self.assertIn("startsWith(github.ref, 'refs/tags/')",publish['if'])
         self.assertEqual(publish['permissions'],{'contents':'write','actions':'read'})
         self.assertFalse(publish['steps'][0]['with']['persist-credentials'])
+        for name in ('topology','wrapper-contract'):
+            steps=value['jobs'][name]['steps']
+            install=next(i for i,step in enumerate(steps) if step.get('run')=='npm ci --prefix ha-ops/frontend')
+            self.assertEqual(steps[install-1],{'uses':'actions/setup-node@v4','with':{'node-version':'22'}})
+            self.assertLess(install,len(steps)-1)
         wrapper=value['jobs']['wrapper-contract']['steps'][-1]['run']
         self.assertIn('dev/release_fixture_checks.py --base',wrapper)
         self.assertNotIn('test_release_readiness.py',wrapper)

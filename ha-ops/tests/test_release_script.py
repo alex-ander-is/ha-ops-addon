@@ -633,7 +633,7 @@ class PublicationStatusTests(unittest.TestCase):
             def interrupted(*args, **kwargs):
                 (publication.private / 'ci-status.json').write_text(json.dumps(linked))
                 raise subprocess.TimeoutExpired('CI wait', 1)
-            with patch.object(publication, 'remaining', return_value=1), patch.object(publication, 'command', side_effect=interrupted):
+            with patch.object(publication, 'same_version_guard'), patch.object(publication, 'remaining', return_value=1), patch.object(publication, 'command', side_effect=interrupted):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     publication.wait()
             saved = json.loads(publication.path.read_text())

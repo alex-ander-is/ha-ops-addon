@@ -344,6 +344,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 release-github.py publish "$RELEASE_TAG" ""
 """
+LOCKED_NATIVE = COMBINED_NATIVE.replace("      - run: python3 -m pip install -r requirements-dev.txt\n", "      - run: python3 -m pip install -r requirements-dev.txt\n      - uses: actions/setup-node@v4\n        with:\n          node-version: '22'\n      - run: npm ci --prefix ha-ops/frontend\n")
+
 LEGACY_NATIVE_HASHES = {'96f058d3f567506c10e5216ec54d3c0a65b2d449f146eb417aaf5bfda3ffb04b', '274ab2ca133da0aa29058e633a37347987cf85430bba8410af8a02d6f383137c'}
 
 
@@ -357,13 +359,13 @@ def git(*args):
 def source_profile(sha, read=None, *, admission=False):
     read = read or git
     native = read('show', sha + ':' + NATIVE).strip()
-    if native in (COMBINED_NATIVE.strip(), PRE_FIXTURE_NATIVE.strip()):
+    if native in (LOCKED_NATIVE.strip(), COMBINED_NATIVE.strip(), PRE_FIXTURE_NATIVE.strip()):
         if read('ls-tree', '--name-only', sha, '--', '.github/workflows/local-virtualization.yml'):
             raise ValueError('combined CI still has duplicate legacy workflow')
         manual = read('show', sha + ':' + MANUAL).strip()
         if manual != MANUAL_RELEASE.strip(): raise ValueError('unqualified manual Release workflow')
         sources = [native, manual]
-        if native == COMBINED_NATIVE.strip():
+        if native in (LOCKED_NATIVE.strip(), COMBINED_NATIVE.strip()):
             selector = read('rev-parse', sha + ':dev/release_fixture_checks.py')
             if selector != FIXTURE_SELECTOR_BLOB: raise ValueError('unqualified required release fixture selector')
             sources.append(selector)
@@ -776,11 +778,34 @@ def wait_for_ci(ref, sha, timeout, poll=10, report=lambda state: None):
         _GET_POLICY.reset(token)
 
 
+def recovery_failure(original, remaining=lambda:15):
+    value=strict_status('refs/heads/main',original,push_runs(original,remaining),remaining)
+    if not definitively_failed(value):raise ValueError('recovery predecessor latest CI must be definitively failed')
+    return value
+
+
+def recovery_public_guard(sha, remaining=lambda:15):
+    spec=importlib.util.spec_from_file_location('hosted_recovery_policy',Path(__file__).with_name('release-policy.py'))
+    policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+    seal=policy.recovery_seal(sha)
+    if seal is None:return
+    candidate=strict_status('refs/heads/main',sha,push_runs(sha,remaining),remaining)
+    if candidate['status']!='green':raise ValueError('recovery candidate full CI must be green')
+    recovery_failure(seal['original'],remaining)
+    ref='refs/tags/'+seal['version']
+    rows=dict((line.split()[1],line.split()[0]) for line in git('ls-remote','origin','refs/heads/main',ref,ref+'^{}').splitlines())
+    annotation=git('rev-parse',ref)
+    if rows!={'refs/heads/main':sha,ref:annotation,ref+'^{}':sha} or git('cat-file','-t',ref)!='tag':
+        raise ValueError('recovery published main/tag changed')
+    return seal
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('branch')
     parser.add_argument('sha')
     parser.add_argument('--wait', action='store_true')
+    parser.add_argument('--recovery-local', action='store_true')
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--poll', type=float, default=10)
     parser.add_argument('--status-file', type=Path)
@@ -802,7 +827,15 @@ def main():
         for run in state['runs']:
             print('  ' + run['workflow'] + ': ' + run['status'] + ' ' + run['url'], flush=True)
     try:
-        if args.wait:
+        if args.recovery_local:
+            spec=importlib.util.spec_from_file_location('recovery_publication',Path(__file__).with_name('release-publication.py'))
+            publication=importlib.util.module_from_spec(spec);spec.loader.exec_module(publication)
+            spec=importlib.util.spec_from_file_location('local_recovery_policy',Path(__file__).with_name('release-policy.py'))
+            policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+            private=Path(git('rev-parse','--absolute-git-dir'))/'ha-ops-publication'
+            if policy.recovery_seal(args.sha) is not None or (private/'coordinator.json').exists():
+                publication.Publication(args.timeout,args.poll,existing=True).same_version_guard(args.sha,tag=args.branch=='tag')
+        elif args.wait:
             wait_for_ci(args.branch, args.sha, args.timeout, args.poll, report)
         else:
             # Retained short-branch assurance for historical release/pre-push callers.

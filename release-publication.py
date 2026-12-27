@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """One bounded publication phase; resume only observes the saved exact intent."""
 import argparse
+import base64
+import hashlib
 import importlib.util
 import fcntl
 import json
@@ -107,6 +109,88 @@ class Publication:
         self.path = self.private / 'checkpoint.json'
         self.state = None
 
+    def same_version_guard(self, head, *, tag=False):
+        """Local owned lineage AND fresh public failure; structural seals alone are inert."""
+        spec=importlib.util.spec_from_file_location('publication_policy',Path(__file__).with_name('release-policy.py'))
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+        seal=policy.recovery_seal(head)
+        path=self.private/'coordinator.json'
+        state=json.loads(read_private(path)) if path.exists() or path.is_symlink() else None
+        same=state.get('same_version') if isinstance(state,dict) else None
+        if not same and seal is None:return
+        if seal is None and same and state.get('status')=='complete' and head!=state.get('metadata_sha'):return
+        if not same or state.get('status') not in ('active','complete') or state.get('root')!=self.root or state.get('gitdir')!=str(self.gitdir) or state.get('origin')!=ORIGIN:
+            raise Blocked('same-version publication requires its owned coordinator')
+        implementation=state['intent']['implementation_sha'];original=same['original']
+        if same!={'original':original,'implementation':implementation,'version':same.get('version')}:
+            raise Blocked('same-version mode identity mismatch')
+        identity={'intent':state['intent'],'review_digest':state['review_digest'],'origin':state['origin'],'workflow':state['workflow'],'same_version':same}
+        if hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()!=state['intent_digest']:
+            raise Blocked('same-version immutable identity mismatch')
+        name=state.get('lineage',{}).get('file','')
+        if not re.fullmatch(r'coordinator-lineage-[0-9a-f-]+\.json',name):raise Blocked('missing owned lineage archive')
+        archive=json.loads(read_private(self.private/name,16*1024*1024))
+        raw=base64.b64decode(archive['original'],validate=True);checkpoint=base64.b64decode(archive['checkpoint'],validate=True)
+        if (hashlib.sha256(raw).hexdigest()!=archive.get('original_sha256') or archive['original_sha256']!=state['lineage']['original_sha256']
+                or hashlib.sha256(checkpoint).hexdigest()!=archive.get('checkpoint_sha256') or archive.get('same_version')!=same or archive.get('successor')!=state['intent_digest']):
+            raise Blocked('same-version original archives changed')
+        prior=json.loads(raw);old_checkpoint=json.loads(checkpoint)
+        if prior.get('metadata_sha')!=original or prior.get('version')!=same['version'] or old_checkpoint.get('sha')!=original or old_checkpoint.get('ci',{}).get('status')!='failed':
+            raise Blocked('same-version failed attempt identity changed')
+        if policy.recovery_source(original,implementation)[1]!=same['version']:
+            raise Blocked('same-version metadata changed')
+        old_reconciliation=(head==original and self.state and self.state.get('phase')=='branch' and self.state.get('sha')==original
+                            and all(self.state.get(k)==old_checkpoint.get(k) for k in ('old','ref','tag_object')))
+        if head!=implementation and not old_reconciliation:
+            if seal is None or seal['original']!=original or seal['implementation']!=implementation or state.get('metadata_sha')!=head:
+                raise Blocked('unowned recovery seal candidate')
+        elif seal is not None:raise Blocked('unexpected recovery seal implementation')
+        if state['status']=='complete':
+            saved=self.load()
+            if (not saved or saved.get('sha')!=head or saved.get('phase')!='tag' or saved.get('ref')!='refs/tags/'+same['version']
+                    or not saved.get('tag_object') or saved.get('status') not in ('green','published','waiting')):
+                raise Blocked('completed recovery can only reconcile its issued checkpoint')
+        ci=getattr(self,'ci_module',None) or load_ci()
+        if tag:
+            candidate=ci.strict_status('refs/heads/main',head,ci.push_runs(head,self.remaining),self.remaining)
+            if candidate['status']!='green':raise Blocked('recovery seal complete CI is not green')
+        failed=ci.recovery_failure(original,self.remaining)
+        version=same['version'];ref='refs/tags/'+version
+        observed={}
+        for line in self.git('ls-remote',ORIGIN,'refs/heads/main',ref,ref+'^{}').splitlines():
+            sha,name=line.split()
+            if name in observed or name not in ('refs/heads/main',ref,ref+'^{}') or not SHA.fullmatch(sha):raise Blocked('invalid recovery ref observation')
+            observed[name]=sha
+        allowed={head} if tag or old_reconciliation else ({original,implementation} if head==implementation else {implementation,head})
+        if observed.get('refs/heads/main') not in allowed:raise Blocked('recovery main changed')
+        saved=self.state if self.state and self.state.get('phase')=='tag' and self.state.get('sha')==head else self.load()
+        owned=saved.get('tag_object') if saved and saved.get('phase')=='tag' and saved.get('sha')==head else None
+        local=self.git('for-each-ref','--format=%(objectname)',ref)
+        if local and (not owned or local!=owned or self.git('cat-file','-t',ref)!='tag' or self.git('rev-parse',ref+'^{}')!=head):raise Blocked('foreign local recovery tag')
+        remote={k:v for k,v in observed.items() if k!='refs/heads/main'}
+        if remote and (not owned or remote!={ref:owned,ref+'^{}':head}):raise Blocked('foreign remote recovery tag')
+        return failed
+
+    def prepare_annotation(self, ref, head):
+        """Record the exact native annotated object before its absent-only ref effect."""
+        retained=self.state.get('annotation_intent')
+        if retained:
+            if (set(retained)!={'ref','sha','object','payload'} or retained['ref']!=ref or retained['sha']!=head
+                    or retained['object']!=self.state.get('tag_object')
+                    or not retained['payload'].startswith('object '+head+'\ntype commit\ntag '+ref[10:]+'\ntagger ')
+                    or not retained['payload'].endswith('\n\nHA Ops '+ref[10:]+'\n')
+                    or self.git('cat-file','-t',retained['object'])!='tag'
+                    or self.git('cat-file','tag',retained['object'])!=retained['payload'].strip()):
+                raise Blocked('recorded annotation intent differs')
+            return retained['object']
+        tagger=self.git('var','GIT_COMMITTER_IDENT')
+        if not re.fullmatch(r'[^\n]+ <[^>\n]+> [0-9]+ [+-][0-9]{4}',tagger):raise Blocked('invalid annotation identity')
+        payload='object '+head+'\ntype commit\ntag '+ref[10:]+'\ntagger '+tagger+'\n\nHA Ops '+ref[10:]+'\n'
+        object_id=self.command(['git','mktag'],input_text=payload)
+        if not SHA.fullmatch(object_id):raise Blocked('invalid native annotation object')
+        self.save('intent',tag_object=object_id,annotation_intent=dict(ref=ref,sha=head,object=object_id,payload=payload))
+        return object_id
+
     def implementation_bootstrap(self, owner):
         """Fixed-purpose checkpoint; never aliases the ordinary failed-tag state."""
         value = Publication(self.remaining(), self.poll)
@@ -121,14 +205,14 @@ class Publication:
             raise TimeoutError('phase deadline reached; remote outcome may be unknown')
         return value
 
-    def command(self, args, *, transport=False, stream=False, env=None, pass_fds=(), raw=False):
+    def command(self, args, *, transport=False, stream=False, env=None, pass_fds=(), raw=False, input_text=None):
         observations = getattr(self, 'observations', None)
         if observations is not None and (transport or (len(args) > 1 and args[0] == 'git' and args[1] in ('fetch', 'add', 'commit', 'tag', 'push', 'update-ref', 'reset'))):
             observations.invalidate()
         remaining = self.remaining()
-        process = subprocess.Popen(args, text=not raw, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True, env=env, pass_fds=pass_fds)
+        process = subprocess.Popen(args, text=not raw, stdout=None if stream else subprocess.PIPE, stderr=None if stream else subprocess.PIPE, start_new_session=True, env=env, pass_fds=pass_fds, stdin=subprocess.PIPE if input_text is not None else None)
         try:
-            out, err = process.communicate(timeout=min(remaining, self.timeout if transport else 20))
+            out, err = process.communicate(input=input_text, timeout=min(remaining, self.timeout if transport else 20))
         except BaseException:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -259,6 +343,7 @@ class Publication:
         return result
 
     def reconcile(self):
+        self.same_version_guard(self.state['sha'],tag=self.state.get('phase')=='tag')
         ref = self.state['ref']
         observed = self.remote(ref)
         if self.state['phase'] == 'branch':
@@ -277,6 +362,7 @@ class Publication:
         raise Blocked('remote target differs from checkpoint; no push will be replayed')
 
     def wait(self):
+        self.same_version_guard(self.state['sha'],tag=self.state.get('phase')=='tag')
         status_file = self.private / 'ci-status.json'
         if status_file.exists() and (status_file.is_symlink() or not status_file.is_file()):
             raise Blocked('unsafe CI status path')
@@ -319,6 +405,7 @@ class Publication:
         if phase != 'resume':
             coordinator_guard(self.private, owner)
         head = self.guards()
+        self.same_version_guard(head,tag=phase=='tag')
         previous = self.load()
         if phase == 'resume':
             if previous is None:
@@ -373,6 +460,8 @@ class Publication:
                       'deadline': (datetime.now(timezone.utc) + timedelta(seconds=self.remaining())).isoformat(), 'runs': []}
         if getattr(self, 'bootstrap_owner', None):
             self.state.update(purpose='implementation-bootstrap', owner=self.bootstrap_owner)
+        if phase=='tag' and same and previous.get('annotation_intent'):
+            self.state.update(tag_object=previous['tag_object'],annotation_intent=previous['annotation_intent'])
         self.save('intent')
         if phase == 'branch' and old == head:
             if not self.reconcile(): raise Blocked('exact branch changed during observation')
@@ -381,14 +470,19 @@ class Publication:
         if phase == 'tag':
             exists = self.command(['git', 'tag', '--list', ref[10:]])
             if not exists:
+                recovery_annotation=self.same_version_guard(head,tag=True) is not None
+                object_id=self.prepare_annotation(ref,head) if recovery_annotation else None
                 if getattr(self, 'before_effect', None): self.before_effect('annotation')
-                self.git('tag', '-a', ref[10:], head, '-m', 'HA Ops ' + ref[10:])
+                self.same_version_guard(head,tag=True)
+                if recovery_annotation:self.git('update-ref',ref,object_id,'0'*40)
+                else:self.git('tag', '-a', ref[10:], head, '-m', 'HA Ops ' + ref[10:])
             self.validate_tag(ref, head)
             self.save('intent', tag_object=self.git('rev-parse', ref))
         if self.reconcile():
             self.wait()
             return
         if getattr(self, 'before_effect', None): self.before_effect('push')
+        self.same_version_guard(head,tag=phase=='tag')
         self.save('push-started')
         try:
             self.command(['git', 'push', '--no-follow-tags', getattr(self, 'transport_destination', 'origin'), (self.state['sha'] if phase == 'branch' else self.state['tag_object']) + ':' + ref], transport=True)

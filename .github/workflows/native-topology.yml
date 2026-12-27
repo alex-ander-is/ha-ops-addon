@@ -43,6 +43,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix ha-ops/frontend
       - name: Native workflow and release safeguards
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -67,6 +71,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix ha-ops/frontend
       - name: Inspect the local runner entry points
         env:
           RELEASE_EVENT_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}

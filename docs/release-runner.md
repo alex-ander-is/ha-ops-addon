@@ -288,3 +288,36 @@ focused child checks to avoid
 recursive fixtures. The qualified source digest binds the selector's exact Git
 blob as well as workflow contracts; historical combined workflows retain their
 original exact source identity.
+
+## Retain an exact failed untagged version
+
+`./release-runner rebind --same-version --intent <reviewed-intent.json> --from-digest <original-coordinator-sha256>`
+explicitly retains the version of an issued metadata commit whose latest required
+CI is definitively failed and whose version has no local or remote tag. Without
+this option, rebind retains its existing next-version successor behavior.
+
+The original coordinator and publication checkpoint are archived byte for byte.
+The reviewed repair must be a strict descendant of the failed metadata commit,
+with the same business intent and unchanged version/changelog throughout its
+history. The runner creates one intentional empty metadata seal directly above
+that repair, preserving its tree and exact version, with canonical provenance
+back to the failed commit. Interrupted issuance reconciles only that exact
+recorded child; it never creates another seal or rewrites the failed commit.
+Before creating the local tag ref, the runner records the exact native Git
+annotation object. An absent-only compare-and-swap creates the ref; an interrupted
+response reconciles that same object and refuses a foreign replacement. Completed
+recovery receipts remain scoped to their issued candidate and do not capture
+later ordinary branch publication.
+
+Structural provenance selects full product CI but is not publication authority.
+Local runner, publisher and pre-push paths also require the matching owned
+lineage and fresh original failure witness. Hosted Release publication verifies
+public provenance, fresh original failure, complete candidate CI and exact
+published main/annotated tag, without requiring a private local coordinator.
+Pending, missing, cancelled, inaccessible or newly green predecessor CI, changed
+main/tag identities and foreign annotations block advancement. Normal exact-SHA
+CI, separate tag, Release and Latest barriers remain in force.
+
+The topology and wrapper-contract jobs install the unchanged frontend lockfile
+with `npm ci` before tests. Installation failure fails the job; caches and local
+`node_modules` do not substitute for this prerequisite.
