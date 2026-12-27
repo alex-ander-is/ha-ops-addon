@@ -748,6 +748,22 @@ def definitively_failed(state):
     return failure
 
 
+def recovery_predecessor_failed(state):
+    """Preserve established failed-test recovery and add only strict publisher failure."""
+    return definitively_failed(state) or publisher_only_failed(state)
+
+
+def publisher_only_failed(state):
+    """All required tests succeeded; only the terminal publisher job failed."""
+    if state.get('status')!='failed' or state.get('profile')!='combined-v1' or len(state.get('runs',[]))!=1:return False
+    run=state['runs'][0];jobs=run.get('jobs',[])
+    if (run.get('workflow')!=NATIVE or not run.get('ref','').startswith('refs/tags/')
+            or run.get('lifecycle')!='completed' or run.get('conclusion')!='failure' or len(jobs)!=3):return False
+    expected={'topology':'success','wrapper-contract':'success','publish':'failure'}
+    return (len({job.get('name') for job in jobs})==3 and
+            all(job.get('status')=='completed' and job.get('name') in expected and job.get('conclusion')==expected[job['name']] for job in jobs))
+
+
 def wait_for_ci(ref, sha, timeout, poll=10, report=lambda state: None):
     if any(not math.isfinite(value) or value <= 0 for value in (timeout, poll)):
         raise ValueError('positive finite CI timeout/poll required')
@@ -784,20 +800,45 @@ def recovery_failure(original, remaining=lambda:15):
     return value
 
 
-def recovery_public_guard(sha, remaining=lambda:15):
+def recovery_public_guard(sha, remaining=lambda:15, expected_annotation=None):
     spec=importlib.util.spec_from_file_location('hosted_recovery_policy',Path(__file__).with_name('release-policy.py'))
     policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
     seal=policy.recovery_seal(sha)
     if seal is None:return
+    ref='refs/tags/'+seal['version']
+    def remote_identity():
+        raw=git('ls-remote','origin','refs/heads/main',ref,ref+'^{}')
+        if len(raw)>4096:raise ValueError('oversized recovery ref observation')
+        rows={}
+        for line in raw.splitlines():
+            parts=line.split()
+            if (len(parts)!=2 or not re.fullmatch('[0-9a-f]{40}',parts[0])
+                    or parts[1] not in ('refs/heads/main',ref,ref+'^{}') or parts[1] in rows):
+                raise ValueError('invalid or duplicate recovery ref observation')
+            rows[parts[1]]=parts[0]
+        if set(rows)!={'refs/heads/main',ref,ref+'^{}'} or rows['refs/heads/main']!=sha or rows[ref+'^{}']!=sha:
+            raise ValueError('recovery published main/tag changed')
+        return rows
+    rows=remote_identity();annotation=rows[ref]
+    if expected_annotation is not None and (not re.fullmatch('[0-9a-f]{40}',expected_annotation) or annotation!=expected_annotation):
+        raise ValueError('recovery annotation differs from the publication observation')
     candidate=strict_status('refs/heads/main',sha,push_runs(sha,remaining),remaining)
     if candidate['status']!='green':raise ValueError('recovery candidate full CI must be green')
     recovery_failure(seal['original'],remaining)
-    ref='refs/tags/'+seal['version']
-    rows=dict((line.split()[1],line.split()[0]) for line in git('ls-remote','origin','refs/heads/main',ref,ref+'^{}').splitlines())
-    annotation=git('rev-parse',ref)
-    if rows!={'refs/heads/main':sha,ref:annotation,ref+'^{}':sha} or git('cat-file','-t',ref)!='tag':
-        raise ValueError('recovery published main/tag changed')
-    return seal
+    try:
+        kind=git('cat-file','-t',annotation)
+        size=git('cat-file','-s',annotation) if kind=='tag' else '0'
+        if not re.fullmatch(r'0|[1-9][0-9]{0,6}',size) or int(size)>65536:
+            raise ValueError('remote annotation exceeds bounded object inspection')
+        raw=git('cat-file','tag',annotation) if kind=='tag' else ''
+        peeled=git('rev-parse',annotation+'^{}') if kind=='tag' else ''
+    except (ValueError,subprocess.CalledProcessError) as error:
+        raise ValueError('remote annotation object unavailable; preserve refs and inspect checkout objects') from error
+    if (kind!='tag' or peeled!=sha or len(raw)>65536
+            or not raw.startswith('object '+sha+'\ntype commit\ntag '+seal['version']+'\n')):
+        raise ValueError('remote recovery annotation object/type/target changed')
+    if remote_identity()!=rows:raise ValueError('recovery refs changed during annotation inspection')
+    return dict(seal,annotation=annotation)
 
 
 def main():

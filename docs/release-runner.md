@@ -321,3 +321,21 @@ CI, separate tag, Release and Latest barriers remain in force.
 The topology and wrapper-contract jobs install the unchanged frontend lockfile
 with `npm ci` before tests. Installation failure fails the job; caches and local
 `node_modules` do not substitute for this prerequisite.
+
+## Explicit successor of a failed published tag
+
+Use `./release-runner rebind --published-successor --intent <reviewed-intent.json>
+--from-digest <original-coordinator-sha256>` only for the exact active issued tag
+attempt with a published/waiting owned checkpoint. This mode excludes
+`--same-version`. The new intent must be a patch, name the exact current version
+as `failed_predecessor`, and bind a reviewed strict descendant. Only this explicit
+mode permits new business impact, notes and context; default rebind stays strict.
+Then continue the unchanged intent with `./release --intent <reviewed-intent.json>`.
+
+The old coordinator, checkpoint and any same-version lineage are archived byte
+for byte. Original tag/history stay immutable. Recovery alone may recognize a
+terminal combined-workflow publisher failure when both required upstream tests
+succeeded; it remains a failure and never satisfies ordinary green CI. Missing,
+pending, unknown or mismatched identities remain blocked. The existing separate
+owned bootstrap and fresh hosted absent-Release certificate are still required
+before activating the successor checkpoint and ordinary patch metadata/tag flow.

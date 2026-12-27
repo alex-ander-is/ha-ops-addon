@@ -741,8 +741,8 @@ def hosted_api(fixture, monkeypatch):
             row.update(control.get('hosted_run_changes', {}))
             return {'total_count': 1, 'workflow_runs': [row]}
         if api_path.startswith('/actions/runs/909/attempts/'):
-            previous = dict(ref='refs/tags/3.0.19', sha=prior, tag_object=old_tag)
-            status = module.ci.strict_status(previous['ref'], prior, module.ci.push_runs(prior))
+            previous = control.get('hosted_predecessor') or dict(ref='refs/tags/3.0.19', sha=prior, tag_object=old_tag)
+            status = module.ci.strict_status(previous['ref'], previous['sha'], module.ci.push_runs(previous['sha']))
             fingerprint = module.recovery.fingerprint(intent['implementation_sha'], previous, status, 909, control['hosted_attempt'])
             common = dict(run_id=909, run_attempt=control['hosted_attempt'], head_sha=intent['implementation_sha'],
                           head_branch='main', status='completed', conclusion='success', completed_at=control['qualifier_time'])
@@ -1716,3 +1716,86 @@ def test_completed_same_version_receipt_does_not_capture_later_ordinary_branch(r
     assert git(remote,'rev-parse','main')==candidate and coordinator.read_bytes()==retained
     assert json.loads(original)['metadata_sha'] not in calls
     assert git(remote,'rev-parse','refs/tags/3.0.20^{}')==receipt['metadata_sha']
+
+
+def test_explicit_published_successor_after_publisher_only_failure(release_fixture,monkeypatch):
+    import base64,hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    intent['kind']='minor';path.write_text(json.dumps(intent));p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True)
+    original_runs=module.ci.push_runs;original_jobs=module.ci.attempt_jobs
+    def runs(sha,*args,**kwargs):
+        for row in original_runs(sha,*args,**kwargs):
+            yield dict(row,conclusion='failure') if row['head_branch']=='3.1.0' else row
+    def jobs(run,sha,ref,*args,**kwargs):
+        rows=original_jobs(run,sha,ref,*args,**kwargs)
+        if ref=='refs/tags/3.1.0':
+            rows=[dict(row,status='completed',conclusion='failure' if row['name']=='publish' else 'success') for row in rows]
+        return rows
+    monkeypatch.setattr(module.ci,'push_runs',runs);monkeypatch.setattr(module.ci,'attempt_jobs',jobs)
+    with pytest.raises(module.Failed):module.Runner(90,.01).run(path)
+    oldraw=(p.private/'coordinator.json').read_bytes();oldstate=json.loads(oldraw);oldcheckpoint=p.path.read_bytes();C=oldstate['metadata_sha'];A=git(root,'rev-parse','refs/tags/3.1.0')
+    assert oldstate['phase']=='tag' and oldstate['same_version'] and json.loads(oldcheckpoint)['ci']['status']=='failed'
+    oldlineage=(p.private/oldstate['lineage']['file']).read_bytes()
+    audit=json.loads((root/intent['review']).read_text());(root/'successor-fix.txt').write_text('Reviewed published successor repair\n');git(root,'add','.');git(root,'commit','-m','Published successor repair');D=git(root,'rev-parse','HEAD')
+    intent.update(kind='patch',impact='Compatible publisher correction',notes='- Repair verified publisher failure without changing the prior release.',context='Explicit published successor',failed_predecessor='3.1.0',implementation_sha=D,review='.codex-audit/runs/published-fix/state.json',scope=['successor-fix.txt'])
+    audit.update(run='published-fix',commit=D,reviewed_tree=git(root,'rev-parse','HEAD^{tree}'),commit_snapshot={'head':D,'status':[]},events=[{'type':'committed','commit':D}],task_paths=intent['scope']);review=root/intent['review'];review.parent.mkdir(parents=True);review.write_text(json.dumps(audit));path.write_text(json.dumps(intent))
+    expected=hashlib.sha256(oldraw).hexdigest()
+    for wrong in ('default','digest','kind','predecessor','reserved'):
+        changed=dict(intent)
+        if wrong=='kind':changed['kind']='minor'
+        if wrong=='predecessor':changed['failed_predecessor']='3.0.19'
+        path.write_text(json.dumps(changed))
+        if wrong=='reserved':git(root,'tag','3.1.1')
+        with pytest.raises(ValueError):module.Runner(90,.01).rebind(path,'0'*64 if wrong=='digest' else expected,published_successor=wrong!='default')
+        if wrong=='reserved':git(root,'tag','-d','3.1.1')
+        assert (p.private/'coordinator.json').read_bytes()==oldraw and p.path.read_bytes()==oldcheckpoint
+    path.write_text(json.dumps(intent))
+    assert module.main(['rebind','--published-successor','--intent',str(path),'--from-digest',expected,'--timeout','90','--poll','.01'])==0
+    assert module.Runner(90,.01).rebind(path,expected,published_successor=True)['rebound']
+    assert p.path.read_bytes()==oldcheckpoint
+    new=json.loads((p.private/'coordinator.json').read_text());archive=json.loads((p.private/new['lineage']['file']).read_text())
+    assert base64.b64decode(archive['original'])==oldraw and base64.b64decode(archive['checkpoint'])==oldcheckpoint and base64.b64decode(archive['original_lineage'])==oldlineage
+    control['hosted_predecessor']=dict(ref='refs/tags/3.1.0',sha=C,tag_object=A);hosted_api(release_fixture,monkeypatch)
+    prepare=module.Runner.prepare_metadata
+    for location in ('local','remote'):
+        issued=[]
+        def reserved(self):
+            if not issued:
+                git(root if location=='local' else remote,'update-ref','refs/tags/3.1.1',D);issued.append(True)
+            return prepare(self)
+        monkeypatch.setattr(module.Runner,'prepare_metadata',reserved)
+        with pytest.raises(module.Blocked,match='requested patch version|became reserved'):module.Runner(90,.01).run(path)
+        assert issued and 'version: "3.1.0"' in (root/'ha-ops/config.yaml').read_text() and '## 3.1.2' not in (root/'ha-ops/CHANGELOG.md').read_text()
+        git(root if location=='local' else remote,'update-ref','-d','refs/tags/3.1.1')
+    monkeypatch.setattr(module.Runner,'prepare_metadata',prepare)
+    receipt=module.Runner(90,.01).run(path)
+    assert receipt['complete'] and receipt['version']=='3.1.1' and git(remote,'rev-parse','refs/tags/3.1.0')==A
+    assert (p.private/oldstate['lineage']['file']).read_bytes()==oldlineage
+
+
+def test_repository_recovery_guard_actual_two_fetch_checkout_uses_raw_remote_annotation(release_fixture,monkeypatch):
+    import hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    intent['kind']='minor';path.write_text(json.dumps(intent));p,original,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(original).hexdigest(),same_version=True);receipt=module.Runner(90,.01).run(path)
+    C=receipt['metadata_sha'];A=git(root,'rev-parse','refs/tags/3.1.0');checkout=root.parent/'downcast-checkout';checkout.mkdir()
+    git(checkout,'init');git(checkout,'remote','add','origin',str(remote));git(checkout,'fetch','--prune','--no-recurse-submodules','origin','+refs/heads/*:refs/remotes/origin/*','+refs/tags/*:refs/tags/*')
+    assert git(checkout,'rev-parse','refs/tags/3.1.0')==A
+    git(checkout,'fetch','--no-tags','--prune','--no-recurse-submodules','origin','+'+C+':refs/tags/3.1.0');git(checkout,'checkout','--detach','refs/tags/3.1.0');monkeypatch.chdir(checkout)
+    assert git(checkout,'cat-file','-t','refs/tags/3.1.0')=='commit'
+    assert module.ci.recovery_public_guard(C,expected_annotation=A)['annotation']==A
+    with pytest.raises(ValueError):module.ci.recovery_public_guard(C,expected_annotation='0'*40)
+    assert git(remote,'rev-parse','refs/tags/3.1.0')==A and git(checkout,'rev-parse','refs/tags/3.1.0')==C
+
+
+def test_publisher_only_failure_is_recovery_specific_and_strict():
+    module=load_runner();ci=module.ci
+    row=dict(workflow=ci.NATIVE,ref='refs/tags/3.1.0',lifecycle='completed',conclusion='failure',jobs=[dict(name=n,status='completed',conclusion='failure' if n=='publish' else 'success') for n in ('topology','wrapper-contract','publish')])
+    state=dict(status='failed',profile='combined-v1',runs=[row]);assert not ci.definitively_failed(state) and ci.recovery_predecessor_failed(state)
+    assert ci.publisher_only_failed(state)
+    other=json.loads(json.dumps(state));other['runs'][0]['jobs'][0]['conclusion']='failure';assert not ci.publisher_only_failed(other) and ci.definitively_failed(other)
+    for field,value in [('status','pending'),('profile','unknown')]:
+        changed=dict(state,**{field:value});assert not ci.recovery_predecessor_failed(changed)
+    for status,conclusion in [('in_progress',None),('completed','cancelled'),('completed','success')]:
+        changed=json.loads(json.dumps(state));changed['runs'][0]['jobs'][2].update(status=status,conclusion=conclusion);assert not ci.recovery_predecessor_failed(changed)

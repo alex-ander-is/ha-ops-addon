@@ -175,7 +175,9 @@ def main():
         ci = load_ci()
         ref = 'refs/tags/' + args.tag
         observations = ci.Observations('github-release-publish')
+        annotation = None
         def authorize():
+            nonlocal annotation
             if (os.environ.get('GITHUB_EVENT_NAME') == 'push' and os.environ.get('GITHUB_JOB') == 'publish'
                     and os.environ.get('GITHUB_WORKFLOW_REF') == REPO + '/' + ci.NATIVE + '@' + ref):
                 ci.publisher_gate(ref, args.sha, observations=observations)
@@ -183,7 +185,8 @@ def main():
                 raise ValueError('Exact-tag complete CI profile is not green; no Release published')
             if notes_for(args.tag, args.sha) != notes:
                 raise ValueError('tag/notes changed after CI observations')
-            ci.recovery_public_guard(args.sha)
+            proof = ci.recovery_public_guard(args.sha, expected_annotation=annotation)
+            if proof is not None: annotation = proof['annotation']
         publish(args.tag, args.sha, notes, args.timeout, authorize, observations)
     else:
         wait_for_release(args.tag, notes, args.timeout)

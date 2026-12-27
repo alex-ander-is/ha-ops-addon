@@ -151,6 +151,7 @@ def validate_journal(state, root, gitdir):
     validate_intent(state.get('intent'))
     identity = {'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}
     if state.get('same_version'): identity['same_version'] = state['same_version']
+    if state.get('published_successor'): identity['published_successor'] = state['published_successor']
     if state['intent_digest'] != digest(identity):
         raise Blocked('coordinator immutable intent mismatch')
     if state['status'] == 'complete' and (state['phase'] != 'complete' or not isinstance(state.get('receipt'), dict)
@@ -474,8 +475,10 @@ class Runner:
                 current_version = self.p.command(['python3', 'release-policy.py', 'version', implementation])
                 for _ in range(100):
                     version = self.p.command(['python3', 'release-policy.py', 'next', current_version, self.state['intent']['kind'], '--available'])
+                    if self.state.get('published_successor') and version!=self.state['published_successor']['target_version']:raise Blocked('explicit published successor cannot change its requested patch version')
                     ref = 'refs/tags/' + version
                     reserved = self.p.remote(ref)
+                    if reserved and self.state.get('published_successor'):raise Blocked('explicit successor patch version became reserved')
                     if not reserved: break
                     if self.state['intent']['kind'] != 'patch': raise Blocked('computed major/minor version already reserved')
                     self.save(effect={'name': 'observe-reserved-tag', 'ref': ref, 'remote': reserved})
@@ -684,8 +687,9 @@ class Runner:
         if observed == {'refs/heads/main': implementation}: return
         self.failed_metadata_facts(record)
 
-    def rebind(self, intent_path, expected, same_version=False):
+    def rebind(self, intent_path, expected, same_version=False, published_successor=False):
         """Archive an exactly named eligible coordinator before descendant admission."""
+        if same_version and published_successor:raise Blocked('rebind recovery modes are mutually exclusive')
         if not re.fullmatch('[0-9a-f]{64}', str(expected)):
             raise Blocked('rebind requires the exact original coordinator SHA256')
         self.intent_path = Path(intent_path).absolute()
@@ -696,11 +700,13 @@ class Runner:
             if old is None: raise Blocked('no original coordinator to rebind')
             raw = publication.read_private(self.path)
             if old['intent'] == intent and old.get('lineage', {}).get('original_sha256') == expected:
-                if bool(old.get('same_version')) != same_version: raise Blocked('rebind recovery mode conflicts')
+                if bool(old.get('same_version')) != same_version or bool(old.get('published_successor')) != published_successor: raise Blocked('rebind recovery mode conflicts')
                 archive = read_json(self.p.private / old['lineage']['file'], private=True)
                 if archive.get('successor') != old['intent_digest'] or hashlib.sha256(base64.b64decode(archive['original'], validate=True)).hexdigest() != expected:
                     raise Blocked('lineage archive mismatch')
                 if archive.get('same_version') != old.get('same_version'): raise Blocked('lineage recovery mode mismatch')
+                if archive.get('published_successor') != old.get('published_successor'): raise Blocked('published successor lineage mode mismatch')
+                if 'original_lineage' in archive and hashlib.sha256(base64.b64decode(archive['original_lineage'],validate=True)).hexdigest()!=archive.get('original_lineage_sha256'):raise Blocked('original same-version lineage archive mismatch')
                 if 'checkpoint' in archive and hashlib.sha256(base64.b64decode(archive['checkpoint'], validate=True)).hexdigest() != archive.get('checkpoint_sha256'):
                     raise Blocked('lineage checkpoint archive mismatch')
                 return {'rebound': True, 'intent_digest': old['intent_digest']}
@@ -709,8 +715,30 @@ class Runner:
                        'review_digest', 'implementation_tree', 'workflow', 'created', 'updated',
                        'outcome', 'blockers', 'next_action', 'effect'}
             retirement = None
+            published = None
+            prior_lineage_raw = None
             checkpoint_raw = None
-            if old['phase'] == 'metadata-publication':
+            if published_successor:
+                if (old['status']!='active' or old['phase']!='tag' or old.get('effect')!={'name':'publish-tag','sha':old.get('metadata_sha')}):
+                    raise Blocked('published successor requires the issued active tag attempt')
+                checkpoint=self.p.load();sha=old.get('metadata_sha');version=old.get('version')
+                if (not checkpoint or checkpoint['phase']!='tag' or checkpoint['sha']!=sha or checkpoint['ref']!='refs/tags/'+str(version)
+                        or checkpoint['status'] not in ('published','waiting') or not checkpoint.get('tag_object') or checkpoint.get('ci',{}).get('status')!='failed'):
+                    raise Blocked('published predecessor checkpoint identity/status mismatch')
+                if intent['kind']!='patch' or intent.get('failed_predecessor')!=version or policy.version_at(intent['implementation_sha'])!=version:
+                    raise Blocked('published successor requires explicit patch intent naming the exact reviewed predecessor version')
+                self.p.command(['python3','release-policy.py','check',sha+'^',sha,'--metadata-only'])
+                status=recovery.predecessor_state(self.p,checkpoint,ci)
+                if not ci.publisher_only_failed(status):raise Blocked('published successor requires terminal publisher-only failure with successful upstream tests')
+                target_version=policy.next_version(version,'patch')
+                if self.p.git('tag','--list',target_version) or self.p.remote('refs/tags/'+target_version):raise Blocked('explicit successor patch version is already reserved')
+                published=dict(sha=sha,version=version,target_version=target_version,tag_object=checkpoint['tag_object'],ci=status)
+                checkpoint_raw=publication.read_private(self.p.path)
+                if old.get('lineage'):
+                    lineage=old['lineage']['file']
+                    if not re.fullmatch(r'coordinator-lineage-[0-9a-f-]+\.json',lineage):raise Blocked('invalid original lineage path')
+                    prior_lineage_raw=publication.read_private(self.p.private/lineage,16*1024*1024)
+            elif old['phase'] == 'metadata-publication':
                 allowed |= {'bootstrap', 'hosted_recovery', 'implementation_ci', 'lineage', 'metadata_issuance',
                             'metadata_sha', 'metadata_tree', 'version', 'predecessor', 'qualification', 'scratch', 'metadata-publication_ci', 'retired_metadata'}
                 sha = old.get('metadata_sha')
@@ -737,15 +765,16 @@ class Runner:
                 raise Blocked('only an allowlisted pre-effect or terminal failed metadata coordinator may be rebound')
             if same_version and retirement is None: raise Blocked('same-version requires an issued failed untagged metadata attempt')
             prior = old['intent']
-            for key in ('kind', 'impact', 'notes', 'context', 'failed_predecessor'):
-                if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
+            if not published_successor:
+                for key in ('kind', 'impact', 'notes', 'context', 'failed_predecessor'):
+                    if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
             if any(item not in intent['owned_branches'] for item in prior['owned_branches']):
                 raise Blocked('rebind cannot discard original branch ownership')
             old_review, old_tree = self.review(prior)
             if old_review != old['review_digest'] or old_tree != old['implementation_tree'] or self.workflow(prior['implementation_sha']) != old['workflow']:
                 raise Blocked('original review changed')
             if prior['implementation_sha'] == intent['implementation_sha']: raise Blocked('rebind needs a reviewed descendant')
-            ancestor = retirement['sha'] if retirement else prior['implementation_sha']
+            ancestor = published['sha'] if published else retirement['sha'] if retirement else prior['implementation_sha']
             if ancestor == intent['implementation_sha']: raise Blocked('rebind needs a strict descendant')
             self.p.git('merge-base', '--is-ancestor', ancestor, intent['implementation_sha'])
             for item in intent['owned_branches']:
@@ -763,8 +792,13 @@ class Runner:
                 policy.recovery_source(retirement['sha'], intent['implementation_sha'])
                 same = dict(original=retirement['sha'], version=retirement['version'], implementation=intent['implementation_sha'])
                 identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow, 'same_version': same})
+            if published:
+                identity=digest({'intent':intent,'review_digest':reviewed,'origin':publication.ORIGIN,'workflow':workflow,'published_successor':published})
             name = 'coordinator-lineage-' + expected + '-' + identity + ('-' + digest(retirement) if retirement else '') + '.json'
             archive = {'schema': 1, 'original': base64.b64encode(raw).decode(), 'original_sha256': expected, 'successor': identity}
+            if published:
+                archive.update(published_successor=published,checkpoint=base64.b64encode(checkpoint_raw).decode(),checkpoint_sha256=hashlib.sha256(checkpoint_raw).hexdigest())
+                if prior_lineage_raw is not None:archive.update(original_lineage=base64.b64encode(prior_lineage_raw).decode(),original_lineage_sha256=hashlib.sha256(prior_lineage_raw).hexdigest())
             if retirement:
                 archive.update(checkpoint=base64.b64encode(checkpoint_raw).decode(), checkpoint_sha256=hashlib.sha256(checkpoint_raw).hexdigest(),
                                failed_metadata=retirement, origin_main=retirement['sha'], tag_absent=True)
@@ -772,6 +806,7 @@ class Runner:
                               intent=intent, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
                               created=timestamp(), lineage={'file': name, 'original_sha256': expected})
             if same: self.state['same_version'] = same; archive['same_version'] = same
+            if published:self.state['published_successor']=published
             if retirement: self.state['retired_metadata'] = retirement
             self.guard(intent['implementation_sha'])
             if publication.read_private(self.path) != raw: raise Blocked('original coordinator changed before archival')
@@ -782,6 +817,11 @@ class Runner:
             if retirement:
                 fresh = self.failed_metadata_facts(retirement)
                 if fresh != retirement['ci']: raise Pending('failed metadata attempts changed during archival')
+            if published:
+                fresh=recovery.predecessor_state(self.p,checkpoint,ci)
+                if fresh!=published['ci']:raise Pending('published predecessor changed during archival')
+                if publication.read_private(self.p.path)!=checkpoint_raw:raise Blocked('published checkpoint changed before activation')
+                if prior_lineage_raw is not None and publication.read_private(self.p.private/old['lineage']['file'],16*1024*1024)!=prior_lineage_raw:raise Blocked('original lineage changed before activation')
             self.guard(intent['implementation_sha'])
             if retirement and publication.read_private(self.p.path) != checkpoint_raw:
                 raise Blocked('failed metadata checkpoint changed before activation')
@@ -870,6 +910,7 @@ def main(argv=None):
     parser.add_argument('--intent')
     parser.add_argument('--from-digest')
     parser.add_argument('--same-version', action='store_true')
+    parser.add_argument('--published-successor', action='store_true')
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--poll', type=float, default=10)
     parser.add_argument('--retry-effect', choices=('implementation', 'metadata-publication', 'tag'))
@@ -878,6 +919,7 @@ def main(argv=None):
     try:
         if args.action in ('run', 'rebind') and args.refs:
             raise Blocked('unexpected positional arguments for ' + args.action)
+        if args.published_successor and (args.action!='rebind' or args.same_version):raise Blocked('--published-successor requires rebind and excludes --same-version')
         if args.same_version and args.action != 'rebind': raise Blocked('--same-version is only valid for rebind')
         if args.from_digest is not None and args.action != 'rebind':
             raise Blocked('--from-digest is only valid for rebind')
@@ -912,7 +954,7 @@ def main(argv=None):
             raise Blocked('rebind requires the exact original coordinator SHA256')
         publication.release_token()
         if args.action == 'rebind':
-            print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest, args.same_version), sort_keys=True)); return 0
+            print(json.dumps(Runner(args.timeout, args.poll).rebind(args.intent, args.from_digest, args.same_version, args.published_successor), sort_keys=True)); return 0
         receipt = Runner(args.timeout, args.poll).run(args.intent, args.retry_effect)
         print(json.dumps({'status': 'complete', 'receipt': receipt}, sort_keys=True)); return 0
     except Pending as error:

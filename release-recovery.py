@@ -94,7 +94,7 @@ def predecessor_state(p, previous, ci):
     if p.remote(previous['ref']) != expected:
         raise ValueError('predecessor annotation/target changed')
     state = ci.strict_status(previous['ref'], previous['sha'], ci.push_runs(previous['sha'], p.remaining), p.remaining)
-    if not ci.definitively_failed(state):
+    if not ci.recovery_predecessor_failed(state):
         raise Pending('predecessor latest required attempts are not terminal failed')
     return state
 
@@ -215,7 +215,7 @@ def qualify():
     if status['status'] == 'green':
         print('Recovery qualification not applicable: predecessor CI is green')
         return
-    if not ci.definitively_failed(status):
+    if not ci.recovery_predecessor_failed(status):
         raise ValueError('predecessor CI is not terminal failed')
     # The exact reviewed job grants contents:write to its installation token.
     # Keep user-token permission qualification in release_absence unchanged.
