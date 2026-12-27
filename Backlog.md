@@ -1,5 +1,11 @@
 # 2026-12-27
 
+- 16. [PLANNED] Highlight every selected change fragment with a background in 3.1.3
+  - Replace selected-fragment underlining with clear theme-aware background highlighting for text, whitespace, quotes, punctuation and template delimiters in Proposed and Result wherever rendered.
+  - Preserve actual file characters (including literal underscores), change ranges, added/removed distinction, navigation, editing and operation behavior.
+  - Plan and acceptance: [Planned 3.1.3 active change highlight](docs/planned-3.1.3-active-change-highlight.md), including actual normal-App light/dark, narrow/wrapped and forced-colors verification.
+  - Boundary: planning only; no application styling, version, tag, release or live HA change is represented here. The separate 3.1.2 plan remains unchanged.
+
 - 15. [PLANNED] Recognizable new/edited file icons and editable new-file Results in 3.1.2
   - User outcome: recognize a new file immediately, include only wanted content, and edit the Result before confirming it; a new file does not require accepting all source content unchanged.
   - Requested icons: `mdi:file-star-four-points-outline` for new files, `mdi:file-edit-outline` for modified files; replace the technical new-file whole-file/CM6 explanation with `mdi:star-four-points` and `New file`.
