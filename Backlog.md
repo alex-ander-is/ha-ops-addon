@@ -1,3 +1,11 @@
+# 2026-12-27
+
+- 15. [PLANNED] Recognizable new/edited file icons and editable new-file Results in 3.1.2
+  - User outcome: recognize a new file immediately, include only wanted content, and edit the Result before confirming it; a new file does not require accepting all source content unchanged.
+  - Requested icons: `mdi:file-star-four-points-outline` for new files, `mdi:file-edit-outline` for modified files; replace the technical new-file whole-file/CM6 explanation with `mdi:star-four-points` and `New file`.
+  - Plan and acceptance: [Planned 3.1.2 new-file Results](docs/planned-3.1.2-new-file-results.md). Required demonstration is HA to Git; reverse-direction and empty-file details are explicitly proposed for implementation intake, not silently approved new storage scope.
+  - Boundary: planning only; preserve existing limits, selection/freshness/metadata/recovery and publication safeguards. No version bump, release or home HA installation is represented by this entry.
+
 # 2026-12-11
 
 - 14. [IMPLEMENTED] Prototype selective HA/Git editing with two vertical CM6 panels in planned 3.1.0
