@@ -1,6 +1,8 @@
 # Planned 3.1.0: selective editing prototype with CM6 and Vaadin
 
-Status: PLANNED. No implementation or release is represented by this document.
+Status: IMPLEMENTED, pending 3.1.0 release. No release completion version or tag
+is represented by this status. The original December 11 plan and December 25
+update remain historical context; the December 26 addendum records current scope.
 Decision date: December 11, 2026.
 Delivery unit: a working, isolated UX prototype, with an explicit user review
 before connecting editable drafts to production Save or Apply.
@@ -477,3 +479,43 @@ user-owned and deferred; no physical qualification or universal device readiness
 is claimed. Keep the upstream text-loss risks and manual device matrix above for
 that later work. This update does not announce a 3.1.0 release, tag, publication,
 live installation or completion of unrelated backlog work.
+
+## Current accepted implementation and pending release — 2026-12-26
+
+Backlog items 14 and 8 are implemented, pending 3.1.0 release. The CM6/Vaadin
+Result workflow now includes the storage work delivered in commits `280da99` and
+`cdf884e`. The original prototype-only
+boundary and December 25 exclusion of partial storage/history describe their
+respective earlier scopes. Subsequent accepted work adds eligible strict-JSON
+storage Results to native Commit/Apply while retaining one editor, unchecked
+inspection, explicit inclusion and existing confirmation/metadata/backup gates.
+Historical eligible storage Restore remains a distinct exact operation: reachable
+commit, raw bytes/existence and same-commit file/required-parent metadata, not a
+partial historical Result. Outer ancestors are immutable witnesses; differing
+historical attributes refuse before Stop.
+
+Storage Apply and historical Restore share the existing private whole-tree
+Snapshot and recovery engine. Stop precedes the Snapshot and write; any selected
+file or parent drift while stopping invalidates Review. Exact intended output is
+checked while stopped, followed by configuration validation and Start/Core
+readiness. Core may migrate or replace files after Start, so no post-Start byte
+invariant is imposed. Technical checks do not prove component behavior: the user
+checks configuration/components and freshly confirms acceptance before Snapshot
+disposal. This completion reuses the shared native confirmation machinery, with
+no component API probes/adapters or added WebSocket dependency.
+
+Independent durable lifecycle attempts distinguish settled returned errors from
+unknown requests. Reconnect, reload or process restart never replays an approval,
+write, Stop or Start. Unknown lifecycle and failed configuration/readiness cannot
+be cleared by manual acceptance. Explicit whole-tree Roll Back leaves Core
+stopped; a separate freshly confirmed Start, technical readiness and manual
+acceptance complete recovery.
+
+The [December qualification](native-mvp-lab-qualification.md#storage-apply-and-historical-restore--december-26-2026)
+records local real-Git proofs, normal-App desktop/narrow Shared Playwright checks
+and separate installed Lab evidence with its limits. Operator fixture component
+readback is test evidence, not a product adapter. Physical Android/iOS and keyboard
+qualification remain explicitly user-deferred; no physical-device pass or
+universal mobile readiness is claimed. Implementation status is not a release,
+tag, publication or live installation claim. The original stories, acceptance
+matrix and dated updates above remain preserved.
