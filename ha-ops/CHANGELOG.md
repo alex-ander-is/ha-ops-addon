@@ -2,6 +2,16 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.1.0
+
+- Assemble selected file changes in the normal Changes view with vertically stacked CodeMirror 6 source and editable Result panels, exact line transfers, Undo/Redo, preserved drafts and responsive review.
+- Inspect and edit unchecked files, explicitly Include or Exclude them, and Commit or Apply only selected Results through the existing confirmation and metadata safeguards.
+- Apply eligible partial .storage Results and restore exact historical .storage files through stopped-Core validation and a private whole-storage Snapshot.
+- Persist independent recovery Stop/Start attempts across reloads and App restarts; allow recovery after a definitively failed Start while refusing replay after an unknown outcome.
+- Retain the Snapshot after Core readiness until the user checks the affected configuration and confirms the shared completion action; allow normal Core storage migrations after Start.
+- Improve Changes layout, diff context, inclusion colors and scroll stability.
+- Make complete release delivery the default guarded workflow, qualify affected release fixtures in CI, load credentials safely and pace CI polling within the GitHub rate budget.
+
 ## 3.0.23
 
 - Keep the deleted registry tree root icon white on black.
