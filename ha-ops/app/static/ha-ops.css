@@ -225,31 +225,6 @@
       grid-column: 2;
       color: var(--ha-muted);
     }
-    vaadin-button[theme~="primary"] {
-      --vaadin-button-background: var(--ha-primary);
-      --vaadin-button-text-color: var(--ha-primary-contrast);
-      --vaadin-button-border-color: color-mix(in srgb, var(--ha-primary) 35%, transparent);
-    }
-    vaadin-button[theme~="secondary"] {
-      --vaadin-button-background: var(--ha-card-bg);
-      --vaadin-button-text-color: var(--ha-text);
-      --vaadin-button-border-color: var(--ha-border);
-    }
-    vaadin-button[theme~="warning"] {
-      --vaadin-button-background: var(--ha-warning);
-      --vaadin-button-text-color: #111827;
-      --vaadin-button-border-color: color-mix(in srgb, var(--ha-warning) 65%, #111827);
-    }
-    vaadin-button[disabled] {
-      background: #e5e7eb;
-      color: #6b7280;
-      border-color: #d1d5db;
-      cursor: default;
-      opacity: 1;
-      --vaadin-button-background: #e5e7eb;
-      --vaadin-button-text-color: #6b7280;
-    }
-    vaadin-button[disabled]::part(label) { color: #6b7280; }
     pre {
       margin: 0;
       background: var(--ha-code-bg);

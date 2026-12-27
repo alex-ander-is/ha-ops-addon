@@ -112,7 +112,47 @@ the local-only exception.
 For HA Ops visual UI behavior, run the affected flow with Playwright through
 Shared MCP and inspect screenshot or DOM evidence; do not treat green non-visual unit tests as sufficient
 for HA Ops rendering under the global verification policy.
-Disabled buttons must be visibly disabled on their own, not only slightly different from enabled buttons. Use a pale gray background, muted text, and muted border for every disabled button, and keep this rule for new UI.
+## App-wide button appearance
+
+This contract applies throughout HA Ops: dashboard actions, tools, editors,
+Tracked Structure, history, recovery, dialogs and future screens, in both light
+DOM and shadow DOM. Keep the shared component theme in
+`ha-ops/frontend/src/button-theme.js`; do not recreate button palettes or
+interaction styles in individual screens.
+
+- Use native `vaadin-button`. Every app-owned ordinary text action explicitly
+  uses `theme="secondary"`, including both Preview actions and all Check/Clear
+  actions. Do not rely on Vaadin's unthemed appearance. Vaadin-generated dialog
+  buttons inherit the same registered component theme; explicitly set dialog
+  `cancel-theme="secondary"` and `reject-theme="secondary"`, with
+  `confirm-theme="primary"` for the emphasized confirmation.
+- Available neutral buttons use the card background (`--ha-card-bg`), primary
+  text (`--ha-text`) and a 1px divider-colored border (`--ha-border`), following
+  the active Home Assistant light/dark theme. Standard geometry is 34px high,
+  6px radius, 0 8px padding and the app font at 16px/24px, weight 500. Width
+  follows the label; do not make unrelated labels the same width.
+- Hover on every available neutral button mixes 6% text color into its card
+  background and strengthens the border. Keyboard focus uses a visible 2px
+  primary-colored outline with 2px offset. Use the same rules in every root.
+- Disabled buttons of every variant use pale gray `#e5e7eb`, muted text
+  `#6b7280`, a muted 1px border `#d1d5db` and opacity 1. They must be recognizable
+  without an enabled neighbor. Do not make disabled disclosure/icon controls
+  transparent or add local disabled overrides. Preserve system colors in
+  forced-colors mode.
+- Explicit semantic variants are allowed: `primary` for an intentional emphasized
+  action, `warning` for the existing caution/confirmation action, and
+  `icon tertiary` for compact disclosure/copy controls. Their disabled and
+  keyboard-focus appearance still follows the shared contract. Do not use a
+  semantic color merely to distinguish a section or implementation path.
+- `small` is an explicit compact layout modifier for dense editor/tree controls
+  (32px high, 13px/20px text, 0 6px padding); combine it with the role, for example
+  `theme="secondary small"`. Geometry-only icon sizing is allowed. Ordinary
+  dashboard actions always use the standard size.
+- Verify visual changes on the actual local harness with Shared Playwright MCP,
+  including available, disabled, hover and keyboard-focus states and at least
+  one nested shadow-root action. Keep action availability and command behavior
+  unchanged when only styling is requested.
+
 For UI work, use Vaadin OSS components and Vaadin-first patterns before custom controls. Do not introduce Vaadin Commercial Features unless the user explicitly approves the dependency and licensing impact.
 Use the Material Design Icons (MDI) set used by Home Assistant for App UI icons.
 Use `mdi:folder` for directories and `mdi:file-outline` for generic files.

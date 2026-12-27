@@ -1625,7 +1625,7 @@ def test_storage_manual_confirmation_uses_existing_leave_adapter_and_fresh_conse
  """)
     source=SOURCE.read_text()
     assert 'data-testid="storage-user-check"' in source and 'background:#ffedd5' in source
-    assert 'data-testid="native-confirm-storage-changes"' in source and 'background:#f59e0b' in source
+    assert '<vaadin-button theme="warning" class="storage-confirm" data-testid="native-confirm-storage-changes"' in source
 
 
 def test_storage_manual_dialog_context_expires_for_new_ready_identity_generation_and_reload():

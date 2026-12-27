@@ -1,3 +1,4 @@
+import "./button-theme.js";
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
 import { mdiFileOutline, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline } from "@mdi/js";
@@ -349,8 +350,6 @@ class HaOpsLog extends LitElement {
   static properties = { lines: { type: Array }, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
   static styles = css`
     :host { display: contents; }
-    vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
-    vaadin-button[disabled]::part(label) { color:#7b838b; }
     pre { box-sizing: border-box; min-height:160px; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; }
   `;
   constructor() {
@@ -402,7 +401,7 @@ class HaOpsLog extends LitElement {
     return html`<span data-testid="native-live-write-warning" data-operation-id=${row.operation_id}>${row.at} HA Ops is about to ${action} your live Home Assistant configuration. These changes may interrupt access. If you lose access, see <a href="https://www.home-assistant.io/docs/locked_out/" target="_blank" rel="noopener noreferrer">I’m locked out!</a></span>`;
   }
   render() {
-    return html`${this.operation ? html`<vaadin-button data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
+    return html`${this.operation ? html`<vaadin-button theme="secondary" data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
       ${this.logNotice ? html`<p role="status">${this.logNotice}</p>`:nothing}
       <pre data-testid="operation-log" aria-label="Operation log">${this.logEntries.map((entry, index) =>
         html`${index ? '\n' : ''}${entry.warning ? this.writeWarning(entry.warning) : entry.text}`)}</pre>`;
@@ -467,20 +466,6 @@ class HaOpsLog extends LitElement {
   }
 }
 customElements.define("ha-ops-log", HaOpsLog);
-
-const previewDisabledButtonStyles = css`
-    vaadin-button[disabled] {
-      background: #e5e7eb;
-      color: #6b7280;
-      border: 1px solid #d1d5db;
-      opacity: 1;
-      cursor: default;
-      --vaadin-button-background: #e5e7eb;
-      --vaadin-button-text-color: #6b7280;
-      --vaadin-button-border-color: #d1d5db;
-    }
-    vaadin-button[disabled]::part(label) { color: #6b7280; }
-`;
 
 function hasCommandInFlight(state, commands) {
   const runningStatuses = new Set(["accepted", "running", "failed_unknown"]);
@@ -836,7 +821,7 @@ class HaOpsNativePreview extends LitElement {
     }
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
-    .candidate-title{display:flex;align-items:baseline;gap:20px}.candidate-file{border-bottom:1px solid var(--ha-border,#d7dce0);min-width:0}.candidate-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;min-width:0}.candidate-identity{display:flex;align-items:center;gap:8px;min-height:44px;min-width:200px;flex:1}.candidate-heading svg{width:20px;height:20px;fill:currentColor;flex:none}.candidate-name{font:16px/24px system-ui;user-select:text;overflow-wrap:anywhere;min-width:80px;flex:1}.candidate-tools{margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;flex:none}.candidate-disclosure{width:24px;min-width:24px;height:32px;padding:0;background:transparent;border:0}.candidate-heading .candidate-disclosure[disabled]{background:transparent!important;border:0!important;color:var(--ha-muted,#56616b)!important}.candidate-select::part(label){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+    .candidate-title{display:flex;align-items:baseline;gap:20px}.candidate-file{border-bottom:1px solid var(--ha-border,#d7dce0);min-width:0}.candidate-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;min-width:0}.candidate-identity{display:flex;align-items:center;gap:8px;min-height:44px;min-width:200px;flex:1}.candidate-heading svg{width:20px;height:20px;fill:currentColor;flex:none}.candidate-name{font:16px/24px system-ui;user-select:text;overflow-wrap:anywhere;min-width:80px;flex:1}.candidate-tools{margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;flex:none}.candidate-disclosure{width:24px;min-width:24px;height:32px;padding:0}.candidate-select::part(label){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
     .file-row { border-top:1px solid var(--ha-border, #d7dce0); min-width:0; padding-block:4px; }
     .file-row-header, .change-columns { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; align-items:center; }
     .change-columns { font-weight:600; padding-block:8px; }
@@ -908,12 +893,10 @@ class HaOpsNativePreview extends LitElement {
     .intraline .removed { background:color-mix(in srgb, var(--ha-error, #db4437) 22%, transparent); text-decoration:line-through; }
     .fragment-key { font-size:.9em; } .hunk-label { display:block; color:var(--ha-muted, #56616b); }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
-    vaadin-button[disabled] { background:#e9ecef !important; color:#7b838b !important; border:1px solid #ced4da !important; opacity:1 !important; }
-    vaadin-button[disabled]::part(label) { color:#7b838b; } .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
+    .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
 
     .storage-user-check { margin:16px 0;padding:16px;border:2px solid #c2410c;border-radius:8px;background:#ffedd5;color:#7c2d12; }
     .storage-user-check h3 { margin-top:0; }
-    vaadin-button.storage-confirm { background:#f59e0b;color:#1f2937;border:1px solid #b45309;font-weight:700; }
 `;
   constructor() {
     super();
@@ -1058,9 +1041,9 @@ class HaOpsNativePreview extends LitElement {
           <vaadin-checkbox class="candidate-select" label=${`Select ${path}`} .checked=${live(selected)} ?disabled=${this.fileChoiceBlocked()||!eligible} @change=${event=>this.toggleFile(path,event.target.checked,event.target)}></vaadin-checkbox>
           <vaadin-button class="candidate-disclosure" theme="icon tertiary" aria-label=${`${open?'Collapse':'Expand'} ${path}`} aria-expanded=${String(open)} aria-controls=${this.fileRegionId(path)} ?disabled=${!content||this.fileChoiceBlocked()} @click=${()=>this.expandFile(path,!open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${open?mdiChevronDown:mdiChevronRight}></path></svg></vaadin-button>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${directory?mdiFolder:mdiFileOutline}></path></svg><span class="candidate-name" title=${path}>${path}</span>
-        </div>${content?html`<div class="candidate-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.nativeWrap} @checked-changed=${event=>{this.nativeWrap=event.detail.value;for(const node of this.renderRoot.querySelectorAll('ha-ops-cm6-prototype'))node.setWrap(this.nativeWrap);}}></vaadin-checkbox><vaadin-button ?disabled=${!open||this.fileChoiceBlocked()} @click=${()=>detail?.snapshot?this.nativeEditor(path)?.reloadFile():this.loadFile(path,true)}>Reload File</vaadin-button></div>`:nothing}</div>
+        </div>${content?html`<div class="candidate-tools"><vaadin-checkbox label="Wrap Lines" .checked=${this.nativeWrap} @checked-changed=${event=>{this.nativeWrap=event.detail.value;for(const node of this.renderRoot.querySelectorAll('ha-ops-cm6-prototype'))node.setWrap(this.nativeWrap);}}></vaadin-checkbox><vaadin-button theme="secondary" ?disabled=${!open||this.fileChoiceBlocked()} @click=${()=>detail?.snapshot?this.nativeEditor(path)?.reloadFile():this.loadFile(path,true)}>Reload File</vaadin-button></div>`:nothing}</div>
         ${!eligible?html`<p>${reason}</p>`:nothing}${this.rowMetadataText(patch.metadata)?html`<p>${this.rowMetadataText(patch.metadata)}</p>`:nothing}
-        ${open&&content?html`<div class="file-content" id=${this.fileRegionId(path)} role="region" aria-label=${`Diff for ${path}`}>${detail?.snapshot?this.nativeEditorTemplate(path,detail):detail?.file?html`${this.nativeDrafts.has(this.nativeDraftKey(path))?html`<p role="alert">Cached Result preserved. This file cannot use whole-file fallback; unselect it or reopen a compatible Preview.</p>`:nothing}<p>Whole-file selection: ${detail.cm6Reason||'CM6 is unavailable for this file.'}</p>${this.fileDetailTemplate(detail.file)}`:detail?.error?html`<p role="alert">${detail.error}</p><vaadin-button @click=${()=>this.loadFile(path,true)}>Retry file</vaadin-button>`:html`<p role="status">Loading file…</p>`}</div>`:nothing}
+        ${open&&content?html`<div class="file-content" id=${this.fileRegionId(path)} role="region" aria-label=${`Diff for ${path}`}>${detail?.snapshot?this.nativeEditorTemplate(path,detail):detail?.file?html`${this.nativeDrafts.has(this.nativeDraftKey(path))?html`<p role="alert">Cached Result preserved. This file cannot use whole-file fallback; unselect it or reopen a compatible Preview.</p>`:nothing}<p>Whole-file selection: ${detail.cm6Reason||'CM6 is unavailable for this file.'}</p>${this.fileDetailTemplate(detail.file)}`:detail?.error?html`<p role="alert">${detail.error}</p><vaadin-button theme="secondary" @click=${()=>this.loadFile(path,true)}>Retry file</vaadin-button>`:html`<p role="status">Loading file…</p>`}</div>`:nothing}
       </section>`;
     });
   }
@@ -1221,7 +1204,7 @@ class HaOpsNativePreview extends LitElement {
     const unwrap = this.unwrappedFiles.has(file.path), display = this.patchPresentation(file);
     const eofNotice = display.eof.length === 2 ? 'The old and new versions have no final newline.' : display.eof.includes('Before') ? 'The old version has no final newline.' : 'The new version has no final newline.';
     return html`<div class=${unwrap ? 'file-detail unwrap' : 'file-detail'}>
-      <div class="patch-heading"><vaadin-button theme="small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button></div>
+      <div class="patch-heading"><vaadin-button theme="secondary small" @click=${() => this.wrapFile(file.path, unwrap)}>${unwrap ? 'Wrap Lines' : 'Unwrap Lines'}</vaadin-button></div>
       ${file.patch && !display.highlighted ? html`<p class="muted">${display.limited ? 'Detailed highlighting is unavailable for this many lines; the exact Git patch is shown as plain text.' : file.patch.length > 256 * 1024 ? 'Detailed highlighting is unavailable for this large change.' : 'Detailed highlighting is unavailable for this change; line colors show the Git patch.'}</p>` : nothing}
       ${display.eof.length ? html`<p class="eof-note">${eofNotice}</p>` : nothing}
       <pre class="raw-file-patch" tabindex="0" aria-label="Git patch, scroll horizontally and vertically"><code>${display.raw || (display.lines.length ? display.lines.map(line => html`<span class=${`patch-line ${line.kind}`} aria-label=${line.kind === 'added' ? 'Added line' : line.kind === 'removed' ? 'Removed line' : nothing}>${line.runs ? html`${line.text[0]}${line.runs.map(run => run.kind === 'added' ? html`<ins>${run.text}</ins>` : run.kind === 'removed' ? html`<del>${run.text}</del>` : run.text)}` : line.text || ' '}</span>`) : 'No content patch.')}</code></pre>
@@ -1791,14 +1774,14 @@ class HaOpsNativePreview extends LitElement {
     }catch(error){this.error=error.message;}finally{this.pending=false;}
   }
   historyTemplate(blocked) {
-    return html`<vaadin-button data-testid="native-history" ?disabled=${blocked || this.dirty || !this.config?.prepared} @click=${()=>this.loadHistory()}>Git History</vaadin-button>
+    return html`<vaadin-button theme="secondary" data-testid="native-history" ?disabled=${blocked || this.dirty || !this.config?.prepared} @click=${()=>this.loadHistory()}>Git History</vaadin-button>
       ${this.history ? html`<h3>Reachable Git history</h3><p>Prepared source: <code>${this.history.source}</code></p>
-        ${this.history.commits.map(row=>html`<p><vaadin-button ?disabled=${blocked} @click=${()=>this.chooseHistory(row.commit)}>${row.subject} — ${row.date}</vaadin-button> <code>${row.commit}</code></p>`)}
-        ${this.history.next_offset!==null ? html`<vaadin-button ?disabled=${blocked} @click=${()=>this.loadHistory(this.history.next_offset)}>Next history page</vaadin-button>`:html`<p>End of reachable history.</p>`}`:nothing}
+        ${this.history.commits.map(row=>html`<p><vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.chooseHistory(row.commit)}>${row.subject} — ${row.date}</vaadin-button> <code>${row.commit}</code></p>`)}
+        ${this.history.next_offset!==null ? html`<vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.loadHistory(this.history.next_offset)}>Next history page</vaadin-button>`:html`<p>End of reachable history.</p>`}`:nothing}
       ${this.historyDiff ? html`<h3>Historical raw Git diff</h3><p>${this.historyDiff.semantics}: <code>${this.historyDiff.commit}</code></p><pre>${this.historyDiff.patch || 'No selected-scope content changes in this commit.'}</pre>
         <h4>Choose exact Restore files</h4><p>Restore replaces newer selected edits with this historical state. Files absent in the selected commit are deleted. Other files remain unchanged.</p>
         ${this.historyDiff.paths.map(path=>html`<p><vaadin-checkbox .label=${`Restore file: ${path}`} .checked=${this.historySelected.has(path)} ?disabled=${blocked} @change=${e=>this.toggleHistory(path,e.target.checked,e.target)}></vaadin-checkbox></p>`)}
-        <vaadin-button data-testid="native-review-restore" ?disabled=${blocked || !this.historySelected.size} @click=${()=>this.reviewRestore()}>Restore Preview</vaadin-button>`:nothing}`;
+        <vaadin-button theme="secondary" data-testid="native-review-restore" ?disabled=${blocked || !this.historySelected.size} @click=${()=>this.reviewRestore()}>Restore Preview</vaadin-button>`:nothing}`;
   }
   applyAttributesText(rows) {
     const mode = value => typeof value === 'number' ? value.toString(8).padStart(4,'0') : value;
@@ -1918,30 +1901,30 @@ class HaOpsNativePreview extends LitElement {
   }
   applyTemplate(blocked, showRecovery = true) {
     const review = this.applyReview, operation = showRecovery ? this.config?.apply_operation : null; const restore=review?.write_policy==='restore';
-    return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<div class="review-actions">${!review ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Apply</vaadin-button></div>` : nothing}
+    return html`${showRecovery && this.rollbackReceipt ? html`<p role="status" aria-live="polite" data-testid="native-rollback-status" data-status=${this.rollbackReceipt.kind}>${this.rollbackReceipt.message}</p>` : nothing}${this.result && this.result.intent !== 'save' ? html`<div class="review-actions">${!review ? this.selectedCountTemplate() : nothing}<vaadin-button theme="secondary" data-testid="native-review-apply" ?disabled=${blocked || this.dirty || !this.selectedFiles.size} @click=${() => this.reviewApply()}>Apply</vaadin-button></div>` : nothing}
       ${review ? html`<h3>${restore ? 'Review exact historical Restore' : 'Review Apply to Home Assistant'}</h3>${restore ? html`<p>Historical target <code>${review.target_commit}</code></p>` : nothing}<p>${review.message}</p>${review.candidate_paths?.length?html`<p>Result syntax checked. Configuration and Core readiness are checked during Apply. Afterward, check your changes and confirm they work.</p>`:nothing}${(review.candidate_noops||[]).map(path=>html`<p>No content changes: ${path}</p>`)}${review.service_policy ? html`<p data-testid="native-apply-lifecycle">${review.storage ? (restore ? 'Stop Core, restore exact historical bytes and attributes, check configuration, then Start Core and verify readiness' : 'Stop Core, apply the exact reviewed .storage patch, check configuration, then start Core and verify readiness') : 'After validation: '+(review.service_policy.restart ? 'restart Core once and verify readiness' : 'use the reviewed reload policy')}. Recovery remains available if the outcome is uncertain.</p>` : nothing}<p>Source <code>${review.source}</code></p>${review.candidate_paths?.length ? nothing : html`<pre>${review.patch || 'Metadata only'}</pre>`}
         <pre>${this.applyAttributesText(review.attributes)}</pre><h4>Selected directory and required creation attributes</h4><pre>${this.applyAttributesText(restore ? review.parent_changes : review.parent_changes.filter(row => row.creation || row.selected_metadata))}</pre>
         ${review.parent_required || restore ? html`<vaadin-checkbox .label=${restore ? "Approve required historical parent attributes" : "Approve required new parent attributes"} .checked=${this.applyParentsAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyParentsAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         ${review.attributes.length || restore ? html`<vaadin-checkbox .label=${restore ? 'Approve all exact historical file UID, GID and full modes' : 'Approve displayed file attribute deltas and required creation attributes'} .checked=${this.applyAck} ?disabled=${blocked} @change=${event => this.setApplyAcknowledgement('applyAck',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         <p>Backup admission: ${review.backup_status}</p>
-        ${review.backup_warning ? html`<vaadin-button ?disabled=${blocked||review.backup_unavailable||this.applyBackupAck} @click=${()=>this.setApplyAcknowledgement('applyBackupAck',true)}>Acknowledge</vaadin-button><span>${this.applyBackupAck?'Acknowledged for this Apply.':'A fresh backup is missing or stale for this Apply.'}</span>` : nothing}
-        <div class="review-actions">${this.result && !restore ? this.selectedCountTemplate() : nothing}<vaadin-button data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button></div>
-        <vaadin-confirm-dialog .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} ${review.storage ? 'Core is stopped before the Snapshot is captured. Any selected change while stopping requires a new Review.' : 'A recovery point is captured first.'} ${!review.storage && review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
+        ${review.backup_warning ? html`<vaadin-button theme="secondary" ?disabled=${blocked||review.backup_unavailable||this.applyBackupAck} @click=${()=>this.setApplyAcknowledgement('applyBackupAck',true)}>Acknowledge</vaadin-button><span>${this.applyBackupAck?'Acknowledged for this Apply.':'A fresh backup is missing or stale for this Apply.'}</span>` : nothing}
+        <div class="review-actions">${this.result && !restore ? this.selectedCountTemplate() : nothing}<vaadin-button theme="secondary" data-testid="native-confirm-apply" ?disabled=${blocked || (review.file_metadata_required && !this.applyAck) || (review.parent_required && !this.applyParentsAck) || review.backup_unavailable || (review.backup_warning && !this.applyBackupAck)} @click=${() => { if (!blocked && this.applyReview) this.applyConfirmOpen = true; }}>${restore ? 'Confirm exact Restore' : 'Confirm Apply'}</vaadin-button></div>
+        <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" .opened=${this.applyConfirmOpen} .header=${restore ? 'Replace selected files exactly?' : 'Apply reviewed patch?'} .confirmText=${restore ? 'Restore exact historical state' : 'Apply to Home Assistant'} cancel-button-visible @cancel=${() => { this.applyConfirmOpen = false; if(restore)this.chooseHistory(this.historyDiff?.commit); }} @confirm=${() => this.confirmApply()}><p>${restore ? 'Replace selected bytes, existence and required historical attributes. Newer selected edits are overwritten.' : 'Apply only this immutable patch and explicitly approved attributes.'} ${review.storage ? 'Core is stopped before the Snapshot is captured. Any selected change while stopping requires a new Review.' : 'A recovery point is captured first.'} ${!review.storage && review.service_policy?.restart ? 'Successful validation is followed by one Core restart; this replaces YAML and theme reloads.' : ''}</p></vaadin-confirm-dialog>` : nothing}
       ${operation ? html`<p role="status" data-testid="native-recovery-summary">${operation.storage ? this.storageRecoveryMessage(operation) : `Native ${operation.write_policy==='restore' ? 'exact Restore' : 'Apply'} ${operation.phase}. Recovery is explicit; nothing repeats on reload.`}</p>
         ${operation.storage ? html`<p>Whole .storage recovery. Roll Back rewinds ALL storage changes since the stopped Snapshot, including credentials and integration settings. Roll Back leaves Core stopped. Private copies can enter whole-config backups. Lifecycle requests never repeat automatically. Roll Back requires positively stopped Core and no pending Start; no automatic compensation. Stop: ${this.storageAttemptText(operation.storage_lifecycle?.stop)}. Start: ${this.storageAttemptText(operation.storage_lifecycle?.start)}. ${operation.recovery_status?.reason || ''}</p>`:nothing}
-        ${operation.storage && operation.write_phase==='storage_awaiting_confirmation' && operation.storage_user_check ? html`<section class="storage-user-check" role="status" data-testid="storage-user-check"><h3>Check changes</h3><p>Check that your Home Assistant configuration and components work as intended. The private whole-storage Snapshot is retained until you confirm.</p><vaadin-button class="storage-confirm" data-testid="native-confirm-storage-changes" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.confirmation_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageConfirmation()}>Confirm Changes</vaadin-button></section>`:nothing}
+        ${operation.storage && operation.write_phase==='storage_awaiting_confirmation' && operation.storage_user_check ? html`<section class="storage-user-check" role="status" data-testid="storage-user-check"><h3>Check changes</h3><p>Check that your Home Assistant configuration and components work as intended. The private whole-storage Snapshot is retained until you confirm.</p><vaadin-button theme="warning" class="storage-confirm" data-testid="native-confirm-storage-changes" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.confirmation_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageConfirmation()}>Confirm Changes</vaadin-button></section>`:nothing}
         ${operation.storage ? html`<p>Recovery attempts: ${Object.entries(operation.storage_lifecycle || {}).filter(([key,value])=>key.startsWith('recovery_') && value?.outcome).map(([key,value])=>`${key.replaceAll('_',' ')}: ${this.storageAttemptText(value)}`).join('; ') || 'no recorded request'}.</p>
-          <vaadin-button data-testid="native-stop-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.stop_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_stop_storage_core')}>Stop Core</vaadin-button>
-          <vaadin-button data-testid="native-start-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.start_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_start_storage_core')}>Start Core</vaadin-button>
-          <vaadin-confirm-dialog .opened=${['native_stop_storage_core','native_start_storage_core','native_storage_rollback','native_leave_apply'].includes(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_leave_apply'?'Confirm checked changes and discard Snapshot?':this.recoveryConfirm==='native_stop_storage_core'?'Stop Core for storage recovery?':this.recoveryConfirm==='native_start_storage_core'?'Start Core after Roll Back?':'Roll Back all Home Assistant storage?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm==='native_storage_rollback'?'native_rollback_apply':this.recoveryConfirm,true)}><p>Operation ${operation.operation_id}. ${this.recoveryConfirm==='native_leave_apply'?'I checked that the Home Assistant configuration and components work as intended. Finish this operation and discard its private whole-storage Snapshot.':this.recoveryConfirm==='native_stop_storage_core'?'Send one non-forced Stop Core request. Roll Back remains a separate action.':this.recoveryConfirm==='native_start_storage_core'?'Check the exact restored receipt and configuration, then send one Start Core request. Core may migrate storage. Readiness is checked afterward.':'Rewind the entire .storage tree to the private stopped Snapshot, including credentials, settings and unselected changes. Core remains stopped. Private copies can enter whole-config backups.'} An unknown response never enables an automatic retry.</p></vaadin-confirm-dialog>`:nothing}
-        <vaadin-button data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
-        <vaadin-button data-testid="native-rollback-apply" ?disabled=${this.pending || this.rollbackUnconfirmed(operation) || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => {if(operation.storage)this.recoveryConfirm='native_storage_rollback';else this.resolveApply('native_rollback_apply');}}>Roll Back</vaadin-button>
+          <vaadin-button theme="secondary" data-testid="native-stop-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.stop_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_stop_storage_core')}>Stop Core</vaadin-button>
+          <vaadin-button theme="secondary" data-testid="native-start-storage-core" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.start_available || !['connected','http'].includes(this.connection)} @click=${()=>this.openStorageLifecycleConfirmation('native_start_storage_core')}>Start Core</vaadin-button>
+          <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" .opened=${['native_stop_storage_core','native_start_storage_core','native_storage_rollback','native_leave_apply'].includes(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_leave_apply'?'Confirm checked changes and discard Snapshot?':this.recoveryConfirm==='native_stop_storage_core'?'Stop Core for storage recovery?':this.recoveryConfirm==='native_start_storage_core'?'Start Core after Roll Back?':'Roll Back all Home Assistant storage?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm==='native_storage_rollback'?'native_rollback_apply':this.recoveryConfirm,true)}><p>Operation ${operation.operation_id}. ${this.recoveryConfirm==='native_leave_apply'?'I checked that the Home Assistant configuration and components work as intended. Finish this operation and discard its private whole-storage Snapshot.':this.recoveryConfirm==='native_stop_storage_core'?'Send one non-forced Stop Core request. Roll Back remains a separate action.':this.recoveryConfirm==='native_start_storage_core'?'Check the exact restored receipt and configuration, then send one Start Core request. Core may migrate storage. Readiness is checked afterward.':'Rewind the entire .storage tree to the private stopped Snapshot, including credentials, settings and unselected changes. Core remains stopped. Private copies can enter whole-config backups.'} An unknown response never enables an automatic retry.</p></vaadin-confirm-dialog>`:nothing}
+        <vaadin-button theme="secondary" data-testid="native-inspect-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_inspect_apply')}>${operation.write_policy==='restore' ? 'Inspect Restore' : 'Inspect Apply'}</vaadin-button>
+        <vaadin-button theme="secondary" data-testid="native-rollback-apply" ?disabled=${this.pending || this.rollbackUnconfirmed(operation) || !operation.available || operation.recovery_status?.rollback_blocked || !['connected','http'].includes(this.connection)} @click=${() => {if(operation.storage)this.recoveryConfirm='native_storage_rollback';else this.resolveApply('native_rollback_apply');}}>Roll Back</vaadin-button>
         ${!operation.storage && operation.lifecycle && !['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome) ? html`<p data-testid="native-calm-wait">Please allow Home Assistant time to recover. Last observed Core readiness: ${operation.recovery_status?.core || 'unknown'}. Elapsed: ${Math.max(0,300-this.recoveryRemaining(operation))} seconds of the original 300-second wait. Original deadline: ${this.recoveryDeadline(operation)}. No restart or reboot repeats automatically.</p><p>Restart response: ${operation.lifecycle.outcome}. The original request is never repeated. ${operation.recovery_status?.rollback_blocked ? 'Roll Back is blocked until a verified new host boot because the old restart could still execute.' : ''}</p>
           ${operation.recovery_status?.reboot ? html`<p>Host reboot attempt: ${operation.recovery_status.reboot.outcome}. This attempt is consumed and will not repeat. ${!operation.recovery_status.new_boot && !['returned_error','never_sent'].includes(operation.recovery_status.reboot.outcome) ? 'Core readiness cannot settle a possible host reboot; Verify waits for a positively new host boot.' : ''}</p>`:nothing}
-          <vaadin-button data-testid="native-verify-apply" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.verify_available || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.verify_available)this.recoveryConfirm='native_verify_apply';}}>Verify Apply</vaadin-button>
-          <vaadin-button data-testid="native-reboot-host" ?disabled=${this.pending || this.rebootAttempted===operation.operation_id || !operation.available || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0 || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.reboot_available && !this.recoveryRemaining(operation))this.recoveryConfirm='native_reboot_host';}}>${this.recoveryRemaining(operation)>0 ? `Reboot HA (${this.recoveryRemaining(operation)})` : 'Reboot HA'}</vaadin-button>
-          <vaadin-confirm-dialog .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
-        ${!operation.storage && !operation.app_service && (!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome)) ? html`<vaadin-button data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
+          <vaadin-button theme="secondary" data-testid="native-verify-apply" ?disabled=${this.pending || !operation.available || !operation.recovery_status?.verify_available || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.verify_available)this.recoveryConfirm='native_verify_apply';}}>Verify Apply</vaadin-button>
+          <vaadin-button theme="secondary" data-testid="native-reboot-host" ?disabled=${this.pending || this.rebootAttempted===operation.operation_id || !operation.available || !operation.recovery_status?.reboot_available || this.recoveryRemaining(operation)>0 || !['connected','http'].includes(this.connection)} @click=${()=>{if(!this.pending && operation.available && operation.recovery_status?.reboot_available && !this.recoveryRemaining(operation))this.recoveryConfirm='native_reboot_host';}}>${this.recoveryRemaining(operation)>0 ? `Reboot HA (${this.recoveryRemaining(operation)})` : 'Reboot HA'}</vaadin-button>
+          <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" .opened=${Boolean(this.recoveryConfirm)} .header=${this.recoveryConfirm==='native_reboot_host'?'Reboot Home Assistant host?':'Verify current Apply configuration?'} confirm-text="Confirm" cancel-button-visible @cancel=${()=>{this.recoveryConfirm=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;}} @confirm=${()=>this.resolveApply(this.recoveryConfirm,true)}><p>${this.recoveryConfirm==='native_reboot_host'?'Send one non-forced host reboot request. This interrupts Home Assistant and the other Apps on this host. The original recovery point remains. A lost response never enables a retry.':'Verify current selected files, attributes, Home Assistant configuration and readiness. This does not prove the original restart outcome or count. A late same-boot restart cannot be ruled out.'}</p></vaadin-confirm-dialog>`:nothing}
+        ${!operation.storage && !operation.app_service && (!operation.lifecycle || ['returned_success','returned_error','never_sent'].includes(operation.lifecycle.outcome)) ? html`<vaadin-button theme="secondary" data-testid="native-leave-apply" ?disabled=${this.pending || !operation.available || !['connected','http'].includes(this.connection)} @click=${() => this.resolveApply('native_leave_apply')}>Leave as Is</vaadin-button>` : nothing}` : nothing}
       ${this.applyMessage && this.applyMessage!==this.rollbackReceipt?.message ? html`<p role="status">${this.applyMessage}</p>` : nothing}`;
   }
   selectedCountTemplate() {
@@ -1960,10 +1943,10 @@ class HaOpsNativePreview extends LitElement {
     const directories = (review?.selected_directories || []).filter(row => this.rowMetadataText(row));
     const parents = (review?.parent_changes || []).filter(row => this.rowMetadataText(row));
     const exclusions = context?.review.exclusions || [];
-    return html`${this.config?.save_operation ? html`<p role="status">${this.config.save_operation.phase === 'recovery_required' ? 'Native Save publication is fenced. Inspect checks evidence and never retries publication.' : 'Save is running. Other actions remain disabled.'}</p><vaadin-button data-testid="native-inspect-save" ?disabled=${this.pending || !this.config.save_operation.inspect_available || !['connected','http'].includes(this.connection)} @click=${() => this.inspectSave()}>Inspect Save publication</vaadin-button>` : nothing}
+    return html`${this.config?.save_operation ? html`<p role="status">${this.config.save_operation.phase === 'recovery_required' ? 'Native Save publication is fenced. Inspect checks evidence and never retries publication.' : 'Save is running. Other actions remain disabled.'}</p><vaadin-button theme="secondary" data-testid="native-inspect-save" ?disabled=${this.pending || !this.config.save_operation.inspect_available || !['connected','http'].includes(this.connection)} @click=${() => this.inspectSave()}>Inspect Save publication</vaadin-button>` : nothing}
       ${this.saveMessage ? html`<p role="status" data-testid="native-save-message">${this.saveMessage}</p>` : nothing}
       ${this.result && this.result.intent !== 'apply' ? html`<div class="save-footer">${!review ? this.selectedCountTemplate() : nothing}<label for="git-commit-title" @click=${() => this.renderRoot?.querySelector('#git-commit-title')?.focus()}>Git Commit Title</label><vaadin-text-field id="git-commit-title" .accessibleName=${'Git Commit Title'} .value=${this.saveSubject} ?disabled=${blocked} @value-changed=${event => this.setSaveSubject(event.detail.value)}></vaadin-text-field><div class="selection-action">
-        <vaadin-button data-testid="native-review-save" ?disabled=${blocked || this.dirty || this.scopeDirty} @click=${() => this.reviewSave()}>Commit</vaadin-button></div></div>` : nothing}
+        <vaadin-button theme="secondary" data-testid="native-review-save" ?disabled=${blocked || this.dirty || this.scopeDirty} @click=${() => this.reviewSave()}>Commit</vaadin-button></div></div>` : nothing}
       ${review ? html`<section data-testid="native-save-review"><h3>Commit confirmation</h3>${(review.files||[]).some(file=>file.candidate)?html`<p>Result syntax checked; Home Assistant semantics are not validated by Commit.</p>`:nothing}${(review.files||[]).filter(file=>file.candidate?.noop).map(file=>html`<p>No content changes: ${file.path}</p>`)}<p>Source <code title=${review.source}>${this.shortSource(review.source)}</code>, branch <code>${review.branch}</code></p><p>Git Commit Title: ${review.subject}</p>
         ${(review.files || []).filter(file => file.patch || this.rowMetadataText(file.metadata)).map(file => html`<vaadin-details opened><vaadin-details-summary slot="summary">${file.path}</vaadin-details-summary>${this.rowMetadataText(file.metadata) ? html`<p>${this.rowMetadataText(file.metadata)}</p>` : nothing}${file.patch && !file.candidate ? html`<pre>${file.patch}</pre>` : nothing}</vaadin-details>`)}
         ${directories.length ? html`<h4>Selected folder properties</h4>${directories.map(row => html`<p><code>${row.path}</code>: ${this.rowMetadataText(row)}</p>`)}` : nothing}
@@ -1971,13 +1954,13 @@ class HaOpsNativePreview extends LitElement {
         ${review.parent_required ? html`<vaadin-checkbox label="Include folder properties needed to restore these files" .checked=${this.parentsAck} ?disabled=${blocked} @change=${event => this.setSaveAcknowledgement('parents',event.target.checked,event.target)}></vaadin-checkbox>` : nothing}
         ${this.saveScopeTemplate(review)}
         ${(review.ambiguous_preserved || []).length ? html`<p>Unproven old ownership: these repository entries are preserved.</p>${review.ambiguous_preserved.map(path => html`<p><code>${path}</code></p>`)}` : nothing}
-        <div class="review-actions">${this.selectedCountTemplate()}<vaadin-button data-testid="native-confirm-save" ?disabled=${blocked || this.dirty || this.scopeDirty || review.parent_required && !this.parentsAck} @click=${() => this.openSaveConfirmation()}>Confirm Save to Git</vaadin-button></div>
+        <div class="review-actions">${this.selectedCountTemplate()}<vaadin-button theme="secondary" data-testid="native-confirm-save" ?disabled=${blocked || this.dirty || this.scopeDirty || review.parent_required && !this.parentsAck} @click=${() => this.openSaveConfirmation()}>Confirm Save to Git</vaadin-button></div>
       </section>` : nothing}
-      <vaadin-confirm-dialog .opened=${Boolean(context) && this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" .confirmText=${exclusions.length ? 'Stop tracking and save to Git' : 'Save to Git'} cancel-button-visible @confirm=${event => this.confirmSave(context, event)} @cancel=${() => this.cancelSaveConfirmation(context)} @opened-changed=${event => { if (!event.detail.value && this.saveConfirmation === context) this.cancelSaveConfirmation(); }}><p>Save the reviewed changes to <code>${context?.review.branch || ''}</code>?</p><p>${context?.review.subject || ''}</p>${context ? this.saveScopeTemplate(context.review, true) : nothing}<p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
+      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" .opened=${Boolean(context) && this.saveConfirmOpen && !blocked} header="Publish reviewed Save?" .confirmText=${exclusions.length ? 'Stop tracking and save to Git' : 'Save to Git'} cancel-button-visible @confirm=${event => this.confirmSave(context, event)} @cancel=${() => this.cancelSaveConfirmation(context)} @opened-changed=${event => { if (!event.detail.value && this.saveConfirmation === context) this.cancelSaveConfirmation(); }}><p>Save the reviewed changes to <code>${context?.review.branch || ''}</code>?</p><p>${context?.review.subject || ''}</p>${context ? this.saveScopeTemplate(context.review, true) : nothing}<p>Live Home Assistant files remain unchanged.</p></vaadin-confirm-dialog>`;
   }
   treeName = (root, _column, {item}) => {
     if (item.kind === 'continuation') {
-      renderLit(html`<vaadin-button theme="small" data-tree-focus="more" data-tree-focus-path=${item.branch}
+      renderLit(html`<vaadin-button theme="secondary small" data-tree-focus="more" data-tree-focus-path=${item.branch}
         ?disabled=${item.loading || this.blocked || this.pending || this.treeRefreshing}
         @click=${() => item.error && item.refreshFailed ? item.branch === '' ? this.refreshTree() : this.restoreTreeBranch(item.branch) : this.loadBranch(item.branch, true)}>${item.name}</vaadin-button>`, root);
       return;
@@ -2024,8 +2007,8 @@ class HaOpsNativePreview extends LitElement {
     const rootError = this.treeErrors.get('');
     return html`<h2>Tracked Structure</h2>${this.copyStatusTemplate()}
       <div class="actions">
-        <vaadin-button data-testid="native-prepare" aria-describedby="native-source-policy-help" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
-        <vaadin-button data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
+        <vaadin-button theme="secondary" data-testid="native-prepare" aria-describedby="native-source-policy-help" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
+        <vaadin-button theme="secondary" data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
       </div>
       <p id="native-source-policy-help" class="source-policy-help">Refresh Git Source fetches the latest source and its .gitignore policy without writing live Home Assistant files. Ignore rules exclude new untracked additions; files already tracked stay tracked. If source and live ignore rules differ, Preview reports the policy discrepancy. Run Preview again after refreshing.</p>
       <p>Observed sizes include all regular files, including ignored files; 1 KB = 1,024 B. Links are not counted.</p>
@@ -2044,11 +2027,11 @@ class HaOpsNativePreview extends LitElement {
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>
       ${this.folderSelectionLists()}
-      <div class="actions"><vaadin-button data-testid="native-confirm" ?disabled=${blocked || this.treeRefreshing || (!this.dirty && this.config?.confirmed)}
+      <div class="actions"><vaadin-button theme="secondary" data-testid="native-confirm" ?disabled=${blocked || this.treeRefreshing || (!this.dirty && this.config?.confirmed)}
         @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button></div>
       <p role="status">${this.pending ? 'Working…' : this.dirty ? 'Confirm the updated selection.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select and confirm the folders to track.'}</p>
       ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
-      <vaadin-confirm-dialog class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
+      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
         <div class="folder-selection-content" role="region" aria-label="Folder configuration paths" tabindex="0">${this.folderSelectionLists()}<p id="folder-selection-description">This stores folder configuration only.</p></div>
       </vaadin-confirm-dialog>`;
   }
@@ -2100,23 +2083,6 @@ class HaOpsApp extends LitElement {
     }
     vaadin-confirm-dialog.version-mismatch::part(backdrop) {
       background: rgba(0, 0, 0, 0.33);
-    }
-    vaadin-confirm-dialog.version-mismatch vaadin-button.version-mismatch-ack {
-      --vaadin-button-background: #f6f8fa;
-      --vaadin-button-border-color: #8c959f;
-      --vaadin-button-border-radius: 6px;
-      --vaadin-button-border-width: 1px;
-      --vaadin-button-text-color: #24292f;
-      font-weight: 700;
-      margin-inline-end: 8px;
-    }
-    vaadin-confirm-dialog.version-mismatch vaadin-button.version-mismatch-ack:hover {
-      --vaadin-button-background: #eaeef2;
-      --vaadin-button-border-color: #6e7781;
-    }
-    vaadin-confirm-dialog.version-mismatch vaadin-button.version-mismatch-ack:focus-visible {
-      outline: 2px solid #0969da;
-      outline-offset: 2px;
     }
   `;
 
@@ -2339,11 +2305,11 @@ class HaOpsApp extends LitElement {
             <p id="client-status" class="client-status" role="status">${this.clientError}</p>
             <div class="actions">
               <section ?inert=${fixtureFilePreview} class="action-section"><h2>HA to Git</h2><div class="action-row">
-                <vaadin-button data-testid="native-preview-save" ?disabled=${previewDisabled}
+                <vaadin-button theme="secondary" data-testid="native-preview-save" ?disabled=${previewDisabled}
                   aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('save')}>Preview HA to Git</vaadin-button>
               </div></section>
               <section ?inert=${fixtureFilePreview} class="action-section"><h2>Git to HA</h2><div class="action-row">
-                <vaadin-button data-testid="native-preview-apply" ?disabled=${previewDisabled}
+                <vaadin-button theme="secondary" data-testid="native-preview-apply" ?disabled=${previewDisabled}
                   aria-describedby=${previewWarning ? 'native-preview-warning' : nothing} @click=${() => this.startDirectionalPreview('apply')}>Preview Git to HA</vaadin-button>
               </div></section>
               ${previewWarning ? html`<p id="native-preview-warning" data-testid="native-preview-warning" role="status">
@@ -2420,7 +2386,7 @@ class HaOpsApp extends LitElement {
         <div ?inert=${fixtureFilePreview} id="reactive-previews" data-testid="reactive-previews">${this.previewTemplate()}</div>
         ${this.renderGitAccess()}
         <section ?inert=${fixtureFilePreview} class="card wide"><h2>Direct HTTPS recovery</h2>
-          ${this.directMode ? html`<p>Recovery transport only. Normal Git and tool actions are disabled. Reload obtains a fresh protected session; commands never replay.</p>` : html`<p>${this.view.direct_access?.message || 'Previously authorized browsers can use configured HTTPS recovery while Core is unavailable.'}</p><vaadin-button data-testid="direct-allow-browser" ?disabled=${!this.view.direct_access?.available || this.directBusy} @click=${this.allowDirectBrowser}>Allow this browser</vaadin-button>`}
+          ${this.directMode ? html`<p>Recovery transport only. Normal Git and tool actions are disabled. Reload obtains a fresh protected session; commands never replay.</p>` : html`<p>${this.view.direct_access?.message || 'Previously authorized browsers can use configured HTTPS recovery while Core is unavailable.'}</p><vaadin-button theme="secondary" data-testid="direct-allow-browser" ?disabled=${!this.view.direct_access?.available || this.directBusy} @click=${this.allowDirectBrowser}>Allow this browser</vaadin-button>`}
         </section>
         ${!this.directMode ? html`<ha-ops-native-preview ?inert=${fixtureFilePreview} mode="structure" data-testid="tracked-structure"
           .backendVersion=${this.backendVersion} .config=${native} .blocked=${controlsBlocked}
@@ -2429,7 +2395,7 @@ class HaOpsApp extends LitElement {
         <ha-ops-native-preview ?inert=${fixtureFilePreview} mode="history" data-testid="git-history" .backendVersion=${this.backendVersion} .config=${native}
           .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'history')}></ha-ops-native-preview>` : nothing}
       </main>
-      <vaadin-confirm-dialog
+      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary"
         .opened=${this.confirmOpen}
         .message=${this.confirmMessage}
         .confirmText=${TEXT.confirm}
@@ -2437,7 +2403,7 @@ class HaOpsApp extends LitElement {
         @confirm=${this.confirmMutation}
         @cancel=${() => { this.confirmOpen = false; this.confirmCommand = null; }}
       ></vaadin-confirm-dialog>
-      <vaadin-confirm-dialog
+      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary"
         class="version-mismatch"
         .opened=${this.versionMismatchOpen}
         .header=${TEXT.versionMismatchTitle || "New HA Ops Version Available"}
