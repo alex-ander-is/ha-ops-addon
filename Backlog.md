@@ -4,8 +4,8 @@
   - Store complete selected files, including mixed integration settings and credentials, encrypted in Git; review/edit decrypted versions and apply native plaintext through the existing guarded workflow.
   - Agreed UX: independent per-file `Encrypt`, changes effective with the next explicit Commit, WARNING before preparing unencrypted storage, and `mdi:file-lock-outline` / `mdi:file-lock-open-outline` for locked / successfully decrypted encrypted content. An open lock still means encrypted storage in Git.
   - Detailed task and acceptance: [Next-version encrypted files](docs/planned-next-encrypted-files.md). Cover generated/imported keys and external recovery copies, all Git/service/recovery stores, three-way Preview, selected Commit/Apply, history/Restore, key/session loss and actual UI/lab evidence.
-  - Open decisions: version number, private-key storage mode(s), qualified dependency/format and native-path mapping. Local HA key storage is a recommendation, not an accepted default. Keep the accepted key-loss/expired-token note short.
-  - Boundary: planning record only; no dependency selection/install, product implementation, release/version/tag, broader live authorization or HA change is represented here. Preserve existing tasks and their status.
+  - Final implementation decisions (2026-12-28): age 1.4.0 CLI/keygen, native hybrid active keys, persistent private HA Ops storage plus external recovery export, raw native file bytes at unchanged Git paths and schema 1 encryption policy. Session-only keys are excluded. [Qualification and fixed platform gates](docs/age-qualification.md); keep the key-loss/expired-token note short. Implement against current main without a version bump/tag/release until separately requested.
+  - Boundary: dependency qualification and final implementation assignment only; no dependency installation, product implementation, release/version/tag or live HA change is represented here. All other tasks/status remain unchanged.
 
 # 2026-12-27
 

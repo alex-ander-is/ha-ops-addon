@@ -1,28 +1,90 @@
-# Next planned version: encrypted files with decrypted review
+# Encrypted managed files: implementation assignment
 
-Status: TODO; planning record of the agreed user experience, not implementation,
-dependency approval, release authorization, or permission to change live HA.
-Recorded: December 28, 2026.
-Target: the next agreed version. The version number remains open; 3.2.0 is a
-proposed feature-release target, not a reserved or approved release number.
+Status: TODO; decisions complete, feature not implemented. Checked December 28,
+2026. Implement against **current main** after reading its instructions and code.
+Do not bump the App version, create a tag, release, install or change live HA unless
+separately requested. Release numbering is outside this implementation handoff.
 
-## Outcome
+## Goal, scope and read-first baseline
 
-Keep complete versions of selected files, including mixed configuration and
-credentials, encrypted in Git. An authorized HA Ops user with the matching
-private key can inspect decrypted HA/Git versions, build an editable Result,
-commit it encrypted, and apply reviewed plaintext to the native HA path.
+Store complete selected native files, including mixed settings and credentials,
+as age ciphertext in Git. An authorized administrator can inspect decoded
+HA/Git/base versions, edit the normal Result, explicitly Commit ciphertext and
+Apply reviewed native bytes to the unchanged HA path. The motivating admitted
+exception is `homeassistant/.storage/core.config_entries`; preserve its complete
+nested/unknown settings and credentials without field redaction.
 
-The motivating case is `.storage/core.config_entries`: useful integration
-configuration and credentials share one JSON document, and generic YAML
-`!secret` expansion is unavailable there. Whole-file encryption avoids requiring
-the user to classify every field before saving a complete version. This is not
-a field-redaction engine or a change to how Home Assistant reads its live files.
-Use synthetic integration records in development and tests.
+Read [AGENTS.md](../AGENTS.md), [TESTING.md](../TESTING.md),
+[the native reuse contract](native-mvp-m00-reuse.md), this assignment and
+[the completed age qualification](age-qualification.md). The source map below
+names the current boundaries inspected at source baseline
+`17a2bb7f6352967fe990e34d98181551e4206110`; recheck those boundaries on current
+main without reverting newer work. The qualification contains exact dependency
+pins, executed evidence and the remaining fixed platform acceptance gates.
 
-This document records accepted behavior separately from proposed implementation
-choices. The implementation intake must resolve the open decisions below and
-qualify reuse before product code is written.
+Implement the whole protection contour: keys, authorization, tree controls,
+Preview/Result, selected Commit, Apply, history/Restore and both recovery paths.
+Do not ship protection only at the final branch while earlier objects or exports
+contain plaintext. Existing historical plaintext is outside cleanup scope.
+
+Excluded: custom encryption primitives/formats, field redaction, passphrases,
+plugins/SSH/hardware providers, session-only key storage, multi-recipient or
+per-user/per-file keys, automatic key deletion/rotation, history rewriting,
+generic new Git filters/services, new WebSocket dependencies, a new idle-timeout
+setting, broader private-path admission, live HA changes and release work.
+
+## Fixed dependency, native format and subprocess boundary
+
+Use **FiloSottile age 1.4.0 CLI and age-keygen only**, under BSD-3-Clause. The
+selection and packaging route are final; do not select a library/provider again.
+Use official pinned release archives and the exact installation contract in
+[qualification](age-qualification.md#packaging-and-platform-acceptance).
+
+Generate one native hybrid active key explicitly:
+
+```text
+/usr/local/bin/age-keygen -pq=true -o <new-private-identity-path>
+/usr/local/bin/age-keygen -y <verified-private-identity-path>
+```
+
+Active native recipients use `age1pq1`; private native identities use
+`AGE-SECRET-KEY-PQ-1`. Do not assume the old short recipient width. Validate and
+derive the canonical public recipient through pinned age-keygen. Historical
+classic native identities are accepted **for decryption only**; they cannot
+become the active encryption key. Reject plugins, SSH/passphrase formats and
+multiple noncomment private identities in a single import. Separate keys require
+separate explicit import actions.
+
+Use these argv arrays with absolute pinned executable paths, `shell=False` and
+exact full native file bytes on stdin:
+
+```text
+[age, "--encrypt", "--recipient", public_recipient]
+[age, "--decrypt", "--identity", verified_private_identity_path]
+```
+
+Ciphertext is native **binary age**, without armor, Base64 or an App frame.
+Bound input/output, file/aggregate budgets and child deadlines; account for
+ciphertext overhead. The existing CM6 64 KiB editor boundary remains distinct
+from qualified larger whole-file review. Use a minimal controlled environment,
+remove inherited `AGE_*` and untrusted plugin/PATH settings, and admit no
+interactive prompt or secret argv/environment value. Terminate only the owned
+process group on cancellation/timeout and sanitize stderr.
+
+**All child output is quarantined.** age can emit plaintext before ultimately
+failing. Admit plaintext only after complete EOF, child exit0, budgets, authorization,
+exact source/path/policy/key/session bindings, lossless UTF-8 and existing source
+format/capability checks all pass. Only then has this supported source been
+successfully decrypted: show the open lock and normal source/Result editor even
+if the complete JSON/YAML text has syntax errors, so it can be inspected and
+repaired. A configuration syntax error is not a wrong-key or ciphertext failure.
+
+Keep native Result syntax validation at its existing capture/Commit/Apply gates.
+Retain invalid editable drafts with specific validation errors and block those
+effects until repaired. Failed/incomplete decryption still discards all output:
+no open lock, partial Result, Git object, generic Snapshot/response or live write
+may receive it. Encryption also requires complete child0 before ciphertext
+admission.
 
 ## Accepted product contract
 
@@ -62,8 +124,8 @@ qualify reuse before product code is written.
   session. A changed source, key removal, session expiry, or explicit lock must
   invalidate stale plaintext views and decisions as appropriate.
 - Preserve existing New/Modified information, paths, keyboard navigation,
-  accessibility, and lazy loading. Resolve the placement of combined change and
-  encryption indicators in the normal App review; do not lose either meaning.
+  accessibility, and lazy loading. Use the existing normal-App status layout for combined change and
+  encryption indicators; preserve both meanings.
 - Bundle both requested MDI icons. Tooltips/accessibility labels must distinguish
   `Encrypted — locked`, `Encrypted — decrypted`, and pending storage-mode changes.
   Do not communicate these states with color alone.
@@ -91,151 +153,181 @@ the agreed plaintext Commit behavior. Existing ineligible authentication/key
 paths remain ineligible unless separately qualified; encryption is not a blanket
 way to export everything under a selected directory.
 
-## Keys and setup
+## Persistent keys, recovery export and authorization
 
-Use a maintained existing tool/library to generate random public/private keys;
-do not invent a cryptographic format or implement encryption primitives.
-The public recipient key may be stored as non-secret configuration. Private keys
-must never enter Git, tracked configuration, normal logs, URLs, browser persistent
-storage, or exported Preview/history records.
+The confirmed MVP stores private keys persistently under
+`/data/encryption/keys`, outside native Git, managed mounts, generic exports and
+UI state. Keep directories 0700 and identity/catalog files 0600, same owner,
+regular no-follow single-link files; use ownership-checked atomic writes.
+Preserve keys across restart/update. An explicit Lock invalidates this view and
+its pre-effect jobs, not durable keys; key presence alone grants no view.
 
-Proposed setup flow:
+Provide administrator-only `Create key`, `Import existing key`, active-key
+selection and `Download recovery key`. One active native hybrid key pair per
+repository encrypts new selected versions. Retain every older required identity
+for history/recovery. Changing active key does not rewrite blobs: a selected
+recipient change is a real pending storage change; unselected paths stay exact.
+Missing historical key means locked state/import guidance, never empty data,
+active-key substitution or deletion.
 
-1. Choose `Create key` or `Import existing key`.
-2. Offer `Download recovery key`, with a readable key name/ID and the short
-   recovery note below. The user keeps the copy outside HA, for example in a
-   password manager. Export is an explicit authorized action.
-3. Choose the supported storage mode, then select files using `Encrypt`.
-
-The storage-mode decision is **not yet accepted**:
-
-| Proposed mode | Private-key location | Behavior and tradeoff |
-| --- | --- | --- |
-| Store on HA; recommended proposal | Private HA Ops App data outside all Git/export roots; directories `0700`, files `0600` | Available after App restart under HA authorization. An administrator with access to App data can decrypt the history. |
-| Session only; alternative proposal | Authorized server-session memory after importing the key | Requires import again after expiry/restart; do not persist the key to disk. |
-
-Do not silently implement the recommended mode as a confirmed user choice.
-The implementation intake must settle whether MVP supports one mode or both,
-including expiry and the behavior of authorized in-progress jobs when a session
-locks. A closed browser tab is not reliable proof of immediate server-memory
-erasure; make only guarantees supported by the runtime.
-
-Propose one active encryption key pair per repository. Keep older decryption
-keys available for history, identify the required key when opening an old
-version, and never delete old keys automatically on rotation. Multi-recipient,
-per-user/per-file keys, hardware keys, and external key-management services are
-separate possible extensions, not silently included MVP requirements.
-
-Key generation, import, export, decrypted inspection, and key management require
-qualified HA administrator authorization. Reuse existing ingress/direct-access
-authentication; verify role handling and reject spoofed identity headers or
-unknown users. Key availability is not authorization. A shared server key must
-not unlock plaintext for another user's unauthorized session.
-
-Short accepted-risk copy:
+Export the native identity as an explicit attachment with friendly repository,
+public key ID and date comments, `no-store`/`no-cache`, no URL secret and no browser
+persistent storage. Offer export after setup and later by key ID. Download is
+not proof of external custody. The external copy is user-controlled, outside HA;
+HA Ops does not reuse HA's backup-encryption key/format. Keep the accepted note
+short near setup/export:
 
 > Save a recovery key outside Home Assistant. Without the matching key, encrypted
 > history cannot be recovered. Restoring an older version may require signing in
 > again to some integrations.
 
-Keep this copy near setup/export. Do not promise that restoring old token bytes
-reactivates credentials that their provider has expired or revoked.
+Use released Supervisor **2026.12.0+ ingress identity/groups capability**, not
+`/auth/list`, panel visibility, remembered direct cookies or a new WebSocket
+client. On every key/plaintext/Result/encrypted-review request and any WS
+upgrade/session carrying those dependent views require actual socket peer `172.30.32.2`, exact expected ingress context,
+exactly one well-formed `X-Remote-User-Id`, and exactly one bounded comma-separated
+`X-Remote-User-Groups` containing `system-admin`. Refuse missing, unknown,
+duplicate (including case variants), malformed/nonadmin or untrusted metadata.
+Released Supervisor filters caller identity/groups and sets effective groups;
+owner is folded into system-admin. Require both reported version>=2026.12.0 and
+exercised header capability. Older/unknown deployments get an actionable
+capability diagnostic; independent ordinary features remain available. This
+qualification does not establish the current home's Supervisor capability or
+authorize an upgrade.
 
-## Preview, Commit, Apply, and history
+Bind each decoded view to ingress user/context, source/policy, key generation,
+Result and operation generation, using current CSRF/origin checks and the
+**existing authenticated ingress/session lifetime**. Do not invent a 15-minute
+idle policy or new expiry setting. Lock, auth loss/expiry, source/key change and
+App restart invalidate view/draft/pre-effect job authority. Hide plaintext
+immediately; do not claim secure RAM erasure. After effects begin retain only
+existing operation-owned key/recovery authority until known settlement, keep
+uncertainty fences and never replay effects. The existing pre-authorized direct
+recovery channel may finish that operation internally during Core stop; it
+cannot expose a new decrypted UI, manage/export keys or grant new authority.
+
+## Git mapping and strict schema 1
+
+Keep the original logical Git path exactly, including
+`homeassistant/.storage/core.config_entries`. There is no `.age` sibling or
+duplicate target. Reserve index-only `.ha-ops/encryption.json` alongside
+`.ha-ops/selection.json`; never materialize it into live `/`.
+
+```json
+{
+  "schema": 1,
+  "files": {
+    "homeassistant/.storage/core.config_entries": {
+      "format": "age-v1",
+      "recipient": "<canonical native age1pq1 public recipient>",
+      "key_id": "<full SHA256 of canonical public recipient bytes>"
+    }
+  }
+}
+```
+
+The placeholders illustrate schema, not accepted recipient values. Canonical
+recipient bytes are the validated single public-recipient UTF-8 line without its
+line terminator. Key ID hashes public data only. Encrypted entries only; absence
+means plaintext for that commit. Reject duplicate/unknown fields, malformed or
+out-of-scope paths, conflicting reserved files, invalid recipient/key ID and
+policy/blob mismatch. No plaintext/private-key digests or secret-derived metadata
+enter Git. UID/GID/full-mode history remains in index-only
+**`.ha-ops/permissions.json`**, keyed by the unchanged path; **`ha-ops.json` is the
+separate Apply/service policy**, not the permission manifest.
+
+The encrypted plaintext is exactly the native bytes, without an inner envelope.
+A native exported identity plus `age --decrypt -i recovery-key.txt encrypted-file`
+therefore recovers the original offline without HA Ops. Manual recovery decrypts
+to a new private file, requires exit0/complete output and native validation, and
+reviews target/lifecycle before placement.
+
+Bind an operation to exact commit, canonical path, ciphertext OID, policy bytes,
+recipient/key ID, mode and reviewed decoded Result/session; recheck after blocking
+work and before effects. New Git source requires fresh decoded review. This is
+source/operation authority, not a claim of cryptographic filename authentication,
+filename secrecy or repository authenticity. Refuse ciphertext without matching
+policy and plaintext/invalid ciphertext under encrypted policy; never autodetect
+and downgrade. Earlier commits without policy remain plaintext history.
+
+Enabling encryption atomically commits ciphertext+entry; explicitly warned
+disabling atomically commits native plaintext+entry removal at the **same path**.
+Neither checkbox nor Commit changes live bytes. Compare decoded bytes, mode,
+recipient and format; reuse the existing ciphertext object when all match.
+Unselected paths and control entries remain exact. Recipient-only changes are
+real changes; randomized ciphertext alone is not.
+
+## Native workflow, admission and containment
+
+Normal managed text plus explicitly qualified core.config_entries are admitted.
+Both encrypted and WARNING-confirmed plaintext Commit must genuinely work for
+that exception. Retain all nested/unknown decrypted JSON fields and enforce current syntax,
+finite-value and depth checks at Result capture/Commit/Apply effect admission. Preserve independent Track/Encrypt/file
+operation selection, Gitignore semantics and native canonical/symlink/size
+safeguards. Do not globally remove raw-path refusal; `.storage/auth`, auth-provider
+files, `.ssh`, private keys, secrets.yaml and coordinator backups remain refused.
 
 | Operation | Required behavior |
 | --- | --- |
-| Locked inspection | Show path, encrypted status, and needed key information without plaintext. Missing keys block dependent actions with a recoverable explanation; independent files/actions remain usable. |
-| Preview | Decode the exact pinned versions needed for comparison, including the base for three-way review. Show the normal plaintext diff/Result only to the authorized session. Preview never changes live HA. |
-| Commit HA to Git | Validate the selected Result, encrypt the selected complete contents, and commit its storage policy/key reference atomically with the blob. Preserve unselected paths and the existing publication/retry contract. |
-| Apply Git to HA | Decrypt and validate the approved pinned Result before effects. Apply native plaintext through the existing qualified validation, metadata, freshness, and lifecycle safeguards. Never write ciphertext to a native HA configuration path. |
-| History and Restore | Identify the format and required historical key for each selected version. Reuse existing explicit Restore review, exact replacement semantics, metadata, lifecycle, and recovery. No implicit downgrade to plaintext. |
-| Restart or interrupted operation | Persistent keys, if selected, may become available again; previews, approvals, and external-effect authority do not resume automatically. Preserve explicit recovery fences and never replay uncertain effects. |
+| Locked inspection | Show path/format/needed public key information only; missing keys block dependent actions and release known read failures normally. |
+| Preview/Result | Decode pinned base/HA/Git as needed before normal Git diff/three-way review; private authorized Result preserves current Include/Exclude/Undo/Redo/existence behavior. |
+| Selected Commit | Validate complete Result, encrypt before any Git object/index admission, then verify exact staged ciphertext+control+permissions tree before existing guarded commit/publication. |
+| Apply | Decode/validate before effects, then use existing exact native patch, metadata, freshness, validation/lifecycle and backup policy. Ciphertext never reaches HA as configuration. |
+| History/Restore | Use each commit's policy and old key; preserve absent/empty/plaintext/ciphertext distinction, exact replacement and metadata/recovery. |
+| Lock/restart/interruption | Keys persist; views/approvals do not resume. Preserve post-effect operation recovery/fences; no uncertain push/Stop/Start replay. |
 
-Git sees encrypted contents as an opaque blob. Reuse existing Git diff/merge
-facilities where they fit the decrypted review contract and keep the existing
-editor/Result semantics; do not add another parallel diff engine. A ciphertext
-binary conflict must lead to qualified decrypted review, not conflict markers
-inside ciphertext or arbitrary last-writer replacement.
+For newly encrypted versions, plaintext must never enter any Git object/index,
+ref/reflog/pack, unreachable failed-prepare object, temporary service/user ref or
+Git-backed recovery snapshot. The live worktree remains native plaintext; do not
+`git add`/hash its raw path for encrypted entries. Do not revive the retired
+ha-live exporter or encrypt only its final user branch. The
+[0.8 service contract](../ha-ops/docs/service-branch-merge-contract.md) is historical
+boundary evidence, not an active implementation route.
 
-Compare decoded content **and** intended storage mode to determine changes.
-If content, format, and recipients are unchanged, reuse the existing encrypted
-blob. Do not create a commit just because randomized encryption produced
-different bytes; do not alter the chosen tool's encryption behavior to hide that
-noise. Recipient/key changes are real changes even when plaintext is identical.
+Use bounded memory/streams first. Where Git diff/merge requires regular files,
+use owned `/data/native/encryption-tmp/<session-operation>`0700/0600 outside Git,
+managed/export roots, with identity-bounded success/error/startup cleanup. No
+`git init/add/hash-object` over plaintext scratch. No decoded plaintext in generic
+status/command history, durable drafts/patch journals, UI snapshots, shared caches,
+WebSocket broadcasts, logs or diagnostic exceptions. Durable receipts carry only
+ciphertext/source/policy/public-key/operation identities.
 
-Bind confirmation to source/live identities, selected paths, exact Result,
-format/mapping policy, and key identity. Recheck after blocking work and before
-effects. Missing keys, key replacement, concurrent edits, or changed policy must
-not silently change the approved Result. Keep unknown outcomes distinct from
-known pre-effect failures and from definitively failed effects.
+Two recovery contours are mandatory:
 
-## Plaintext containment and recovery
+- Ordinary encrypted-file Git-backed preimages must be ciphertext **before**
+  object admission, with local key/format metadata and no persisted raw patch.
+- Protected `StorageTree` keeps its existing restrictive owner-bound0700 local
+  whole-tree plaintext `config/.ha-ops-recovery-*` preimage, excluded from capture
+  and exports. It deliberately never uses Git. Preserve its atomic exchange,
+  exact metadata, explicit receipt/identity cleanup and stopped-Core Roll Back.
+  Its qualified local preimage remains restorable without a Git decryption key.
 
-Audit the complete data path, not just the final Commit. For newly encrypted
-versions, plaintext must not be written to Git objects, indexes, temporary refs,
-service branches, reflogs, packs, or Git-backed recovery snapshots. This includes
-unreachable objects created by a failed operation. Existing historical plaintext
-is not removed by enabling encryption; explicitly confirmed future plaintext
-Commits follow the disable-encryption contract.
+No key/decoded JSON bypasses existing Core stop, whole-tree Snapshot, validation,
+Start/readiness, manual acceptance or exact historical Restore safeguards.
+Ordinary YAML and storage lifecycles stay separate. Key/session loss before
+effects releases a known read failure; after uncertain effects retain the
+operation fence and explicit recovery/import path.
 
-The current native Git worktree can point at live HA, whose native file remains
-plaintext. This is not permission to stage/hash it as plaintext: qualify the
-encrypted-entry adapter around that existing boundary. Likewise, do not export
-plaintext to `ha-ops/ha-live` before encrypting only the user branch. Inspect
-[the service-branch contract](../ha-ops/docs/service-branch-merge-contract.md).
+## Required source and adapter map
 
-Prefer memory/streams for decrypted Git versions and Results. If a reused tool
-requires regular temporary files, qualify their private location, restrictive
-permissions, ownership, lifetime, crash cleanup, and absence from Git/export
-roots before adopting that mechanism. Keep plaintext out of logs, error dumps,
-persisted UI drafts/history, shared caches, and unauthenticated responses.
-Do not promise secure RAM erasure beyond the managed runtime's capabilities.
+App module names below are under `ha-ops/app/`; frontend/runtime paths are
+explicit. Inspect current main and preserve newer source.
 
-Qualify all current private Snapshot/recovery paths for the newly admitted
-secret-bearing files. Preserve preimage coverage and metadata without creating
-plaintext Git-backed snapshots. Recovery must remain possible if a required key
-is unavailable after restart: retain the fence, identify the required key, and
-offer explicit recovery/import rather than dropping the operation state.
-
-## Admission and HA compatibility
-
-Start with supported managed text files whose decrypted bytes can use existing
-validation/editing, including qualified support for `core.config_entries` as
-the motivating protected-storage case. Binary ciphertext does not imply a new
-arbitrary-binary editor or unlimited file sizes.
-
-Map each encrypted Git entry to its native logical HA path unambiguously.
-Qualify format detection, existing plaintext history, creation/deletion, and
-collisions before implementation. The exact envelope/policy schema and whether
-the Git path retains its name or uses a suffix remain architecture decisions.
-Never allow an encrypted/plaintext pair to overwrite the same target silently.
-
-Current raw-path refusal is not already solved by this plan. Extend admission
-only for explicitly qualified target paths and modes; preserve unrelated private
-path exclusions, canonical-path/symlink safeguards, and supported file limits.
-Revalidate decrypted JSON/schema and `.storage` lifecycle after admission.
-The encryption WARNING authorizes a storage-mode intention, not a live Apply.
-
-Preserve the current Core Stop/Start, whole-tree Snapshot, validation, explicit
-acceptance, and recovery contracts for protected storage. Keep ordinary YAML
-and storage lifecycles separate where currently required. A key, successful
-decryption, or readable JSON never bypasses backup policy, freshness checks,
-explicit file selection, or live-operation confirmation.
-
-## Reuse decisions required before implementation
-
-- Qualify a maintained existing whole-file encryption tool/library for the App's
-  supported platforms and container/runtime. [age](https://github.com/FiloSottile/age)
-  is a candidate, not an already approved dependency/version. Record licensing,
-  deployment cost, key/format compatibility, maintenance and relevant current
-  issue/advisory evidence. No package installation is authorized by this plan.
-- Reuse native Git, current operation/state/recovery guards, the single Result
-  editor, Vaadin controls, MDI assets, and shared theme. Identify exact adapters
-  whose plaintext assumptions must change, including export and Snapshot code.
-- Inspect the official [HA ingress authorization model](https://contributors.home-assistant.io/apps/guides/ingress/)
-  and [HA backup emergency-kit UX](https://www.home-assistant.io/more-info/backup-emergency-kit).
-  The latter is a UX reference; reusing HA's backup key or format is not agreed.
+| Current surface | Required adaptation |
+| --- | --- |
+| `ha-ops/app/native_paths.py`; `native_scope.py` selection/SELECTION_KEY | Context-aware encryptable admission and index-only encryption control; independent Track/Encrypt/operation selection; keep private-root/symlink/refusal rules. No clean/smudge/textconv filters. |
+| `native_preview.NativePreview._binary_changed/read`; `native_workflow.py` preview/display/preview_file | Decode before diff; bypass raw live-versus-ciphertext comparisons and hash-object --path. Use native Git diff --no-index in private nonrepository scratch; no plaintext Git merge base. |
+| `native_candidate.py` snapshot/reload/capture | Retain bounded lossless UTF-8 source inspection without JSON/YAML syntax parsing; complete authorized decryption may open the lock and editable repair view. Keep syntax validation at existing Result capture/Commit/Apply gates, retaining invalid drafts/errors without effects. Bind commit/OID/path/key generation/mode/policy/session/Result; no generic durable decoded snapshot. |
+| `native_save.py` review/_stage | Encrypt complete selected Result before ANY hash-object -w, git add or index update. Finalized ciphertext alone uses hash-object -w --stdin --no-filters then update-index --cacheinfo. Stage encryption+permissions controls atomically; preserve current owned ordinary index/publication leases. |
+| `native_apply.py` review/_snapshot/install/recovery | Decode and validate before effects; adapt ordinary Git-backed preimages to ciphertext and retain native patch/attributes/known-outcome recovery; never raw-preimage hash or persisted plaintext patch journal. |
+| `native_storage_tree.StorageTree`; `native_metadata.py` | Preserve existing non-Git protected-storage Snapshot/atomic exchange and parent/full-mode restoration. Read permissions.json from the correct commit; keep ha-ops.json service policy separate. |
+| `native_history.NativeHistory.diff/review` | Decode using per-commit policy/historical key. Move current TemporaryDirectory plaintext staging to owned private encryption scratch; reuse Git diff/merge-file there without repository initialization/object admission. |
+| `web.py` native_preview_file/native_candidate/history/key handlers and _snapshot_payload; `state.py`; operation_store | Authorized no-store session payloads only. Allowlist generic state/WS/receipt serialization; do not persist _write_diff_artifact plaintext, raw H/G snapshots or Result. Invalidate views while retaining only post-effect recovery authority. |
+| `direct_access.py` ingress_context; `direct_auth.Authority` | Add the qualified ingress administrator gate for every new dependent request/WS upgrade; remembered direct cookie alone is insufficient. Preserve existing pre-authorized direct recovery without key export/plaintext UI. |
+| `registry_cleanup.py`; `app_context._native_tool_source` | Read encryptable registry/history through logical decode adapter with administrator-session authority, or explicit locked/unavailable. Never parse ciphertext as JSON, silently omit a file or leak diagnostics. |
+| `ha-ops/frontend/src/ha-ops.js`; `cm6-files*`, `cm6-proposed.js`, `cm6-session.js`, `cm6-prototype.js`; bundled icons/button-theme.js | Native Vaadin Encrypt/WARNING, both bundled MDI lock icons and shared accessible themes; current Result/history/selection behavior remains. Closed/open reflects successful view decoding, independent of encrypted Git storage. |
+| `ha-ops/runtime-install.sh`, Dockerfile, runtime-profile.json; new runtime-age.lock | Exact separate official archive pins, SHA-before-extract, two required binaries/license only, retained old APK/pip closure and two-architecture pinned-Alpine acceptance. |
+| Native-only route tests and every Git/recovery store | Retired service-export routes stay unreachable. Inspect all new objects/all refs/reflogs/unreachable objects after success and failure for synthetic plaintext canaries, including service refs if present. |
 
 ## Acceptance and evidence for implementation
 
@@ -249,6 +341,7 @@ Never use the home's live credential file as a test fixture.
 | Lock indicators | Closed before successful decryption; open only for a successfully decrypted pinned version; ordinary files remain ordinary. Loaded-key presence alone never opens the lock. |
 | Selection and editing | Track/Encrypt/operation selection remain independent; manual edits, exclusion, Undo/Redo, empty versus absent files, and new-file behavior retain existing semantics. |
 | Wrong/missing key or invalid blob | Safe failure with no partial output, plaintext fallback, staging, live writes, or misleading empty Result. Unrelated actions recover normally. |
+| Complete decryption with malformed native syntax | Valid age input completes EOF/exit0, budgets/auth/bindings and supported lossless UTF-8 checks; malformed JSON/YAML opens the decrypted lock and normal editable repair view. Preserve the invalid draft and specific errors; capture/Commit/Apply remain blocked until valid. Do not label it wrong-key/ciphertext failure. |
 | Stable unchanged content | Repeated Preview/Commit preparation creates no spurious content changes or commits. Format-only and recipient-only changes remain visible. |
 | All Git storage | Scan new objects, all service/user refs and private Git recovery stores, including after failed/interrupted preparation; no plaintext canary for encrypted versions. |
 | Authorized view | Administrator and unauthorized/expired/direct/ingress sessions behave correctly; one session's import/decryption does not disclose plaintext to another. |
@@ -267,21 +360,28 @@ eligible Apply, historical Restore, and recovery. Follow `TESTING.md`; reuse
 unchanged proof and reserve the complete suite for the prescribed publication
 gate. State browser emulation and physical-device evidence separately.
 
-## Proposed implementation sequence
+## Implementation order and deliverables
 
-1. Resolve the version and key-storage decisions; qualify the crypto dependency,
-   format/path mapping, private Snapshot strategy, and existing-code reuse.
-2. Prove a synthetic end-to-end vertical slice that never writes plaintext Git
-   objects: encrypt, decode, compare, selected Commit, native-target preparation.
-3. Integrate the file-tree checkbox, pending state, lock indicators, setup/import/
-   export, WARNING, and authorized decrypted editor using existing UI components.
-4. Complete service-branch Preview, exact Result capture, Apply/history/Restore,
-   concurrency guards, and protected recovery under the chosen key lifecycle.
-5. Run the acceptance matrix, isolated lab proof, normal-App visual review and
-   delivery checks; update documentation from executed evidence.
+1. Package pinned age/keygen and pass both exact-image architecture gates from
+   [qualification](age-qualification.md#packaging-and-platform-acceptance).
+   First end-to-end checkpoint: synthetic encrypted core.config_entries capture
+   → ingress-admin decoded review → explicit selected Commit → exact native-target
+   preparation, plus all-object plaintext scan after successful AND failed prepare.
+2. Complete key persistence/import/export/Lock, administrator capability gate,
+   tree Encrypt/pending/WARNING and session-private Result behavior.
+3. Complete per-commit history/Restore, ordinary encrypted preimages, protected
+   StorageTree recovery, direct-recovery boundary, concurrency and no-replay cases.
+4. Exercise the full acceptance matrix with disposable keys and unique synthetic
+   canaries: empty/absent/large/invalid native text, wrong/missing/historical key,
+   truncated/invalid-final output/timeout, swapped path/policy, mode/key-only change,
+   object reuse, unselected controls, auth loss, Core stop and App restart/recovery.
+5. Follow TESTING.md affected groups then one final publication gate. Inspect
+   actual normal-App Vaadin desktop/narrow/light/dark/forced-colors/keyboard,
+   Cancel/confirm and both icons through Shared MCP in the approved isolated HA
+   Ops Lab. Report browser emulation separately from physical-device evidence.
 
-These are checkpoints within one feature, not permission for partial delivery
-that encrypts only the final user-branch commit. Implementation, version bump,
-release/publication of the App, and live installation retain their separate
-agreement and authorization boundaries. This planning change needs document,
-link, terminology and diff checks only; it changes no application behavior.
+Deliver code/tests/docs, exact runtime-age.lock and measured runtime-profile,
+platform/build provenance, acceptance-to-proof map, canary scans of every newly
+reachable/unreachable Git store, key/offline-recovery proof and normal-App/Lab
+results with honest limitations. No partial feature release, silent dependency
+fallback, version bump/tag or home installation is part of this assignment.
