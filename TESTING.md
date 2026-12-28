@@ -576,6 +576,16 @@ TMPDIR="$ha_ops_scratch" python3 dev/test_runner.py -- \
   ha-ops/tests/test_native_ui.py ha-ops/tests/test_preview_decisions.py
 ```
 
+Large source-derived Node scripts use the existing CommonJS stdin pattern:
+`subprocess.run(['node', '--input-type=commonjs', '-'], input=script, ...)`.
+Linux commonly limits one argument to 128 KiB, so embedding a growing production
+class in `node -e` can fail with `E2BIG` before JavaScript executes. Preserve all
+assertions and subprocess failure/timeout handling when changing transport.
+Short helpers that consume separate data on stdin retain that protocol; for
+example, `test_native_apply.py` sends JSON results to its short `node -e` helper.
+Qualify platform-sensitive changes with actual Linux and the Node 22 major used
+by CI. A macOS run or a different Node major does not qualify Linux argv limits.
+
 Linux readiness requires actual Linux plus the pinned Python dependencies, Git
 and working Node builtins/VM. The cached Colima test image is Python-only; it is
 not a Linux Node route. Missing prepared capability remains unqualified; do not

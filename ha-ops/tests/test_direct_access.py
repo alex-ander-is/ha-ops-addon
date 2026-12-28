@@ -155,7 +155,7 @@ let retainedDisabled;const renderRetainedDevicesTable=(rows,disabled)=>{retained
  window.open=()=>{throw Error('blocked');};await n.allowDirectBrowser();assert.equal(calls,0);assert.equal(n.directBusy,false);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-    subprocess.run(['node','-e',script],check=True,capture_output=True,text=True)
+    subprocess.run(['node','--input-type=commonjs','-'],input=script,check=True,capture_output=True,text=True)
 
 
 def _recovery_handler_request(path,value,headers=None):
@@ -255,7 +255,7 @@ global.setTimeout=()=>1;global.clearTimeout=()=>{};
  log.operation=null;assert.equal(supervisorControl(),undefined);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True)
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
     assert 'https://www.home-assistant.io/docs/locked_out/' in logs and 'unsafeHTML' not in logs
     assert 'Please allow Home Assistant time to recover.' in preview and 'Last observed Core readiness:' in preview and 'Original deadline:' in preview

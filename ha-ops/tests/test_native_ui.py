@@ -1672,7 +1672,7 @@ const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+(i<values.leng
 """+component+"""\nconst n=new HaOpsNativePreview();n.config={};n.applyReview={write_policy:'restore',storage:true,service_policy:{restart:true},target_commit:'a'.repeat(40),source:'b'.repeat(40),message:'Exact historical state',attributes:[],parent_changes:[],backup_status:'fresh'};
 const view=n.applyTemplate(false,false);assert(view.includes('restore exact historical bytes and attributes'));assert(view.includes('Approve required historical parent attributes'));assert(view.includes('Confirm exact Restore'));assert(view.includes('a'.repeat(40)));assert(!view.includes('apply the exact reviewed .storage patch'));
 """
-    result=subprocess.run(['node','-e',script],capture_output=True,text=True);assert result.returncode==0,result.stderr
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True);assert result.returncode==0,result.stderr
 
 
 def test_new_file_icons_remain_pinned_and_existence_only_review_is_fenced():
