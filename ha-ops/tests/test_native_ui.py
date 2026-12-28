@@ -1128,7 +1128,10 @@ const highlightedDiffLines=value=>value;
 
 def test_deleted_tree_distinguishes_record_counts_and_preserves_pending_context():
     source = SOURCE.read_text()
-    assert 'mdiToyBrickRemoveOutline' in source.splitlines()[2]
+    import re
+
+    mdi_import = re.search(r'import\s*\{([^}]+)\}\s*from\s*[\"\']@mdi/js[\"\']\s*;', source)
+    assert mdi_import and 'mdiToyBrickRemoveOutline' in {name.strip() for name in mdi_import[1].split(',')}
     assert 'mdiDeleteOutline' not in source
     renderer = source[source.index('function entityLabel('):source.index('class HaOpsPendingRawDiff extends')]
     script = """

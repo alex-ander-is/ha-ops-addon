@@ -222,7 +222,7 @@ def test_recovery_countdown_confirmation_and_opt_in_logs_production_methods():
     preview=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
     logs=source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
     script="""
-const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;
+const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=(strings,...values)=>({strings,values}),nothing=null;
 global.window={haOpsDirect:true};global.baseUrl=()=>new URL('https://localhost:8100/direct/');
 global.setTimeout=()=>1;global.clearTimeout=()=>{};
 """+preview+logs+"""
@@ -243,11 +243,20 @@ global.setTimeout=()=>1;global.clearTimeout=()=>{};
  assert.deepEqual(log.supervisorLines,['safe text']);assert.equal(log.logsEnabled,false);
  log.logsEnabled=true;log.connection='disconnected';await log.fetchRelevantLogs();assert.equal(requests,2);
  log.connection='http';log.logsEnabled=true;global.fetch=async()=>({status:403,ok:false,json:async()=>({ok:false})});await log.fetchRelevantLogs();assert.equal(log.logsEnabled,false);assert(log.logNotice.includes('authorization'));
+ // Exercise the actual production template; shared Vaadin theme owns its palette.
+ const templates=value=>Array.isArray(value)?value.flatMap(templates):value?.strings?[value,...value.values.flatMap(templates)]:[];
+ const supervisorControl=()=>templates(log.render()).find(t=>t.strings.join('').includes('data-testid="load-supervisor-logs"'));
+ for(const [connection,loading,enabled,disabled] of [['http',false,false,false],['http',false,true,false],['http',true,false,true],['connected',false,false,false],['disconnected',false,false,true]]) {
+  Object.assign(log,{connection,logLoading:loading,logsEnabled:enabled});
+  const button=supervisorControl();assert(button);assert(button.strings[0].startsWith('<vaadin-button '));assert.match(button.strings[0],/theme="secondary"/);
+  assert.equal(button.values[button.strings.findIndex(part=>part.endsWith('?disabled='))],disabled);
+  assert.equal(button.values.at(-1),enabled?'Stop refreshing Supervisor Logs':'Load relevant Supervisor Logs');
+ }
+ log.operation=null;assert.equal(supervisorControl(),undefined);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result=subprocess.run(['node','-e',script],capture_output=True,text=True)
     assert result.returncode==0,result.stderr
-    assert 'background:#e9ecef' in logs and 'border:1px solid #ced4da' in logs
     assert 'https://www.home-assistant.io/docs/locked_out/' in logs and 'unsafeHTML' not in logs
     assert 'Please allow Home Assistant time to recover.' in preview and 'Last observed Core readiness:' in preview and 'Original deadline:' in preview
     assert 'This interrupts Home Assistant and the other Apps on this host.' in preview
