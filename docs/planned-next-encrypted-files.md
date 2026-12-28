@@ -1,6 +1,6 @@
 # Encrypted managed files: implementation assignment
 
-Status: TODO; decisions complete, feature not implemented. Checked December 28,
+Status: IMPLEMENTED; locally and in Lab verified. Checked December 28,
 2026. Implement against **current main** after reading its instructions and code.
 Do not bump the App version, create a tag, release, install or change live HA unless
 separately requested. Release numbering is outside this implementation handoff.

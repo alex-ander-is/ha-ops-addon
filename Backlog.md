@@ -1,6 +1,6 @@
 # 2026-12-28
 
-- 17. [TODO] Encrypt selected files in Git and review decrypted content in the next version
+- 17. [DONE] Encrypt selected files in Git and review decrypted content in the next version
   - Store complete selected files, including mixed integration settings and credentials, encrypted in Git; review/edit decrypted versions and apply native plaintext through the existing guarded workflow.
   - Agreed UX: independent per-file `Encrypt`, changes effective with the next explicit Commit, WARNING before preparing unencrypted storage, and `mdi:file-lock-outline` / `mdi:file-lock-open-outline` for locked / successfully decrypted encrypted content. An open lock still means encrypted storage in Git.
   - Detailed task and acceptance: [Next-version encrypted files](docs/planned-next-encrypted-files.md). Cover generated/imported keys and external recovery copies, all Git/service/recovery stores, three-way Preview, selected Commit/Apply, history/Restore, key/session loss and actual UI/lab evidence.
