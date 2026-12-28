@@ -12,6 +12,7 @@ import time
 
 from native_git import NativeGit, GitFailure, PATCH_RESULT_LIMIT
 from native_auth import validate_ssh_remote
+from native_encryption import EncryptionPolicy
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_sizes import NativeSizes, SizeBudget
 from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue
@@ -38,6 +39,8 @@ class NativeWorkflow:
         self.setup_error = ""
         self.prepared_path = self.data / 'prepared.json'
         self.display_previews = {}
+        from native_encryption import Encryption
+        self.encryption = Encryption(self)
         from native_save import NativeSave
         self.save = NativeSave(self)
         from native_apply import NativeApply
@@ -127,6 +130,10 @@ class NativeWorkflow:
                 if self.auth is None or self.auth.mode(options) == 'none':
                     raise GitFailure('Configure a manual or generated SSH deploy key before Refresh')
             result['prepared'] = bool(prepared)
+            try:
+                result['encryption_enabled'] = bool(self.encryption.store.public()['keys']) or bool(prepared and b'.ha-ops/encryption.json' in self._tree(prepared['source']))
+            except (OSError, RuntimeError, ValueError):
+                result['encryption_enabled'] = True
             if not prepared and self.setup_error:result['error']=self.setup_error
         except Exception as error:
             result['error'] = str(error)
@@ -172,7 +179,11 @@ class NativeWorkflow:
             if policy:
                 reason = 'Excluded by policy · ' + policy
             rows.append(dict(asdict(entry), eligible=eligible, selectable=selectable, reason=reason, hasChildren=has_children))
+        prepared = self._prepared()
+        source_tree = self._tree(prepared['source']) if prepared else {}
         for row in rows:
+            if row['kind'] == 'file' and row['eligible'] and prepared:
+                row.update(self.encryption.status(prepared['source'], row['path'], source_tree))
             try:
                 row['size_info'] = sizes.observe(row['path'])
             except (InvalidPath, UnicodeError):
@@ -223,7 +234,7 @@ class NativeWorkflow:
         selection = self.scope.load()
         self.git._validate_metadata()
         self._verify_index(prepared)
-        reader = NativePreview(self.git)
+        reader = NativePreview(self.git, self)
         for value in paths:
             path = path_bytes(value)
             if refusal(path) or not selection.selected(path):
@@ -270,6 +281,7 @@ class NativeWorkflow:
             digest(self._read_file(self.data, b'selection.json', missing=True) or b''),
             digest(self._read_file(self.git.git_dir, b'info/exclude', missing=True) or b''),
             digest(json.dumps(options, sort_keys=True).encode()), generation, version,
+            self.encryption.session, self.encryption.generation,
         )
 
     def preview_summary(self, options, generation, version, direction):
@@ -292,7 +304,7 @@ class NativeWorkflow:
             if direction == 'apply':
                 kind = {'added': 'deleted', 'deleted': 'added'}.get(kind, kind)
             shown = dict(attrs, before=attrs['after'], after=attrs['before']) if direction == 'apply' else attrs
-            summaries.append(dict(path=row['path'], entry_kind='file', metadata=shown, kind=kind if row['changed'] else 'metadata', eligible=row['eligible'], reason=row['reason']))
+            summaries.append(dict(path=row['path'], entry_kind='file', metadata=shown, kind=kind if row['changed'] else 'metadata', eligible=row['eligible'], reason=row['reason'], **({key: row.get(key) for key in ('encrypted', 'intended_encrypt', 'encryption_pending', 'decrypted')} if row.get('encrypted') or row.get('intended_encrypt') or row.get('encryption_pending') else {})))
             details[row['path']] = {key: value for key,value in row.items() if key not in {'patch','intraline'}}
         for path, row in self.selected_directories([], [r['path'] for r in payload['metadata']
                 if self.scope.load().selected(r['path']) and not refusal(path_bytes(r['path'])) and r['before'] and r['after'] and r['before']['kind'] == r['after']['kind'] == 'directory' and r['before'] != r['after']]).items():
@@ -502,7 +514,7 @@ class NativeWorkflow:
         guard()
         tree = self._tree(source)
         # Validate controls from this exact revision before changing the index.
-        for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse)):
+        for key, parser in ((b'.ha-ops/selection.json', Selection.parse), (b'.ha-ops/permissions.json', Manifest.parse), (b'.ha-ops/encryption.json', EncryptionPolicy.parse)):
             if key in tree:
                 parser(self.git._raw(('show', source + ':' + key.decode())))
         skips = self._preparation_skips(tree)
@@ -703,7 +715,7 @@ class NativeWorkflow:
                         parent_observations[path] = identity
                         current_by_path[path] = record
                 except (OSError, GitFailure, ValueError):continue
-        reader = NativePreview(self.git)
+        reader = NativePreview(self.git, self)
         result = reader.read(source, exact, reverse=direction == 'apply', summary=summary)
         metadata = []
         for path in sorted(set(exact) | set(current_by_path) | parents):
@@ -722,6 +734,12 @@ class NativeWorkflow:
                                 for p in result.patches],
                        metadata=metadata, policies=policies, blocked=blocked, issues=issues,
                        normalization='Git attribute and normalization rules apply; observations are not an atomic filesystem snapshot.')
+        for row in payload['patches']:
+            row.update(self.encryption.status(source, row['path'], tree))
+            if row.get('encrypted') and row['metadata']['after'] is not None and row['path'].encode() in tree:
+                source_mode = tree[row['path'].encode()][0]
+                live_mode = b'100755' if int(row['metadata']['after']['mode'], 8) & stat.S_IXUSR else b'100644'
+                row['git_mode_change'] = source_mode != live_mode and self.git._raw(('config', '--get', 'core.filemode'), allowed_returncodes=(0, 1)).strip() != b'false'
         ineligible = {p.path for p in result.patches if not p.eligible} if summary else set()
         encoded_size = len(json.dumps(payload).encode())
         if encoded_size > MAX_RESULT:

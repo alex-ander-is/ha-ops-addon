@@ -205,7 +205,21 @@ def create_handler(channel):
                 if 'confirmation_id' in value['payload'] and (not isinstance(value['payload']['confirmation_id'],str) or not 1<=len(value['payload']['confirmation_id'])<=256):raise Refused('Exact ready identity required')
                 if 'confirmed' in value['payload'] and value['payload']['confirmed'] is not True:raise Refused('Explicit confirmation required')
                 channel.fresh();self.validated();import web
-                result=web.dispatch_command(channel.ctx,allowed[path],value);self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
+                from native_encryption import operation_scope
+                state_reader = getattr(channel.ctx, 'read_state', None)
+                operation = (state_reader().get('active_operation') if state_reader else None) or {}
+                operation_id = value['payload'].get('operation_id')
+                evidence = operation.get('evidence') or {}
+                def recovery_owner():
+                    if operation.get('command') != 'native_apply' or operation.get('command_id') != operation_id:
+                        raise Refused('Exact existing recovery operation required')
+                    channel.ctx.operation_store.native_apply_ownership(operation_id, operation['accepted_generation'], channel.ctx.read_state()['operation_generation'])
+                if 'homeassistant/.storage/core.config_entries' in evidence.get('paths', []):
+                    with operation_scope(evidence['paths'], recovery_owner):
+                        result=web.dispatch_command(channel.ctx,allowed[path],value)
+                else:
+                    result=web.dispatch_command(channel.ctx,allowed[path],value)
+                self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
             except (Refused,OSError,ValueError,TypeError,KeyError):self.send(403,dict(ok=False,message='Direct HTTPS access refused; reopen authorization from Home Assistant.'))
         do_GET=dispatch;do_POST=dispatch;do_HEAD=dispatch;do_OPTIONS=dispatch;do_PUT=dispatch;do_DELETE=dispatch;do_PATCH=dispatch
     return Handler

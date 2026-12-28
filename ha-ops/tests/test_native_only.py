@@ -46,6 +46,42 @@ def test_actual_http_retired_routes_refuse_before_context(form,prefix):
         assert status==410 and result['ok'] is False
 
 
+@pytest.mark.parametrize('method,route', [('GET', '/diff-get'), ('POST', '/preview'), ('POST', '/clear-preview')])
+@pytest.mark.parametrize('prefix', ['', '/api/hassio_ingress/fixture'])
+@pytest.mark.parametrize('query', ['', '?next=/native-preview', '?unused=/native-anything', '?unused=/encryption/status', '?next=%2Fnative-preview&next=/encryption/status', '?next=/encryption/status&next=%252Fnative-preview'])
+def test_retired_query_refuses_before_context(method, route, prefix, query):
+    handler=web.create_handler(PoisonContext());request=handler.__new__(handler)
+    body=json.dumps(dict(command=route[1:].replace('-','_'),command_id=str(uuid.uuid4()),generation=0,payload=dict(direction='save'))).encode()
+    request.path=prefix+route+query;request.rfile=io.BytesIO(body);request.wfile=io.BytesIO();request.headers=Message()
+    request.headers['Content-Type']='application/json';request.headers['Content-Length']=str(len(body))
+    request.command=method;request.client_address=('172.30.32.2',1234)
+    codes=[];request.send_response=lambda code:codes.append(code)
+    request.send_header=lambda *args:None;request.end_headers=lambda:None
+    getattr(request,'do_'+method)()
+    assert codes==[410]
+
+
+@pytest.mark.parametrize('method,path,kind', [('GET','/native-tree?path=homeassistant/native-test.yaml','native'), ('POST','/native-preview?unused=/encryption/status','native'), ('GET','/api/hassio_ingress/fixture/native-preview-file?path=homeassistant/x.yaml&ticket=x&direction=save','native'), ('GET','/encryption/status?unused=/native-preview','encryption'), ('POST','/api/hassio_ingress/fixture/encryption/lock?unused=/native-preview','encryption')])
+def test_accepted_encrypted_routes_with_queries_keep_scope_and_native_freshness(method,path,kind):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import encryption_web
+    assert web.encrypted_http_route(path,method)==kind
+    fresh=mock.Mock();ctx=SimpleNamespace(native_workflow=SimpleNamespace(encryption=SimpleNamespace(session='synthetic',fresh=fresh)))
+    handler=web.create_handler(ctx);request=handler.__new__(handler)
+    request.path=path;request.command=method;request.wfile=io.BytesIO();request.headers=Message()
+    request.send_response=lambda code:None;request.send_header=lambda *args:None;request.end_headers=lambda:None
+    calls=[]
+    @contextmanager
+    def scope(*args):
+        calls.append('scope');yield
+    request._get=lambda:request.send_json({'ok':True});request._post=request._get
+    with mock.patch.object(encryption_web,'scope',scope),mock.patch.object(encryption_web,'request',return_value=False):
+        getattr(request,'do_'+method)()
+    assert calls==['scope']
+    assert fresh.call_count==(1 if kind=='native' else 0)
+
+
 @pytest.fixture
 def app(workflow,tmp_path):
     w,root,source=workflow;data=w.data.parent;data.mkdir(exist_ok=True)
@@ -121,14 +157,14 @@ def test_registry_history_uses_only_fixed_native_source_and_withholds_changed_re
     result=registry_cleanup.enrich_deleted_device_rows_from_history(rows,devices,history)
     assert history['available'] and result[0]['source_path']=='homeassistant/.storage/core.device_registry'
     assert result[0]['source_commit']==history['source'] and (fingerprint(root),w._index_snapshot())==before
-    history=ctx.deleted_devices_history_context();raw=w.git._raw;changed=[]
-    def read(args,*a,**kwargs):
-        result=raw(args,*a,**kwargs)
-        if args[0]=='show' and not changed:
+    history=ctx.deleted_devices_history_context();reader=history['logical_read'];changed=[]
+    def read(commit, path):
+        result=reader(commit, path)
+        if not changed:
             changed.append(True);w.prepared_path.write_text('null')
         return result
-    with mock.patch.object(w.git,'_raw',read):
-        assert registry_cleanup.enrich_deleted_device_rows_from_history(rows,devices,history)==rows
+    history['logical_read']=read
+    assert registry_cleanup.enrich_deleted_device_rows_from_history(rows,devices,history)==rows
     assert changed and not history['available'] and 'unavailable' in history['reason']
 
 

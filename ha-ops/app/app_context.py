@@ -680,7 +680,8 @@ class AppContext:
                 raise RuntimeError('Native tool source authority changed')
             w._expect_prepared_authority(binding)
         w._verify_index(prepared);fresh()
-        return dict(native_git=w.git,source=prepared['source'],freshness=fresh,available=True)
+        return dict(native_git=w.git,source=prepared['source'],freshness=fresh,
+                    logical_read=lambda commit,path:w.encryption.read(commit,path),available=True)
 
     def deleted_devices_history_context(self):
         try:return self._native_tool_source()

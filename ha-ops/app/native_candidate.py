@@ -136,7 +136,7 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
     # chmod bits alone would incorrectly reject content-only edits when false.
     modes = re.search(r'^old mode (100644|100755)\nnew mode (100644|100755)$',
                       display['details'][path].get('patch', ''), re.M)
-    if modes and modes[1] != modes[2]:
+    if modes and modes[1] != modes[2] or display['details'][path].get('git_mode_change'):
         raise GitFailure('Git executable-mode change requires whole-file selection; CM6 text Result cannot represent it')
     tree = workflow._tree(display['binding'][0]['source'])
     if key in tree and tree[key][0] not in (b'100644', b'100755'):
@@ -146,7 +146,7 @@ def snapshot(workflow, options, generation, version, ticket, direction, path, pr
     if not (H_exists if direction == 'save' else G_exists):
         raise GitFailure('CM6 requires a present source; use whole-file review')
     live = workflow._read_bounded_file(workflow.git.root, key, False, LIMIT) if H_exists else b''
-    git = workflow.git._raw(('cat-file', 'blob', tree[key][1].decode()), blob_io_limit=LIMIT) if G_exists else b''
+    git = workflow.encryption.read(display['binding'][0]['source'], path, tree) if G_exists else b''
     if path.startswith('homeassistant/.storage/'):
         storage_file_policy(path, live[:16]); storage_file_policy(path, git[:16])
     try:

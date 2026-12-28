@@ -1,0 +1,80 @@
+{
+  "base": "ghcr.io/home-assistant/base:3.24-2026.08.0@sha256:93ef607824e3f27e868f11b10938283a98bf880ed57bcf8eaa81c6c2d521f6f5",
+  "network": "none",
+  "script_sha256": "1ac531c1dc4ca28df629ee9675871f1a4523329afab41d21021e55d2a8ff13ee",
+  "sigsum_verified": false,
+  "platforms": {
+    "amd64": {
+      "execution": "emulated in existing Colima",
+      "exit_code": 0,
+      "archive_sha256": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+      "binary_bytes": 11071869,
+      "maximum_rss_kib": [
+        25608,
+        25868
+      ],
+      "boundary": "Pinned base image, production runtime installer, installed CLI functional checks; aarch64 native and amd64 emulated. Product integration is qualified separately.",
+      "installed_runtime": {
+        "image_id": "sha256:0b72697a7a6214e83355259287d84a43d33af44f3580918f4693e09b56cd9f54",
+        "architecture": "amd64",
+        "image_bytes": 52470977,
+        "base_bytes": 17844198,
+        "runtime_delta_bytes": 34626779,
+        "functional_exit_code": 0,
+        "boundary": "production runtime installer and actual installed CLI, runtime-only snapshot, amd64 emulated"
+      },
+      "image_cost": {
+        "baseline_id": "sha256:19f42f29a08f156e79756d951cc3b2c2ca5165cfeee2db771b5f45a798dc4195",
+        "baseline_bytes": 45872023,
+        "candidate_id": "sha256:0b72697a7a6214e83355259287d84a43d33af44f3580918f4693e09b56cd9f54",
+        "candidate_bytes": 52470977,
+        "incremental_image_bytes": 6598954,
+        "method": "same baseline commit packaging vs fixed new installer snapshot, Buildx exact same index pin"
+      }
+    },
+    "aarch64": {
+      "execution": "native",
+      "exit_code": 0,
+      "archive_sha256": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436",
+      "binary_bytes": 10404607,
+      "maximum_rss_kib": [
+        4992,
+        4864
+      ],
+      "boundary": "Pinned base image, production runtime installer, installed CLI functional checks; aarch64 native and amd64 emulated. Product integration is qualified separately.",
+      "installed_runtime": {
+        "image_id": "sha256:609e1c092712aa1b4e9dc39bd6aa3d09d2c88a007bd1272345250cd87444a1f0",
+        "architecture": "arm64",
+        "image_bytes": 52240404,
+        "base_bytes": 17864336,
+        "runtime_delta_bytes": 34376068,
+        "functional_exit_code": 0,
+        "boundary": "production runtime installer and actual installed CLI, runtime-only snapshot"
+      },
+      "image_cost": {
+        "baseline_id": "sha256:f739ffb28623d46ea85efec0978280f13d7b80e76f732e3c01c482d08892b117",
+        "baseline_bytes": 46171469,
+        "candidate_id": "sha256:b642cdf66f1795447d89c19f53b23445cb10d3250a59fb8fbaeb17f5fad2ba84",
+        "candidate_bytes": 52241204,
+        "incremental_image_bytes": 6069735,
+        "method": "same Buildx and same base index pin, old HEAD runtime packaging vs fixed new installer snapshot"
+      }
+    }
+  },
+  "checked": "2026-12-28",
+  "functional_cases": [
+    "exact age/keygen versions",
+    "explicit native hybrid key generation",
+    "public recipient derivation",
+    "private identity mode 0600",
+    "empty exact round trip",
+    "BOM/CRLF UTF-8 exact round trip",
+    "8 MiB exact round trip",
+    "randomized ciphertext differs",
+    "wrong identity refuses",
+    "truncated ciphertext refuses",
+    "partial stdout observed before truncated failure",
+    "invalid final payload refuses",
+    "no private identity or native plaintext logged"
+  ]
+}

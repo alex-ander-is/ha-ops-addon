@@ -16,6 +16,7 @@ import policies
 import supervisor
 import manifest as manifest_logic
 import native_app_service as app_service
+from native_encryption import CIPHERTEXT_LIMIT, logical_patch
 from native_git import GitFailure, PATCH_STREAM_LIMIT, PATCH_RESULT_LIMIT, PATCH_DIFF_OPTIONS
 from native_paths import directory_at, path_bytes, refusal
 from native_preview import _observe
@@ -182,7 +183,7 @@ class NativeApply:
         record['output']=self._public_state(self.strict['current'])
         record['output_ids']={path:None if value is None else value['identity'] for path,value in self.strict['current'].items()}
         record['parent_output']=dict(self.strict['parents'])
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
+        self._persist(ctx, record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
 
     def _advance_file(self,path,value):
         if self.strict:
@@ -195,6 +196,10 @@ class NativeApply:
             self._remember_expected()
 
     def _fresh_guard(self, ctx, record, recovery=False):
+        if (record.get('encryption_policy') or 'homeassistant/.storage/core.config_entries' in record.get('paths', [])) and not recovery and not record.get('encryption_effect_started'):
+            self.w.encryption.fresh()
+            if record.get('encryption_binding') != [self.w.encryption.session, self.w.encryption.generation]:
+                raise GitFailure('Encrypted Apply authority changed; review again')
         operation = ctx.operation_store.native_apply_ownership(record['operation_id'], record['generation'], record.get('recovery_generation', record['generation']) if recovery else record['generation'])
         if operation.get('phase') != ('recovery_required' if recovery else 'dispatching'):raise GitFailure('Apply dispatch phase changed')
         if not self._binding_matches(ctx,record,recovery):
@@ -254,6 +259,32 @@ class NativeApply:
         effective=policies.homeassistant_lifecycle_policy(target,options)
         return dict(effective,restart=effective['restart_core_after_apply'],reload_yaml=effective['reload_yaml_after_apply'],rollback_restart=effective['restart_core_after_rollback'],rollback_reload_yaml=effective['reload_yaml_after_rollback'])
 
+    def _begin_encrypted_effect(self, ctx, record, recovery=False):
+        protected = record.get('encryption_policy') or 'homeassistant/.storage/core.config_entries' in record.get('paths', [])
+        if protected and not recovery and not record.get('encryption_effect_started'):
+            self.w.encryption.fresh()
+            if record.get('encryption_binding') != [self.w.encryption.session, self.w.encryption.generation]:
+                raise GitFailure('Encrypted effect authority changed; review again')
+            record['encryption_effect_started'] = True
+
+    def _persist(self, ctx, command_id, generation, record, worker):
+        durable = dict(record)
+        if record.get('encryption_policy'):
+            durable['candidate_inputs'] = {
+                path: {**value, 'snapshot': {key: item for key, item in value.get('snapshot', {}).items() if key not in {'H', 'G'}}}
+                for path, value in record.get('candidate_inputs', {}).items()}
+        return ctx.operation_store.update_native_apply_operation(command_id, generation, durable, worker)
+
+    def _preimage(self, ctx, record, path, entry, recovery=True):
+        encrypted = entry.get('encryption')
+        bounds = {'ciphertext_io_limit': CIPHERTEXT_LIMIT} if encrypted else {'blob_io_limit': BLOB_LIMIT}
+        raw = self.w.git._raw(('cat-file', 'blob', entry['blob']), **bounds)
+        self._guard(ctx, record, recovery)
+        if encrypted:
+            with self.w.encryption.store.identity(encrypted['key_id']) as identity:
+                raw = self.w.encryption.store.age.decrypt(raw, identity, lambda: self._guard(ctx, record, recovery))
+        return raw
+
     def _phase(self, ctx, record, phase, recovery=False):
         self._guard(ctx, record, recovery)
         self._status_cache=None
@@ -261,7 +292,7 @@ class NativeApply:
         journal=record.setdefault('journal',[])
         if not journal or journal[-1]['phase']!=phase:journal.append(dict(at=datetime.now(timezone.utc).isoformat(),phase=phase))
         record['journal']=journal[-80:]
-        ctx.operation_store.update_native_apply_operation(record['operation_id'], record['generation'], record, record.get('recovery_generation', record['generation']) if recovery else record['generation'])
+        self._persist(ctx, record['operation_id'], record['generation'], record, record.get('recovery_generation', record['generation']) if recovery else record['generation'])
         self.checkpoint(phase)
         self._guard(ctx, record, recovery)
 
@@ -275,7 +306,7 @@ class NativeApply:
             operation_id=record['operation_id'], policy=record.get('write_policy', 'apply'),
             at=datetime.now(timezone.utc).isoformat(),
         )
-        ctx.operation_store.update_native_apply_operation(
+        self._persist(ctx,
             record['operation_id'], record['generation'], record, record['generation'],
         )
         self._guard(ctx, record)
@@ -356,11 +387,19 @@ class NativeApply:
                 parent_targets[parent['path']]=parent['before']
             options=PATCH_DIFF_OPTIONS
             patch=(self.w.git._raw(('diff','-R')+options+(prepared['source'],'--',path),patch_io_limit=PATCH_STREAM_LIMIT) if path.encode() in tree else self.w.git._raw(('-C',str(self.w.git.root),'diff','--no-index','-R')+options+('--','/dev/null',path),allowed_returncodes=(0,1),patch_io_limit=PATCH_STREAM_LIMIT))
+            encrypted_target = path in self.w.encryption.policy(prepared['source'], tree).files
+            target_raw = self.w.encryption.read(prepared['source'], path, tree) if path.encode() in tree else None
+            if encrypted_target:
+                self.w.encryption.require()
+                if target_raw is not None and (path.endswith(('.yaml', '.yml', '.json')) or path.startswith('homeassistant/.storage/')):
+                    from native_candidate import syntax
+                    syntax(path, target_raw.decode('utf8', 'strict'))
+                patch = logical_patch(self.w, path, current[path]['raw'] if current[path] else None, target_raw)
             if path in candidate_values:
                 candidate = candidate_values[path]
                 patch = candidate_patch(self.w, path, candidate['snapshot']['H'].encode(), candidate['raw'], int(target['mode'], 8) if target else 0o644, before_exists=candidate['snapshot']['H_exists'])
             if path.encode() in tree:
-                size=int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
+                size=len(target_raw) if encrypted_target else int(self.w.git._raw(('cat-file','-s',tree[path.encode()][1].decode())).strip())
                 if path in candidate_values:
                     size = len(candidate_values[path]['raw'])
                 target_bytes+=size
@@ -410,7 +449,7 @@ class NativeApply:
             try:raw.decode('utf8')
             except UnicodeError:raise GitFailure('App Apply currently requires a bounded UTF-8 text file')
             if b'\0' in raw:raise GitFailure('App Apply currently requires a text file')
-            target_raw=self.w.git._raw(('cat-file','blob',tree[path_bytes(selected[0])][1].decode()),blob_io_limit=BLOB_LIMIT)
+            target_raw=self.w.encryption.read(prepared['source'], selected[0], tree)
             try:target_raw.decode('utf8')
             except UnicodeError:raise GitFailure('App source must be UTF-8 text')
             if b'\0' in target_raw:raise GitFailure('App source must be text')
@@ -426,7 +465,7 @@ class NativeApply:
             if self.w.display_binding(ctx.load_options(), generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         if self.w.selected_directories(selected, list(directories))!=directories:raise GitFailure('Directory changed during Apply Review')
-        record=dict(candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],result_exists=c['result_exists'],snapshot=c['snapshot']) for p,c in candidate_values.items() if c['result_exists']},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
+        record=dict(encryption_policy=self.w.encryption.recovery_policy(prepared['source'], selected, tree), encryption_binding=[self.w.encryption.session, self.w.encryption.generation], candidate_inputs={p:dict(identity=c['identity'],revision=c['revision'],sha256=c['sha256'],result_exists=c['result_exists'],snapshot=c['snapshot']) for p,c in candidate_values.items() if c['result_exists']},selected_directories=list(directories),directory_inputs={path:parents[path] for path in directories},app_service=app_witness,app_target_sha256=app_target_sha256,app_input=self._public_state(current) if app else None,app_ids={p:v['identity'] for p,v in current.items()} if app else None,app_parents=parents if app else None,storage=storage,storage_input=self._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,prepared=prepared,binding=binding,service_policy=service_policy,policy_target=policy_target,manifest_path=configuration.get('manifest_path','ha-ops.json'),paths=sorted(selected),patch=patch,
                     scope=scope_raw,index=index_digest,
                     attributes=attributes,target_bytes=target_bytes,parent_rows=parent_rows,file_metadata_required=file_metadata_required,parent_required=any(row['creation'] for row in parent_rows),backup_policy=backup_policy,backup_status=status,version=version,generation=generation,nonce=secrets.token_urlsafe(32))
         if storage:self._storage_projection(record,current,patch)
@@ -451,6 +490,7 @@ class NativeApply:
                 self._core_boundary(ctx,record,'stopped',check=lambda:self._strict_check(record))
             if recovery and record.get('rollback_disposition'):
                 self._core_boundary(ctx,record,record['rollback_disposition'],True,lambda:self._expect_parents(expected_parents or {}))
+            self._begin_encrypted_effect(ctx, record, recovery)
             os.mkdir(leaf,0o700,dir_fd=fd)  # expected absence, no adoption
             # Establish the actual successful creation identity BEFORE any wait.
             value=self._parent_states([path])[path]
@@ -498,7 +538,7 @@ class NativeApply:
                 if value is not None:
                     record.setdefault('parent_output', {})[path]=dict(value)
                     record.pop('parent_pending',None)
-                ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
+                self._persist(ctx, record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']))
             def readback(allowed):
                 info=os.fstat(fd)
                 value=dict(uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode),identity=[info.st_dev,info.st_ino])
@@ -633,7 +673,7 @@ class NativeApply:
         evidence=operation.get('evidence') or {}
         if evidence.get('phase')!=record['phase'] or evidence.get('lifecycle')!=record.get('lifecycle'):raise GitFailure('Lifecycle owner changed before recording returned response')
         record['lifecycle'].update(outcome=outcome,http_status=status)
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+        self._persist(ctx, record['operation_id'],record['generation'],record,record['generation'])
 
     def _unsettled_restart(self,record):
         return bool(record.get('lifecycle') and record['lifecycle'].get('outcome') not in {'returned_success','returned_error','never_sent'})
@@ -645,11 +685,19 @@ class NativeApply:
             if value is None:
                 manifest[path]=None
                 continue
-            oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=value['raw'],blob_io_limit=BLOB_LIMIT).strip().decode()
+            encryption = record.get('encryption_policy', {}).get(path)
+            stored = value['raw']
+            if encryption:
+                stored = self.w.encryption.store.age.encrypt(stored, encryption['recipient'], lambda: self._guard(ctx, record))
+            self._guard(ctx, record)
+            bounds = {'ciphertext_io_limit': CIPHERTEXT_LIMIT} if encryption else {'blob_io_limit': BLOB_LIMIT}
+            oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=stored,**bounds).strip().decode()
             self._guard(ctx,record)
             key='file-'+str(number)
             entries.append('100644 blob '+oid+'\t'+key+'\n')
             manifest[path]=dict(blob=oid,uid=value['uid'],gid=value['gid'],mode=value['mode'],identity=value['identity'])
+            if encryption:
+                manifest[path]['encryption'] = encryption
         raw=json.dumps(manifest,sort_keys=True).encode()
         oid=g._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=raw).strip().decode();self._guard(ctx,record)
         entries.append('100644 blob '+oid+'\tmanifest.json\n')
@@ -669,14 +717,24 @@ class NativeApply:
         self._guard(ctx,record)
         for path,value in current.items():
             if value is None:continue
-            if g._raw(('cat-file','blob',manifest[path]['blob']),blob_io_limit=BLOB_LIMIT)!=value['raw']:raise GitFailure('Snapshot raw blob readback mismatch')
+            if self._preimage(ctx, record, path, manifest[path], recovery=False)!=value['raw']:raise GitFailure('Snapshot raw blob readback mismatch')
             self._guard(ctx,record)
         record.update(snapshot=commit,ref=ref,manifest=manifest,parent_manifest=parents,ref_owned=True)
         self._phase(ctx,record,'ready')
 
     def execute(self, ctx, payload, command_id):
-        try:return self._execute(ctx,payload,command_id)
-        finally:self.strict=None
+        try:
+            paths = (self.reviewed or {}).get('paths', [])
+            if 'homeassistant/.storage/core.config_entries' in paths:
+                from native_encryption import operation_scope
+                generation = ctx.read_state()['operation_generation']
+                def owner():
+                    ctx.operation_store.native_apply_ownership(command_id, generation, generation)
+                with operation_scope(paths, owner):
+                    return self._execute(ctx, payload, command_id)
+            return self._execute(ctx, payload, command_id)
+        finally:
+            self.strict = None
 
     def _app_guard(self,ctx,record,recovery=False):
         saved=record['app_service'];parents=record['app_parents']
@@ -718,14 +776,15 @@ class NativeApply:
                 self._app_readback(record)
         except Exception:
             lifecycle[action]['outcome']='never_sent'
-            ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+            self._persist(ctx, record['operation_id'],record['generation'],record,record['generation'])
             raise
+        self._begin_encrypted_effect(ctx, record)
         status,value=supervisor.observe_supervisor('POST','/addons/'+record['app_service']['identity']['slug']+'/'+action,run_command=lambda command:ctx.run_command(command,timeout=185),max_time=180)
         if status==200 and isinstance(value,dict) and value.get('result')=='ok':outcome='returned_success'
         elif 400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key']:outcome='returned_error'
         else:raise GitFailure('App lifecycle outcome unknown; no automatic retry')
         lifecycle[action].update(outcome=outcome,http_status=status)
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record['generation'])
+        self._persist(ctx, record['operation_id'],record['generation'],record,record['generation'])
         if outcome!='returned_success':raise GitFailure('App lifecycle returned an error; retain recovery')
 
     def _execute_app(self,ctx,record,review,payload):
@@ -766,7 +825,7 @@ class NativeApply:
             self._phase(ctx,record,'rolling_back',True)
             for path,entry in record['manifest'].items():
                 if current[path]==before[path]:continue
-                raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                raw=self._preimage(ctx, record, path, entry)
                 self._guard(ctx,record,True)
                 observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
                 record.setdefault('restored_files',{})[path]=observed['identity']
@@ -914,7 +973,7 @@ class NativeApply:
         operation=ctx.operation_store.native_apply_ownership(record['operation_id'],record['generation'],worker)
         if (operation.get('evidence') or {}).get('storage_lifecycle')!=record.get('storage_lifecycle'):raise GitFailure('Storage lifecycle owner changed')
         record['storage_lifecycle'][action].update(outcome=outcome,http_status=status,response_at=datetime.now(timezone.utc).isoformat())
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+        self._persist(ctx, record['operation_id'],record['generation'],record,worker)
 
     def _storage_observation(self,ctx,record,action,core,recovery=False):
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
@@ -922,7 +981,7 @@ class NativeApply:
         if (owner.get('evidence') or {}).get('storage_lifecycle')!=record['storage_lifecycle']:raise GitFailure('Storage observation owner changed')
         attempt=self._storage_latest(record,('recovery_' if recovery else '')+action)
         attempt['post_observation']=dict(core=core,jobs='settled',at=datetime.now(timezone.utc).isoformat())
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+        self._persist(ctx, record['operation_id'],record['generation'],record,worker)
 
     def _storage_action(self,ctx,record,action,check,recovery=False,command_id=None):
         slot=('recovery_' if recovery else '')+action
@@ -952,6 +1011,7 @@ class NativeApply:
             try:self._storage_outcome(ctx,record,slot,'never_sent',recovery=recovery)
             except Exception:pass
             raise
+        self._begin_encrypted_effect(ctx, record, recovery)
         try:(ctx.native_storage_stop if action=='stop' else ctx.native_storage_start)()
         except supervisor.CoreLifecycleReturnedError as error:
             self._storage_outcome(ctx,record,slot,'returned_error',error.status,recovery);raise
@@ -1189,7 +1249,9 @@ class NativeApply:
                 if self._capture(record['paths'])!=current:raise GitFailure('Selected input changed after readiness observation')
                 self._expect_parents({path:value for path,value in parents.items() if value is not None})
             self._core_boundary(ctx,record,'running',check=prewrite_readback)
-        self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT) if review['patch'] else None
+        if review['patch']:
+            self._begin_encrypted_effect(ctx, record)
+            self.w.git._raw(('-C',str(self.w.git.root),'apply','--binary','-'),input_bytes=review['patch'],patch_io_limit=PATCH_STREAM_LIMIT)
         applied_inputs=self._capture(record['paths'])
         for path, candidate in record.get('candidate_inputs', {}).items():
             if applied_inputs[path] is None or hashlib.sha256(applied_inputs[path]['raw']).hexdigest() != candidate['sha256']:
@@ -1202,7 +1264,7 @@ class NativeApply:
             if row['deletion']:continue
             attrs=({key:(int(row['target'][key],8) if key=='mode' else row['target'][key]) for key in ('uid','gid','mode')} if row['creation'] else {key:original[key] for key in ('uid','gid','mode')})
             if payload['metadata_ack']:attrs.update({key:change['after'] for key,change in row['changes'].items()})
-            known_files[row['path']]=self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=applied_inputs[row['path']])
+            known_files[row['path']]=self._attrs(row['path'],attrs,lambda:self._guard(ctx,record),expected=applied_inputs[row['path']], before_effect=lambda:self._begin_encrypted_effect(ctx,record))
             self._guard(ctx,record)
         if record.get('selected_directories'):
             known=self._capture(record['paths'])
@@ -1245,7 +1307,7 @@ class NativeApply:
     def _raw_install_intent(self,ctx,record,path,value,identity,recovery):
         worker=record.get('recovery_generation',record['generation']) if recovery else record['generation']
         record.setdefault('pending_installs',{})[path]=dict(operation_id=record['operation_id'],phase=record['phase'],state=value,identity=identity)
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+        self._persist(ctx, record['operation_id'],record['generation'],record,worker)
 
     def _install_raw(self,ctx,record,path,raw,attrs,parents,expected,recovery=False):
         """One owned raw installer for Restore and explicit rollback."""
@@ -1264,11 +1326,14 @@ class NativeApply:
         with directory_at(self.w.git.root,parent) as directory:
             if raw is None:
                 guard();self._expect_file(path,expected)
-                if expected is not None:os.unlink(leaf,dir_fd=directory)
+                if expected is not None:
+                    self._begin_encrypted_effect(ctx, record, recovery)
+                    os.unlink(leaf,dir_fd=directory)
                 self._advance_file(path,None)
                 return None
             name=('.ha-ops-apply-'+secrets.token_hex(12)).encode();temporary_identity=None
             if record.get('storage'):guard();self._expect_file(path,expected)
+            self._begin_encrypted_effect(ctx, record, recovery)
             fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
             try:
                 with os.fdopen(fd,'wb',buffering=0 if record.get('storage') else -1) as output:
@@ -1285,7 +1350,7 @@ class NativeApply:
                             raise GitFailure('Owned storage temporary changed; Snapshot and unknown entry retained')
                     if record.get('storage'):
                         record.setdefault('storage_forward_temps',{})[path]=dict(name=name.decode(),identity=temporary_identity,attrs=temporary_attrs,sha256=hashlib.sha256(raw).hexdigest())
-                        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']) if recovery else record['generation'])
+                        self._persist(ctx, record['operation_id'],record['generation'],record,record.get('recovery_generation',record['generation']) if recovery else record['generation'])
                         temporary_guard(0)
                     output.write(raw);output.flush()
                     if recovery and record.get('app_service'):
@@ -1423,7 +1488,7 @@ class NativeApply:
         self._finish(ctx,record,'Exact Restore validated')
         return dict(message='Exact Restore validated',applied=True,write_policy='restore',target_commit=review['target_commit'])
 
-    def _attrs(self,path,value,guard=lambda:None,expected=None):
+    def _attrs(self,path,value,guard=lambda:None,expected=None,before_effect=lambda:None):
         parent,_,leaf=path_bytes(path).rpartition(b'/')
         if expected is None:expected=self._capture([path])[path]
         with directory_at(self.w.git.root,parent) as directory:
@@ -1433,7 +1498,7 @@ class NativeApply:
                     guard();self._expect_file(path,expected)
                     info=os.fstat(fd)
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or [info.st_dev,info.st_ino]!=expected['identity']:raise GitFailure('Unsafe/changed attribute descriptor')
-                check();os.fchown(fd,value['uid'],value['gid'])
+                check();before_effect();os.fchown(fd,value['uid'],value['gid'])
                 info=os.fstat(fd);expected=dict(expected,uid=info.st_uid,gid=info.st_gid,mode=stat.S_IMODE(info.st_mode))
                 self._advance_file(path,expected)
                 check();os.fchmod(fd,value['mode'])
@@ -1472,7 +1537,7 @@ class NativeApply:
             if entry is None:
                 before[path]=None
                 continue
-            raw=self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT);self._guard(ctx,record,True)
+            raw=self._preimage(ctx, record, path, entry);self._guard(ctx,record,True)
             before[path]=dict(uid=entry['uid'],gid=entry['gid'],mode=entry['mode'],sha256=hashlib.sha256(raw).hexdigest())
         return before
 
@@ -1628,7 +1693,7 @@ class NativeApply:
         evidence=operation.get('evidence') or {}
         if evidence.get('phase')!=record['phase'] or evidence.get('reboot')!=record.get('reboot'):raise GitFailure('Reboot owner changed before recording response')
         record['reboot'].update(outcome=outcome,http_status=status)
-        ctx.operation_store.update_native_apply_operation(record['operation_id'],record['generation'],record,worker)
+        self._persist(ctx, record['operation_id'],record['generation'],record,worker)
 
     def verify(self,ctx,operation_id,command_id=None):
         record=self._recovery(ctx,operation_id);self._lifecycle_recovery_guard(ctx,record)
@@ -1751,7 +1816,7 @@ class NativeApply:
             for path,entry in record['manifest'].items():
                 if current[path]==before[path]:continue
                 self._guard(ctx,record,True)
-                raw=None if entry is None else self.w.git._raw(('cat-file','blob',entry['blob']),blob_io_limit=BLOB_LIMIT)
+                raw=None if entry is None else self._preimage(ctx, record, path, entry)
                 observed=self._install_raw(ctx,record,path,raw,entry,parents,captured[path],True)
                 captured[path]=observed
                 record.setdefault('restored_files',{})[path]=None if observed is None else observed['identity']

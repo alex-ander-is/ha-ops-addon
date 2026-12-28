@@ -16,7 +16,8 @@ def _path(value, kind):
         path = path_bytes(value)
     except (InvalidPath, TypeError, UnicodeError) as error:
         raise InvalidMetadata('Canonical filesystem path required') from error
-    reason = refusal(path)
+    # Parsing numeric metadata grants no content or live-path authority.
+    reason = None if kind == 'file' and path == b'homeassistant/.storage/core.config_entries' else refusal(path)
     if reason:
         raise InvalidMetadata(reason)
     minimum = 1 if path.startswith(b'homeassistant') else 2

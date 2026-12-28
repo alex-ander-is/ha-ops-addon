@@ -705,7 +705,7 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("highlightedDiffLines(pendingDiff)", script)
         self.assertNotIn("<ul><li>${removedText}</li></ul>", script)
         self.assertIn("const pending = Boolean(this.state.deleted_devices_pending_confirmation);", script)
-        self.assertIn("const controlsBlocked = blocked || pending || this.directMode;", script)
+        self.assertIn("const controlsBlocked = blocked || pending || this.directMode || this.encryptionBusy;", script)
         for command in ("disk_usage", "docker_build_cache_prune"):
             self.assertIn(f'this.actionButton("{command}"', script)
 
@@ -2033,7 +2033,7 @@ class ServerTests(unittest.TestCase):
             projection = self.client_state(server)
             self.assertTrue(projection["deleted_devices_pending_confirmation"])
             source = (ROOT / "frontend" / "src" / "ha-ops.js").read_text()
-            self.assertIn('const controlsBlocked = blocked || pending || this.directMode;', source)
+            self.assertIn('const controlsBlocked = blocked || pending || this.directMode || this.encryptionBusy;', source)
             for action in ("disk_usage", "docker_build_cache_prune", "deleted_devices_preview"):
                 self.assertIn(f'this.actionButton("{action}"', source)
 

@@ -13,6 +13,7 @@ from native_metadata import Manifest, Record, _parents
 from native_paths import refusal, path_bytes, directory_at
 from native_preview import _observe, _identity
 from native_scope import Selection, SELECTION_KEY
+from native_encryption import POLICY_KEY, CIPHERTEXT_LIMIT, logical_patch
 
 PERMISSIONS = '.ha-ops/permissions.json'
 MAX_REVIEW = PATCH_RESULT_LIMIT
@@ -114,12 +115,36 @@ class NativeSave:
         if live != live_before:
             raise GitFailure("Selected input changed across displayed Save evidence")
         expected = dict(tree)
+        stored_content = {}
+        encrypted_policy = w.encryption.policy(source, tree)
         for row in files:
             path = row['path']; key = path.encode()
+            if key in tree:
+                w.encryption.read(source, path, tree)
             if row['metadata']['deleted']:
                 expected.pop(key, None)
                 continue
-            if path in candidate_values:
+            transformed = (path in encrypted_policy.files or w.encryption.changed(source, path, tree)
+                           or path == 'homeassistant/.storage/core.config_entries')
+            if transformed:
+                from native_candidate import syntax
+                raw = candidate_values[path]['raw'] if path in candidate_values else w._read_bounded_file(g.root, key, False, FILE_CONTENT_LIMIT)
+                try:
+                    text = raw.decode('utf8', 'strict')
+                    if '\0' in text:
+                        raise GitFailure('Encrypted Commit requires native text bytes')
+                    if path.endswith(('.yaml', '.yml', '.json')) or path.startswith('homeassistant/.storage/'):
+                        syntax(path, text)
+                except UnicodeError:
+                    raise GitFailure('Encrypted Commit requires lossless native UTF-8') from None
+                stored_content[path] = w.encryption.materialize(source, path, raw, tree)
+                oid = g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=stored_content[path], ciphertext_io_limit=CIPHERTEXT_LIMIT).strip()
+                before = w.encryption.read(source, path, tree)
+                row['patch'] = logical_patch(w, path, before, raw).decode('utf8')
+                row['encryption'] = dict(encrypted=w.encryption.intended(source, path, tree) is not None,
+                                         pending=w.encryption.changed(source, path, tree))
+                row.pop('intraline', None)
+            elif path in candidate_values:
                 candidate = candidate_values[path]
                 oid = g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=candidate['raw']).strip()
                 row['patch'] = patch(w, path, candidate['snapshot']['G'].encode(), candidate['raw'], int(tree[key][0], 8) if key in tree else int(row['metadata']['after']['mode'], 8), before_exists=candidate['snapshot']['G_exists']).decode('utf8')
@@ -133,13 +158,17 @@ class NativeSave:
             matches = re.findall(r'^(?:new file mode|new mode) (100[0-7]{3})$', row['patch'], re.M)
             if matches:
                 mode = matches[-1].encode()
+            if transformed:
+                observes_mode = g._raw(('config', '--get', 'core.filemode'), allowed_returncodes=(0, 1)).strip() != b'false'
+                if observes_mode or key not in tree:
+                    mode = b'100755' if int(row['metadata']['after']['mode'], 8) & stat.S_IXUSR else b'100644'
             if (key not in tree and mode == b'100755'
                     and g._raw(('config', '--get', 'core.filemode'), allowed_returncodes=(0, 1)).strip() == b'false'):
                 raise GitFailure('New executable mode cannot be staged under core.filemode=false; Save withheld during review')
             # A new-file no-index patch may not share add's normalization. Do not
             # publish a normalized blob that the displayed raw patch did not show.
             hashes = re.findall(r'^index [0-9a-f]{40}\.\.([0-9a-f]{40})(?: |$)', row['patch'], re.M)
-            if path not in candidate_values and (hashes and hashes[-1].encode() != oid
+            if not transformed and path not in candidate_values and (hashes and hashes[-1].encode() != oid
                     or not hashes and (key not in tree or oid != tree[key][1])):
                 raise GitFailure('Git normalization/input differs from displayed patch; Save withheld')
             expected[key] = mode, oid
@@ -200,6 +229,14 @@ class NativeSave:
         preserved, included = compose(False), compose(True)
         if included is None:
             raise GitFailure('Required parent metadata unavailable; Save withheld')
+        protected = bool(stored_content) or any(path in encrypted_policy.files for path in selected)
+        for path in exclusions:
+            if path.decode() in encrypted_policy.files:
+                w.encryption.read(source, path, tree)
+                protected = True
+        if protected:
+            w.encryption.require()
+        encryption_control = w.encryption.control(source, selected, exclusions + [row['path'].encode() for row in files if row['metadata']['deleted']], tree)
         scope_raw = w._read_file(w.data, b'selection.json')
         public = dict(source=source, branch=prepared['branch'], subject=subject.strip(), files=files,
                       selected_directories=list(directories.values()), parent_changes=[row for row in changes if row['path'] not in directories], parent_required=bool(missing), scope_changed=scope_raw != previous_scope_raw,
@@ -211,7 +248,8 @@ class NativeSave:
         if len(json.dumps(public).encode()) > MAX_REVIEW:
             raise GitFailure('Save review limit exceeded; select fewer files or a smaller change')
         bound = dict(public=public, prepared=prepared, scope=scope_raw, live=live, directories=directories,
-                     index=digest(w._index()), version=version)
+                     index=digest(w._index()), version=version, encryption_control=encryption_control.decode() if encryption_control else None,
+                     encryption_binding=(w.encryption.session, w.encryption.generation), expected_content={path: digest(raw) for path, raw in stored_content.items()})
         signature = digest(json.dumps(bound, sort_keys=True, default=lambda v: v.decode() if isinstance(v, bytes) else v).encode())
         if w.selected_directories(selected, list(directories)) != directories:raise GitFailure('Directory changed during Save review')
         if self._live(selected) != live:
@@ -223,7 +261,7 @@ class NativeSave:
             if w.display_binding(options, generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         return dict(public=public, signature=signature, selected=selected, selected_directories=list(directories), directories=directories, subject=subject.strip(),
-                    scope=scope_raw, permissions=(preserved, included), expected=expected, source_tree=tree,
+                    scope=scope_raw, encryption_control=encryption_control, stored_content=stored_content, protected=protected, encryption_binding=(w.encryption.session, w.encryption.generation), permissions=(preserved, included), expected=expected, source_tree=tree,
                     prepared=prepared, live=live, generation=generation, version=version, candidates=candidates, candidate_values=candidate_values, display=display)
 
     def review(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None):
@@ -240,6 +278,8 @@ class NativeSave:
         return dict(record['public'], review_id=record['nonce'])
 
     def _owner(self, ctx, evidence, recovery=False):
+        if evidence.get('encrypted') and not recovery and not evidence.get('publication_issued'):
+            self.workflow.encryption.fresh()
         return ctx.operation_store.native_save_ownership(evidence['operation_id'], evidence['generation'],
                                                         None if recovery else evidence['generation'])
 
@@ -373,10 +413,12 @@ class NativeSave:
             raise GitFailure('Selected input changed before Save')
         w, g = self.workflow, self.workflow.git
         controls = {SELECTION_KEY: record['scope'], PERMISSIONS: record['permissions'][int(payload['parents_ack'])]}
+        if record.get('encryption_control') is not None:
+            controls[POLICY_KEY] = record['encryption_control']
         expected = dict(record['expected'])
         for path, raw in controls.items():
             expected[path.encode()] = b'100644', g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=raw).strip()
-        evidence = dict(kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
+        evidence = dict(encrypted=record['protected'], kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
                         remote=record['prepared']['remote'], branch=record['prepared']['branch'], skip=record['prepared']['skip'],
                         generation=generation, expected=[[base64.b64encode(path).decode(),
                             list(expected[path][i].decode() for i in (0, 1)) if path in expected else None]
@@ -391,6 +433,19 @@ class NativeSave:
                 self._owner(ctx, evidence)
                 if row['metadata']['deleted']:
                     g._raw(('update-index', '--force-remove', '--', row['path']))
+                elif row['path'] in record.get('stored_content', {}):
+                    w.encryption.require()
+                    if (w.encryption.session, w.encryption.generation) != record['encryption_binding']:
+                        raise GitFailure('Encrypted Commit authority changed')
+                    raw = record['stored_content'][row['path']]
+                    self._owner(ctx, evidence)
+                    oid = g._raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=raw, ciphertext_io_limit=CIPHERTEXT_LIMIT).strip()
+                    self._owner(ctx, evidence)
+                    w.encryption.require()
+                    if oid != expected[row['path'].encode()][1] or self._index_entries(record['prepared']['skip']) != staged_expected:
+                        raise GitFailure('Encrypted Commit input/index changed')
+                    mode = expected[row['path'].encode()][0].decode()
+                    g._raw(('update-index', '--add', '--cacheinfo', mode + ',' + oid.decode() + ',' + row['path']))
                 elif row['path'] in record.get('candidate_values', {}):
                     candidate = record['candidate_values'][row['path']]
                     if self._index_entries(record['prepared']['skip']) != staged_expected:
@@ -430,6 +485,16 @@ class NativeSave:
                 raise GitFailure('Staged tree differs from exact reviewed paths/controls')
             options_diff = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--binary', '--full-index', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/')
             for row in review['files']:
+                if row['metadata']['deleted'] and row['path'] in w.encryption.policy(review['source'], record['source_tree']).files:
+                    w.encryption.require()
+                    if row['path'].encode() in expected:
+                        raise GitFailure('Selected encrypted deletion remains in the staged tree')
+                    continue
+                if row['path'] in record.get('stored_content', {}):
+                    w.encryption.require()
+                    if g._raw(('cat-file', 'blob', expected[row['path'].encode()][1].decode()), ciphertext_io_limit=CIPHERTEXT_LIMIT) != record['stored_content'][row['path']]:
+                        raise GitFailure('Encrypted staged object differs from reviewed content')
+                    continue
                 patch = g._raw(('diff', '--cached') + options_diff + (review['source'], '--', row['path']), patch_io_limit=PATCH_STREAM_LIMIT).decode('utf-8', 'replace')
                 if patch != row['patch']:
                     raise GitFailure('Staged patch differs from displayed review; Save withheld')
@@ -468,7 +533,16 @@ class NativeSave:
                     self._expect_directory_witnesses(record)
                     self._owner(ctx, evidence)
                     pushing = True
-                g.publish_child(remote, branch, review['source'], commit, transport, identity)
+                if evidence.get('encrypted'):
+                    pushing = False
+                    def before_push():
+                        nonlocal pushing
+                        self._owner(ctx, evidence)
+                        evidence['publication_issued'] = True
+                        pushing = True
+                    g.publish_child(remote, branch, review['source'], commit, transport, identity, before_push=before_push)
+                else:
+                    g.publish_child(remote, branch, review['source'], commit, transport, identity)
                 self.checkpoint('published')
                 self._bound_route(record['prepared'], remote, branch)
                 if g.remote_tip(remote, branch, transport, identity) != commit:

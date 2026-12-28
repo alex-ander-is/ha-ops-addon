@@ -936,6 +936,17 @@ POST_ENDPOINTS = ("/__dev_harness__/cm6-scenario", "/__dev_harness__/cm6-review"
 )
 
 
+def encrypted_http_route(target, method):
+    """Classify only accepted endpoint paths, never query parameter values."""
+    path = urlparse(target).path
+    endpoints = GET_ENDPOINTS if method == 'GET' else POST_ENDPOINTS if method == 'POST' else ()
+    route = ingress_route(path, *endpoints)
+    if route in endpoints and route.startswith('/native-'):
+        return 'native'
+    import encryption_web
+    return 'encryption' if encryption_web.action_route(path) else None
+
+
 def ws_state_frames(ctx, base_revision=None):
     snapshot = _snapshot_payload(ctx)
     state = snapshot.get("state", {})
@@ -1007,6 +1018,14 @@ def create_handler(ctx):
             self.wfile.write(content.encode("utf-8"))
 
         def send_json(self, payload, status=200):
+            encryption = (getattr(getattr(ctx, 'native_workflow', None), 'encryption', None)
+                          if encrypted_http_route(self.path, getattr(self, 'command', None)) == 'native' else None)
+            if encryption is not None and encryption.session is not None:
+                try:
+                    ctx.native_workflow.encryption.fresh()
+                except RuntimeError:
+                    payload, status = dict(ok=False, message='Encrypted view authorization expired; reopen Home Assistant.'), 403
+                    ctx.native_workflow.encryption.expire_view(ctx.native_workflow.encryption.session)
             command_id = getattr(self, "active_command_id", None)
             if command_id and not getattr(self, "command_scheduled", False) and isinstance(payload, dict):
                 ctx.update_command(
@@ -1017,6 +1036,7 @@ def create_handler(ctx):
                 self.active_command_id = None
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store, no-cache")
             self.end_headers()
             self.wfile.write(json.dumps(payload).encode("utf-8"))
 
@@ -1080,6 +1100,17 @@ def create_handler(ctx):
             return False
 
         def do_GET(self):
+            import encryption_web
+            if encryption_web.probe(self, ctx):
+                return
+            if encrypted_http_route(self.path, 'GET'):
+                with encryption_web.scope(self, ctx):
+                    if encryption_web.request(self, ctx):
+                        return
+                    return self._get()
+            return self._get()
+
+        def _get(self):
             if direct_access.ingress_request(self, ctx): return
             parsed = urlparse(self.path)
             route = ingress_route(parsed.path, *GET_ENDPOINTS, "/diff-get", "/conflict-diff-get", "/internal-ids-diff-get")
@@ -1205,7 +1236,12 @@ def create_handler(ctx):
                             write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": str(exc)})
                             continue
                         command = payload.get("command") or payload.get("type")
-                        result = dispatch_command(ctx, command, payload)
+                        if isinstance(command, str) and command.startswith('native_'):
+                            import encryption_web
+                            with encryption_web.scope(self, ctx):
+                                result = dispatch_command(ctx, command, payload)
+                        else:
+                            result = dispatch_command(ctx, command, payload)
                         write_ws_frame(
                             self.wfile,
                             {
@@ -1246,6 +1282,15 @@ def create_handler(ctx):
             self.send_html(render_page(ctx))
 
         def do_POST(self):
+            import encryption_web
+            if encrypted_http_route(self.path, 'POST'):
+                with encryption_web.scope(self, ctx):
+                    if encryption_web.request(self, ctx):
+                        return
+                    return self._post()
+            return self._post()
+
+        def _post(self):
             if direct_access.ingress_request(self, ctx): return
             self._force_json = True
             parsed = urlparse(self.path)

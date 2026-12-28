@@ -21,6 +21,10 @@ def path_bytes(value):
 
 
 def refusal(path):
+    if path == b'homeassistant/.storage/core.config_entries':
+        from native_encryption import admitted
+        if admitted():
+            return None
     parts = path.split(b'/')
     if parts[0] == b'addons':
         return 'Legacy addons layout: review the actual addon_configs mount mapping explicitly'

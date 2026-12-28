@@ -28,6 +28,8 @@ def main(ctx=None):
         if not native_transition.startup(ctx):
             ctx.work_dir.mkdir(parents=True, exist_ok=True)
             ctx.repair_startup_state()
+        from native_encryption import cleanup_scratch
+        cleanup_scratch(ctx.native_workflow.data)
         direct_access.start(ctx)
         ctx.log_state_summary("Startup state")
         httpd = ThreadingHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))

@@ -1,4 +1,70 @@
 {
+  "age": {
+    "archive_authentication": "Exact pinned official SHA256 before archive parsing or extraction",
+    "format": "age-v1",
+    "lock": "runtime-age.lock",
+    "platform_proof": "docs/encrypted-files-runtime-proof.json",
+    "platforms": {
+      "aarch64": {
+        "archive_sha256": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436",
+        "binary_bytes": 10404607,
+        "boundary": "Pinned base image, production runtime installer, installed CLI functional checks; aarch64 native and amd64 emulated. Product integration is qualified separately.",
+        "execution": "native",
+        "exit_code": 0,
+        "image_cost": {
+          "baseline_bytes": 46171469,
+          "baseline_id": "sha256:f739ffb28623d46ea85efec0978280f13d7b80e76f732e3c01c482d08892b117",
+          "candidate_bytes": 52241204,
+          "candidate_id": "sha256:b642cdf66f1795447d89c19f53b23445cb10d3250a59fb8fbaeb17f5fad2ba84",
+          "incremental_image_bytes": 6069735,
+          "method": "same Buildx and same base index pin, old HEAD runtime packaging vs fixed new installer snapshot"
+        },
+        "installed_runtime": {
+          "architecture": "arm64",
+          "base_bytes": 17864336,
+          "boundary": "production runtime installer and actual installed CLI, runtime-only snapshot",
+          "functional_exit_code": 0,
+          "image_bytes": 52240404,
+          "image_id": "sha256:609e1c092712aa1b4e9dc39bd6aa3d09d2c88a007bd1272345250cd87444a1f0",
+          "runtime_delta_bytes": 34376068
+        },
+        "maximum_rss_kib": [
+          4992,
+          4864
+        ]
+      },
+      "amd64": {
+        "archive_sha256": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+        "binary_bytes": 11071869,
+        "boundary": "Pinned base image, production runtime installer, installed CLI functional checks; aarch64 native and amd64 emulated. Product integration is qualified separately.",
+        "execution": "emulated in existing Colima",
+        "exit_code": 0,
+        "image_cost": {
+          "baseline_bytes": 45872023,
+          "baseline_id": "sha256:19f42f29a08f156e79756d951cc3b2c2ca5165cfeee2db771b5f45a798dc4195",
+          "candidate_bytes": 52470977,
+          "candidate_id": "sha256:0b72697a7a6214e83355259287d84a43d33af44f3580918f4693e09b56cd9f54",
+          "incremental_image_bytes": 6598954,
+          "method": "same baseline commit packaging vs fixed new installer snapshot, Buildx exact same index pin"
+        },
+        "installed_runtime": {
+          "architecture": "amd64",
+          "base_bytes": 17844198,
+          "boundary": "production runtime installer and actual installed CLI, runtime-only snapshot, amd64 emulated",
+          "functional_exit_code": 0,
+          "image_bytes": 52470977,
+          "image_id": "sha256:0b72697a7a6214e83355259287d84a43d33af44f3580918f4693e09b56cd9f54",
+          "runtime_delta_bytes": 34626779
+        },
+        "maximum_rss_kib": [
+          25608,
+          25868
+        ]
+      }
+    },
+    "sigsum_verified": false,
+    "version": "1.4.0"
+  },
   "apk_locks": {
     "aarch64": "runtime-apk-aarch64.lock",
     "amd64": "runtime-apk-amd64.lock"

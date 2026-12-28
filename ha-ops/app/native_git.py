@@ -86,11 +86,18 @@ class NativeGit:
             argv.extend(('-c', option))
         return argv + list(command)
 
-    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None, discovery_ceiling=None, patch_io_limit=None):
+    def _raw(self, command, framed=True, allowed_returncodes=(0,), input_bytes=None, ssh_auth=None, blob_io_limit=None, discovery_ceiling=None, patch_io_limit=None, ciphertext_io_limit=None):
         """Drain both bounded streams and reap only this command's process group."""
-        blob_input = tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
+        maximum_blob_limit = FILE_CONTENT_LIMIT
+        if ciphertext_io_limit is not None:
+            if blob_io_limit is not None:
+                raise GitFailure('Exclusive bounded ciphertext blob command required')
+            maximum_blob_limit += 128 * 1024
+            blob_io_limit = ciphertext_io_limit
+        blob_input = (tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
+                      or ciphertext_io_limit is not None and tuple(command) == ('hash-object', '--stdin', '--no-filters'))
         blob_output = len(command) == 3 and tuple(command[:2]) == ('cat-file', 'blob') and isinstance(command[2], str) and re.fullmatch('[0-9a-f]{40}', command[2])
-        if blob_io_limit is not None and (type(blob_io_limit) is not int or not 0 < blob_io_limit <= 8*1024*1024 or not (blob_input or blob_output)):
+        if blob_io_limit is not None and (type(blob_io_limit) is not int or not 0 < blob_io_limit <= maximum_blob_limit or not (blob_input or blob_output)):
             raise GitFailure('Trusted bounded raw snapshot blob command required')
         patch_input = False
         patch_output = False
@@ -101,13 +108,32 @@ class NativeGit:
             if framed and parts[:2] == ('-C', str(self.root)):
                 parts = parts[2:]
             elif not framed:
-                # Only the existing owned storage projection may be unframed.
-                if not (len(parts) == 5 and parts[0] == '-C' and Path(parts[1]).is_absolute()
-                        and parts[2:] == ('apply', '--binary', '-') and discovery_ceiling is not None
-                        and Path(parts[1]).parent == Path(discovery_ceiling) == self.git_dir.parent
-                        and Path(parts[1]).name.startswith('storage-candidate-')):
-                    raise GitFailure('Trusted bounded patch command required')
-                parts = parts[2:]
+                logical_options = PATCH_DIFF_OPTIONS[:-2] + ('--src-prefix=', '--dst-prefix=')
+                logical_prefix = ('diff', '--no-index') + logical_options + ('--',)
+                logical = (len(parts) == len(logical_prefix) + 4 and parts[0] == '-C'
+                           and Path(parts[1]).parent == self.git_dir.parent / 'encryption-tmp'
+                           and Path(parts[1]).name.startswith('operation-')
+                           and parts[2:2 + len(logical_prefix)] == logical_prefix)
+                if logical:
+                    with directory_at(parts[1]) as scratch:
+                        info = os.fstat(scratch)
+                        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                            raise GitFailure('Private logical diff scratch required')
+                    for side, operand in zip(('a', 'b'), parts[-2:]):
+                        if operand == '/dev/null':
+                            continue
+                        if not operand.startswith(side + '/') or refusal(path_bytes(operand[2:])):
+                            raise GitFailure('Exact logical diff operands required')
+                    patch_output = True
+                    parts = ()
+                else:
+                    # Only the existing owned storage projection may be unframed.
+                    if not (len(parts) == 5 and parts[0] == '-C' and Path(parts[1]).is_absolute()
+                            and parts[2:] == ('apply', '--binary', '-') and discovery_ceiling is not None
+                            and Path(parts[1]).parent == Path(discovery_ceiling) == self.git_dir.parent
+                            and Path(parts[1]).name.startswith('storage-candidate-')):
+                        raise GitFailure('Trusted bounded patch command required')
+                    parts = parts[2:]
             patch_input = parts in (('apply', '--binary', '-'), ('apply', '--check', '--binary', '-'),
                                     ('apply', '--check', '--binary', '--reverse', '-'),
                                     ('apply', '--numstat', '-z', '--binary', '-'))
@@ -124,7 +150,7 @@ class NativeGit:
                         patch_output = refusal(path_bytes(tail[2])) is None
                     except InvalidPath:
                         patch_output = False
-            if not (patch_input or patch_output) or (not framed and not patch_input):
+            if not (patch_input or patch_output) or (not framed and not (patch_input or patch_output)):
                 raise GitFailure('Trusted bounded patch command required')
         input_limit = patch_io_limit if patch_input else blob_io_limit if blob_io_limit is not None and blob_input else self.output_limit
         stdout_limit = patch_io_limit if patch_output else blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
@@ -398,7 +424,7 @@ class NativeGit:
             raise GitFailure('Expected one exact remote branch value')
         return fields[0].decode()
 
-    def publish_child(self, remote, branch, source, commit, transport='https', ssh_auth=None):
+    def publish_child(self, remote, branch, source, commit, transport='https', ssh_auth=None, before_push=None):
         if any(not isinstance(oid, str) or not re.fullmatch('[0-9a-f]{40}', oid) for oid in (source, commit)):
             raise GitFailure('Full source and commit object IDs required')
         prefix = self._publication_protocol(remote, branch, transport, ssh_auth)
@@ -407,6 +433,8 @@ class NativeGit:
             raise GitFailure('Publication commit must have exactly the reviewed source as sole parent')
         self._raw(('merge-base', '--is-ancestor', source, commit))
         ref = 'refs/heads/' + branch
+        if before_push is not None:
+            before_push()
         try:
             return self._raw(prefix + ('push', '--porcelain', '--no-tags', '--recurse-submodules=no',
                              '--force-with-lease=' + ref + ':' + source, '--', remote, commit + ':' + ref),

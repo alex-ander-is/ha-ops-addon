@@ -1117,7 +1117,7 @@ def enrich_deleted_device_rows_from_history(rows, devices, history_context):
         if any(not re.fullmatch('[0-9a-f]{40}',commit) for commit in commits):raise RuntimeError('Invalid native history framing')
         fresh()
     except Exception:
-        history_context.update(available=False,reason='Native registry history unavailable or changed; Refresh and retry')
+        history_context.update(available=False,reason='Native registry history locked, unavailable or changed; reopen administrator ingress, import the required key and Refresh')
         return rows
 
     by_id = {str(device.get("id")): device for device in devices if isinstance(device, dict) and device.get("id")}
@@ -1132,11 +1132,12 @@ def enrich_deleted_device_rows_from_history(rows, devices, history_context):
         if row_ids.issubset(recovered):
             break
         try:
-            raw=native_git._raw(('show',commit+':'+registry_path))
+            reader=history_context.get('logical_read')
+            raw=reader(commit,registry_path) if callable(reader) else native_git._raw(('show',commit+':'+registry_path))
             historical_devices=historical_devices_from_snapshot(raw)
             fresh()
         except Exception:
-            history_context.update(available=False,reason='Native registry history unavailable or changed; Refresh and retry')
+            history_context.update(available=False,reason='Native registry history locked, unavailable or changed; reopen administrator ingress, import the required key and Refresh')
             return rows
         historical_by_id = {str(device.get("id")): device for device in historical_devices if device.get("id")}
         historical_by_identifier = {}

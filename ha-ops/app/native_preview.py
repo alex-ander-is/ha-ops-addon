@@ -145,8 +145,9 @@ def parse_porcelain(output):
 
 
 class NativePreview:
-    def __init__(self, git):
+    def __init__(self, git, workflow=None):
         self.git = git
+        self.workflow = workflow
 
     def _source_entry(self, source, path):
         records = _records(self.git._raw(('ls-tree', '-z', '--full-tree', source, '--', os.fsdecode(path))))
@@ -211,6 +212,33 @@ class NativePreview:
 
     def read(self, full_commit, exact_paths, *, reverse=False, summary=False):
         paths = tuple(sorted(set(path_bytes(path) for path in exact_paths)))
+        if self.workflow is not None:
+            encryption = self.workflow.encryption
+            policy = encryption.policy(full_commit)
+            protected = [path for path in paths if path.decode() in policy.files or encryption.changed(full_commit, path)]
+            if protected:
+                from native_encryption import logical_patch, EncryptionFailure
+                ordinary = [path for path in paths if path not in protected]
+                result = NativePreview(self.git).read(full_commit, ordinary, reverse=reverse, summary=summary)
+                patches = list(result.patches)
+                for path in protected:
+                    observed = _observe(self.git.root, path)
+                    entry = self._source_entry(full_commit, path)
+                    self._check_index(path, entry)
+                    try:
+                        logical = encryption.read(full_commit, path)
+                        live = self.workflow._read_bounded_file(self.git.root, path, True, FILE_CONTENT_LIMIT)
+                        changed = logical != live or encryption.changed(full_commit, path)
+                        patch = b'' if summary else logical_patch(self.workflow, path, live if reverse else logical, logical if reverse else live)
+                        patches.append(PreviewPatch(path, patch, None, changed, True, ''))
+                    except EncryptionFailure as error:
+                        if not summary:
+                            raise
+                        patches.append(PreviewPatch(path, b'', None, True, False, str(error)))
+                    self._check_index(path, entry)
+                    if _observe(self.git.root, path) != observed:
+                        raise PreviewFailure('Live path changed during decrypted Preview')
+                return PreviewResult(full_commit, paths, tuple(sorted(patches, key=lambda item: item.path)))
         if not paths:
             return PreviewResult(full_commit, (), ())
         if not isinstance(full_commit, str) or not re.fullmatch('[0-9a-f]{40}', full_commit):

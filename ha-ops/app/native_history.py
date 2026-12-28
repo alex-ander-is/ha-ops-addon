@@ -3,7 +3,6 @@ import hashlib
 import json
 import re
 import secrets
-import tempfile
 import time
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from native_metadata import Manifest, _parents
 from native_paths import path_bytes, refusal
 from native_storage_tree import storage_file_policy
 from native_candidate import syntax
+from native_encryption import CIPHERTEXT_LIMIT, logical_patch, private_scratch
 
 DIFF_OPTIONS = ('--no-ext-diff','--no-textconv','--no-renames','--no-color','--binary','--full-index','--no-relative','--src-prefix=a/','--dst-prefix=b/')
 
@@ -60,8 +60,8 @@ class NativeHistory:
                         blob=tree[path][1]
                         if blob:
                             size=int(self.w.git._raw(('cat-file','-s',blob.decode())).strip())
-                            if size>BLOB_LIMIT:raise GitFailure('Storage history blob exceeds limit')
-                            raw=self.w.git._raw(('cat-file','blob',blob.decode()),blob_io_limit=BLOB_LIMIT)
+                            if size>CIPHERTEXT_LIMIT:raise GitFailure('Storage history blob exceeds limit')
+                            raw=self.w.git._raw(('cat-file','blob',blob.decode()),ciphertext_io_limit=CIPHERTEXT_LIMIT)
                         else:raw=self.w._read_bounded_file(self.w.git.root,path,False,BLOB_LIMIT)
                         storage_file_policy(text,raw[:16])
                 result.add(text)
@@ -92,8 +92,20 @@ class NativeHistory:
         tree=self.w._tree(commit);old=self.w._tree(parents[0].decode()) if parents else {}
         paths=self._safe([old,tree]);patch=b''
         if paths:
-            args=('diff',)+DIFF_OPTIONS+(parents[0].decode(),commit,'--') if parents else ('diff-tree','--root','--no-commit-id','-p')+DIFF_OPTIONS+(commit,'--')
-            patch=self.w.git._raw(args+tuple(paths))
+            encrypted = self.w.encryption.policy(commit, tree).files
+            previous_policy = self.w.encryption.policy(parents[0].decode(), old).files if parents else {}
+            if encrypted or previous_policy:
+                patches = []
+                for path in paths:
+                    before = self.w.encryption.read(parents[0].decode(), path, old) if parents else None
+                    after = self.w.encryption.read(commit, path, tree)
+                    patches.append(logical_patch(self.w, path, before, after))
+                    if sum(map(len, patches)) > 4 * 1024 * 1024:
+                        raise GitFailure('Decrypted historical diff exceeds its response budget')
+                patch = b''.join(patches)
+            else:
+                args=('diff',)+DIFF_OPTIONS+(parents[0].decode(),commit,'--') if parents else ('diff-tree','--root','--no-commit-id','-p')+DIFF_OPTIONS+(commit,'--')
+                patch=self.w.git._raw(args+tuple(paths))
         # Restore candidates include current safe live paths and source entries.
         live={path.encode():(b'100644',b'') for path in self.w.scope.inventory(self.w.scope.load(),max_entries=10000).paths}
         candidates=[path for path in self._safe([tree,self.w._tree(fence['prepared']['source']),live]) if path.startswith('homeassistant/')]
@@ -113,15 +125,19 @@ class NativeHistory:
         current=a._capture(selected);parents=a._parent_states(p.decode() for p in parent_names)
         targets={};attributes=[];parent_targets={};total=0;patches=[]
         def public(r):return dict(uid=r.uid,gid=r.gid,mode=format(r.mode,'04o'),kind=r.kind) if r else None
-        with tempfile.TemporaryDirectory(prefix='ha-ops-restore-diff-') as scratch:
+        with private_scratch(self.w.data) as scratch:
+            scratch = str(scratch)
             for path in sorted(selected):
                 raw=path_bytes(path);target=None;entry=metadata.get(raw)
                 if raw in tree:
                     if tree[raw][0] not in (b'100644',b'100755') or entry is None or entry.kind!='file':raise GitFailure('Exact historical file metadata unavailable')
-                    size=int(self.w.git._raw(('cat-file','-s',tree[raw][1].decode())).strip());total+=size
+                    decoded = self.w.encryption.read(commit, path, tree)
+                    size=len(decoded);total+=size
                     if size>BLOB_LIMIT or total>TOTAL_CAPTURE_LIMIT:raise GitFailure('Restore target byte budget exceeded')
-                    if bool(entry.mode & 0o111)!=(tree[raw][0]==b'100755'):raise GitFailure('Historical Git mode and file metadata differ')
-                    target=dict(raw=self.w.git._raw(('cat-file','blob',tree[raw][1].decode()),blob_io_limit=BLOB_LIMIT),uid=entry.uid,gid=entry.gid,mode=entry.mode)
+                    if bool(entry.mode & 0o100)!=(tree[raw][0]==b'100755'):raise GitFailure('Historical Git mode and file metadata differ')
+                    target=dict(raw=decoded,uid=entry.uid,gid=entry.gid,mode=entry.mode)
+                    if path in self.w.encryption.policy(commit, tree).files and path.endswith(('.yaml', '.yml', '.json')):
+                        syntax(path, decoded.decode('utf8', 'strict'))
                     if storage:
                         storage_file_policy(path,target['raw'][:16])
                         try:syntax(path,target['raw'].decode('utf8','strict'))
@@ -136,8 +152,10 @@ class NativeHistory:
                 # Git compares captured raw bytes, bypassing repository attributes.
                 before=Path(scratch)/'a'/path;after=Path(scratch)/'b'/path
                 before.parent.mkdir(parents=True,exist_ok=True);after.parent.mkdir(parents=True,exist_ok=True)
-                if old is not None:before.write_bytes(old['raw'])
-                if target is not None:after.write_bytes(target['raw'])
+                if old is not None:
+                    before.write_bytes(old['raw']); before.chmod(0o600)
+                if target is not None:
+                    after.write_bytes(target['raw']); after.chmod(0o600)
                 patch=self.w.git._raw(('-C',scratch,'diff','--no-index')+DIFF_OPTIONS[:-2]+('--src-prefix=','--dst-prefix=','--',str(before.relative_to(scratch)) if old is not None else '/dev/null',str(after.relative_to(scratch)) if target is not None else '/dev/null'),framed=False,allowed_returncodes=(0,1)) if old is not None or target is not None else b''
                 patches.append(patch)
                 if sum(map(len,patches))>1024*1024:raise GitFailure('Restore raw patch budget exceeded')
@@ -152,7 +170,10 @@ class NativeHistory:
         status,slug,policy=backups.read_only_admission(ctx,options)
         self._fresh(ctx,fence)
         if a._capture(selected)!=current or a._parent_states(parents)!=parents or epoch!=a.epoch:raise GitFailure('Restore inputs changed during review')
-        record=dict(storage=storage,storage_input=a._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,storage_outer_parents={p:v for p,v in parents.items() if not (p=='homeassistant/.storage' or p.startswith('homeassistant/.storage/'))} if storage else None,prepared=fence['prepared'],binding=fence['binding'],scope=fence['scope'].decode(),index=hashlib.sha256(fence['index']).hexdigest(),version=fence['version'],generation=fence['generation'],write_policy='restore',target_commit=commit,paths=sorted(selected),patch=b''.join(patches),targets=targets,review_current=current,review_parents=parents,attributes=attributes,parent_rows=parent_rows,target_bytes=total,file_metadata_required=any(v is not None for v in targets.values()),parent_required=any(r['target'] and (r['creation'] or r['changes']) for r in parent_rows),backup_policy=policy,backup_status=status,service_policy=service_policy,policy_target=policy_target,manifest_path=options.get('manifest_path','ha-ops.json'),nonce=secrets.token_urlsafe(32))
+        protected = self.w.encryption.recovery_policy(fence['prepared']['source'], selected)
+        protected.update(self.w.encryption.recovery_policy(commit, selected, tree))
+        protected = {path: entry for path, entry in protected.items() if path in selected}
+        record=dict(encryption_policy=protected, encryption_binding=[self.w.encryption.session, self.w.encryption.generation], storage=storage,storage_input=a._public_state(current) if storage else None,storage_ids={p:None if v is None else v['identity'] for p,v in current.items()} if storage else None,storage_parents=parents if storage else None,storage_outer_parents={p:v for p,v in parents.items() if not (p=='homeassistant/.storage' or p.startswith('homeassistant/.storage/'))} if storage else None,prepared=fence['prepared'],binding=fence['binding'],scope=fence['scope'].decode(),index=hashlib.sha256(fence['index']).hexdigest(),version=fence['version'],generation=fence['generation'],write_policy='restore',target_commit=commit,paths=sorted(selected),patch=b''.join(patches),targets=targets,review_current=current,review_parents=parents,attributes=attributes,parent_rows=parent_rows,target_bytes=total,file_metadata_required=any(v is not None for v in targets.values()),parent_required=any(r['target'] and (r['creation'] or r['changes']) for r in parent_rows),backup_policy=policy,backup_status=status,service_policy=service_policy,policy_target=policy_target,manifest_path=options.get('manifest_path','ha-ops.json'),nonce=secrets.token_urlsafe(32))
         result=self._bounded(dict(storage=storage,service_policy=service_policy,review_id=record['nonce'],write_policy='restore',source=fence['prepared']['source'],target_commit=commit,paths=record['paths'],patch=record['patch'].decode('utf8','replace'),attributes=attributes,parent_changes=parent_rows,file_metadata_required=record['file_metadata_required'],parent_required=record['parent_required'],backup_status=status,backup_warning=status in {'missing','stale'},backup_unavailable=status=='unavailable',message='Exact historical Restore replaces newer selected edits. Raw Git diff compares captured bytes without normalization. All target file attributes and displayed required parent changes must be approved.'))
         a.reviewed=record
         return result

@@ -43,6 +43,8 @@ done < "$lock"
 # APK's trusted keyring verifies package signatures; no allow-untrusted/network.
 apk add --no-network "$scratch"/apks/*.apk
 pip3 install --no-cache-dir --break-system-packages --no-deps --require-hashes -r /tmp/runtime-pip.lock
+python3 /tmp/runtime-age-install.py "$arch" /tmp/runtime-age.lock
+rm -f /tmp/runtime-age-install.py /tmp/runtime-age.lock
 mkdir -p /usr/share/ha-ops
 apk info -v | sort > /usr/share/ha-ops/apk-installed.txt
 rm -f /tmp/runtime-apk-*.lock /tmp/runtime-pip.lock /tmp/runtime-install.sh

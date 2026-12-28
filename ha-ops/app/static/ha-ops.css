@@ -24,6 +24,16 @@
       --ha-ops-muted-text: #6b7280;
       --ha-ops-muted-border: #d1d5db;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ha-bg: var(--primary-background-color, #111827);
+        --ha-card-bg: var(--card-background-color, #1f2937);
+        --ha-text: var(--primary-text-color, #f3f4f6);
+        --ha-muted: var(--secondary-text-color, #c0c6d0);
+        --ha-border: var(--divider-color, rgba(255, 255, 255, 0.22));
+        --ha-code-bg: var(--secondary-background-color, #172030);
+      }
+    }
     * {
       box-sizing: border-box;
     }

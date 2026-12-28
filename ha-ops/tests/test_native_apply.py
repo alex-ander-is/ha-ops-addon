@@ -194,8 +194,8 @@ def test_approved_metadata_changes_only_displayed_delta_fields(apply_fixture):
         for value in result.values():
             if value:value['uid']+=1
         return result
-    def install(path,attrs,guard=lambda:None,expected=None):
-        guard();observed.append(dict(attrs));os.chmod(root/path,attrs['mode']);guard()
+    def install(path,attrs,guard=lambda:None,expected=None,before_effect=lambda:None):
+        guard();before_effect();observed.append(dict(attrs));os.chmod(root/path,attrs['mode']);guard()
     with mock.patch.object(w.apply,'_capture',changed_unapproved_uid),mock.patch.object(w.apply,'_attrs',install):
         assert _apply(ctx,reviewed,metadata=True)['ok']
     assert observed[0]['uid']==(root/'homeassistant/configuration.yaml').stat().st_uid+1

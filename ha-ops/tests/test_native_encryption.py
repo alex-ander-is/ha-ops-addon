@@ -1,0 +1,600 @@
+"""Synthetic native-encryption admission, key and real Git containment proofs."""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+from native_encryption import (Age, EncryptionFailure, EncryptionPolicy, KeyStore,
+                               public_key_id, request_scope)
+from native_paths import refusal
+from test_native_workflow import workflow, git
+from test_native_save import save_fixture, command, review, save, tip
+
+
+@pytest.fixture
+def age():
+    root = Path(os.environ.get('HAOPS_TEST_AGE_DIR', '/usr/local/bin'))
+    if not (root / 'age').is_file() or not (root / 'age-keygen').is_file():
+        pytest.skip('Pinned age 1.4.0 binaries are required for real native encryption proof')
+    for name in ('age', 'age-keygen'):
+        result = subprocess.run([str(root / name), '--version'], capture_output=True, check=True, timeout=5)
+        assert result.stdout.strip() == b'v1.4.0'
+    return Age(str(root / 'age'), str(root / 'age-keygen'))
+
+
+def new_key(store, age, directory):
+    import uuid
+    path = directory / ('disposable-identity-' + uuid.uuid4().hex)
+    subprocess.run([age.keygen, '-pq=true', '-o', str(path)], capture_output=True, check=True, timeout=5)
+    try:
+        return store.import_key(path.read_bytes(), active=True)
+    finally:
+        path.unlink()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux descriptor-directory generation requires the installed runtime/Lab')
+def test_native_key_generation_uses_descriptor_owned_linux_directory(tmp_path, age):
+    store = KeyStore(tmp_path, age)
+    key = store.create()
+    assert store.public()['active'] == key['key_id']
+
+
+def executable(tmp_path, source):
+    path = tmp_path / 'controlled-age'
+    path.write_text('#!' + sys.executable + '\n' + source)
+    path.chmod(0o700)
+    return str(path)
+
+
+def test_failed_child_never_returns_or_reports_partial_plaintext(tmp_path):
+    path = executable(tmp_path, "import sys\nsys.stdout.buffer.write(b'SYNTHETIC-PRIVATE-CANARY')\nsys.stderr.write('SYNTHETIC-PRIVATE-CANARY')\nsys.exit(1)\n")
+    runner = Age(path, path)
+    with pytest.raises(EncryptionFailure) as failure:
+        runner._run([path])
+    assert 'SYNTHETIC' not in str(failure.value)
+    assert failure.value.stdout == failure.value.stderr == b''
+
+
+def test_child_output_and_deadline_are_bounded(tmp_path):
+    path = executable(tmp_path, "import os\nwhile True: os.write(1, b'X'*65536)\n")
+    with pytest.raises(EncryptionFailure, match='budget'):
+        Age(path, path)._run([path], limit=64)
+    path = executable(tmp_path, "import time\ntime.sleep(10)\n")
+    with pytest.raises(EncryptionFailure, match='timed out'):
+        Age(path, path, timeout=0.1)._run([path])
+
+
+def test_revoked_authority_discards_complete_child_output(tmp_path):
+    path = executable(tmp_path, "print('synthetic')\n")
+    calls = []
+    def guard():
+        calls.append(True)
+        if len(calls) >= 3:
+            raise EncryptionFailure('authority revoked')
+    with pytest.raises(EncryptionFailure, match='revoked'):
+        Age(path, path)._run([path], guard=guard)
+
+
+@pytest.mark.parametrize('raw', [b'{"schema":1,"schema":1,"files":{}}',
+    b'{"schema":true,"files":{}}', b'{"schema":1,"files":{},"extra":0}',
+    b'{"schema":1,"files":{"homeassistant/.storage/auth":{}}}'])
+def test_policy_refuses_ambiguous_or_private_mapping(raw):
+    with pytest.raises(EncryptionFailure):
+        EncryptionPolicy.parse(raw)
+
+
+def test_credential_exception_is_request_scoped():
+    path = b'homeassistant/.storage/core.config_entries'
+    assert refusal(path)
+    with request_scope('synthetic-admin-session', lambda: None):
+        assert refusal(path) is None
+        assert refusal(b'homeassistant/.storage/auth')
+        assert refusal(b'homeassistant/secrets.yaml')
+    assert refusal(path)
+
+
+def test_persistent_key_exact_offline_roundtrip_and_private_file_refusals(tmp_path, age):
+    store = KeyStore(tmp_path, age)
+    key = new_key(store, age, tmp_path)
+    assert store.public()['active'] == key['key_id']
+    raw = b'\xef\xbb\xbf{"synthetic":"complete"}\r\n'
+    encrypted = age.encrypt(raw, key['recipient'])
+    with store.identity(key['key_id']) as identity:
+        assert age.decrypt(encrypted, identity) == raw
+    exported = store.export(key['key_id'])
+    retained = KeyStore(tmp_path, age)
+    assert retained.public()['keys'][key['key_id']] == key['recipient']
+    assert retained.export(key['key_id']) == exported
+    path = retained.directory / (key['key_id'] + '.txt')
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    with pytest.raises(EncryptionFailure, match='Unsafe'):
+        retained.export(key['key_id'])
+
+
+def test_real_wrong_key_truncated_ciphertext_and_malformed_native_bytes(tmp_path, age):
+    store = KeyStore(tmp_path, age)
+    first = new_key(store, age, tmp_path)
+    second = new_key(store, age, tmp_path)
+    malformed = b'{"synthetic": invalid native JSON}'
+    ciphertext = age.encrypt(malformed, first['recipient'])
+    with store.identity(first['key_id']) as identity:
+        assert age.decrypt(ciphertext, identity) == malformed
+        with pytest.raises(EncryptionFailure):
+            age.decrypt(ciphertext[:-8], identity)
+    with store.identity(second['key_id']) as identity:
+        with pytest.raises(EncryptionFailure):
+            age.decrypt(ciphertext, identity)
+
+
+def all_objects(directory):
+    return git(directory, 'cat-file', '--batch-all-objects', '--batch')
+
+
+def protected_fixture(save_fixture, age):
+    ctx, workflow, root, remote = save_fixture
+    workflow.encryption.store = KeyStore(workflow.data.parent, age)
+    key = new_key(workflow.encryption.store, age, workflow.data.parent)
+    path = 'homeassistant/.storage/core.config_entries'
+    (root / path).parent.mkdir(exist_ok=True)
+    raw = json.dumps({'version': 1, 'data': {'entries': [
+        {'entry_id': 'synthetic-one', 'domain': 'fixture', 'data': {
+            'credential': 'SYNTHETIC-TASK17-CANARY-9d137', 'unknown': {'nested': [1, 2, 3]}}},
+        {'entry_id': 'synthetic-two', 'data': {'setting': True}}]}}).encode() + b'\r\n'
+    (root / path).write_bytes(raw)
+    workflow.encryption.intention(tip(remote), path, True)
+    return ctx, workflow, root, remote, key, path, raw
+
+
+def test_selected_encrypted_commit_offline_recovery_and_all_object_containment(save_fixture, age):
+    with request_scope('synthetic-admin-one', lambda: None):
+        ctx, workflow, root, remote, key, path, raw = protected_fixture(save_fixture, age)
+        reviewed = review(ctx, [path])
+        outcome = save(ctx, reviewed)
+        assert outcome['ok'], outcome
+        commit = tip(remote)
+        ciphertext = git(remote, 'show', commit + ':' + path)
+        assert ciphertext.startswith(b'age-encryption.org/v1\n')
+        assert (root / path).read_bytes() == raw
+        policy = json.loads(git(remote, 'show', commit + ':.ha-ops/encryption.json'))
+        assert policy['files'][path]['key_id'] == key['key_id']
+        with workflow.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(ciphertext, identity) == raw
+        assert b'SYNTHETIC-TASK17-CANARY' not in all_objects(workflow.git.git_dir)
+        assert b'SYNTHETIC-TASK17-CANARY' not in all_objects(remote)
+
+
+def test_failed_encrypted_commit_has_no_plaintext_unreachable_objects(save_fixture, age):
+    with request_scope('synthetic-admin-one', lambda: None):
+        ctx, workflow, root, remote, key, path, raw = protected_fixture(save_fixture, age)
+        original = tip(remote)
+        reviewed = review(ctx, [path])
+        def fail(phase):
+            if phase == 'staged':
+                raise RuntimeError('Synthetic interrupted staging')
+        workflow.save.checkpoint = fail
+        outcome = save(ctx, reviewed)
+        assert not outcome['ok']
+        assert tip(remote) == original
+        assert (root / path).read_bytes() == raw
+        assert b'SYNTHETIC-TASK17-CANARY' not in all_objects(workflow.git.git_dir)
+        assert b'SYNTHETIC-TASK17-CANARY' not in all_objects(remote)
+
+
+from test_native_apply import apply_fixture
+
+
+def test_encrypted_native_apply_and_explicit_recovery_keep_git_preimages_encrypted(apply_fixture, age):
+    with request_scope('synthetic-admin-apply', lambda: None):
+        ctx, workflow, root, remote, calls = apply_fixture
+        workflow.encryption.store = KeyStore(workflow.data.parent, age)
+        new_key(workflow.encryption.store, age, workflow.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        desired = b'name: encrypted-target-SYNTHETIC-TARGET-17\n'
+        (root / path).write_bytes(desired)
+        workflow.encryption.intention(tip(remote), path, True)
+        committed = save(ctx, review(ctx, [path]))
+        assert committed['ok'], committed
+        before = b'name: live-SYNTHETIC-PREIMAGE-17\n'
+        (root / path).write_bytes(before)
+        result = command(ctx, 'native_review_apply', {'selected': [path]})
+        assert result['ok'], result
+        ctx.do_core_check = lambda: (_ for _ in ()).throw(RuntimeError('Synthetic validation refusal'))
+        outcome = command(ctx, 'native_apply', dict(review_id=result['native_result']['review_id'], metadata_ack=False, backup_ack=False, parents_ack=False))
+        assert not outcome['ok'], outcome
+        assert (root / path).read_bytes() == desired
+        objects = all_objects(workflow.git.git_dir)
+        assert b'SYNTHETIC-PREIMAGE-17' not in objects
+        assert b'SYNTHETIC-TARGET-17' not in objects
+        operation = ctx.read_state()['active_operation']
+        ctx.do_core_check = lambda: None
+        rolled_back = command(ctx, 'native_rollback_apply', {'operation_id': operation['command_id']})
+        assert rolled_back['ok'], rolled_back
+        assert (root / path).read_bytes() == before
+
+
+from email.message import Message
+from types import SimpleNamespace
+import encryption_web
+
+
+def ingress_handler(session='synthetic-browser-session-one'):
+    headers = Message()
+    for name, value in [('X-Ingress-Path', '/api/hassio_ingress/synthetic_app_token'),
+                        ('X-Remote-User-Id', 'synthetic_admin'), ('X-Remote-User-Groups', 'system-admin, system-users'),
+                        ('Cookie', 'ingress_session=' + session), ('X-Forwarded-Proto', 'http'),
+                        ('X-Forwarded-Host', 'example.invalid')]:
+        headers.add_header(name, value)
+    return SimpleNamespace(headers=headers, client_address=('172.30.32.2', 1234), command='GET')
+
+
+@pytest.mark.parametrize('damage', ['peer', 'duplicate-id', 'duplicate-groups', 'missing-groups', 'nonadmin', 'unknown-user', 'duplicate-cookie', 'missing-cookie', 'wrong-path'])
+def test_ingress_admin_gate_rejects_untrusted_ambiguous_context(damage):
+    handler = ingress_handler()
+    if damage == 'peer':
+        handler.client_address = ('127.0.0.1', 1234)
+    elif damage == 'duplicate-id':
+        handler.headers.add_header('x-remote-user-id', 'synthetic_admin')
+    elif damage == 'duplicate-groups':
+        handler.headers.add_header('x-remote-user-groups', 'system-admin')
+    elif damage == 'missing-groups':
+        del handler.headers['X-Remote-User-Groups']
+    elif damage == 'nonadmin':
+        handler.headers.replace_header('X-Remote-User-Groups', 'system-admins, system-users')
+    elif damage == 'unknown-user':
+        handler.headers.replace_header('X-Remote-User-Id', 'unknown')
+    elif damage == 'duplicate-cookie':
+        handler.headers.replace_header('Cookie', 'ingress_session=synthetic-browser-one; ingress_session=synthetic-browser-two')
+    elif damage == 'missing-cookie':
+        del handler.headers['Cookie']
+    else:
+        handler.headers.replace_header('X-Ingress-Path', '/api/hassio_ingress/other_app_token')
+    with pytest.raises(EncryptionFailure):
+        encryption_web.identity(handler, '/api/hassio_ingress/synthetic_app_token')
+
+
+def test_same_user_browser_sessions_have_distinct_view_authority(save_fixture):
+    ctx, workflow, root, remote = save_fixture
+    ctx.call_supervisor = lambda method, path, timeout: {'data': {'version': '2026.12.0'} if path == '/supervisor/info' else {'ingress_url': '/api/hassio_ingress/synthetic_app_token/'}}
+    one = encryption_web.Capability(ingress_handler(), ctx)
+    two = encryption_web.Capability(ingress_handler('synthetic-browser-session-two'), ctx)
+    assert one.session != two.session
+    with request_scope(one.session, one):
+        displayed = workflow.preview_summary(ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(), 'save')
+    with request_scope(two.session, two):
+        with pytest.raises(RuntimeError, match='stale'):
+            workflow.display_preview(ctx.load_options(), ctx.read_state()['operation_generation'], ctx.addon_version(), displayed['ticket'], 'save')
+
+
+def test_supervisor_session_probe_requires_exact_live_admin_context(save_fixture):
+    ctx, workflow, root, remote = save_fixture
+    ctx.call_supervisor = lambda method, path, timeout: {'data': {'version': '2026.12.4'} if path == '/supervisor/info' else {'ingress_url': '/api/hassio_ingress/synthetic_app_token/'}}
+    capability = encryption_web.Capability(ingress_handler(), ctx)
+    observed = []
+    class Response:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, limit): return self.raw
+    def opening(request, timeout):
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(request.full_url)
+        assert parsed.scheme == 'http' and parsed.netloc == 'supervisor'
+        assert parsed.path == '/ingress/synthetic_app_token/encryption-probe'
+        assert request.get_header('Cookie') == 'ingress_session=synthetic-browser-session-one'
+        assert request.get_header('X-ingress-path') == '/api/hassio_ingress/synthetic_app_token'
+        challenge = parse_qs(parsed.query)['challenge'][0]
+        assert workflow.encryption.probes[challenge] == capability.context
+        observed.append(challenge)
+        response = Response()
+        response.raw = json.dumps({'challenge': challenge, 'administrator': True}).encode()
+        return response
+    with mock.patch.object(encryption_web.urllib.request, 'build_opener', return_value=SimpleNamespace(open=opening)):
+        capability.fresh()
+    assert len(observed) == 1 and workflow.encryption.probes == {}
+    workflow.encryption.session_epochs[capability.session] = 1
+    with pytest.raises(EncryptionFailure, match='expired'):
+        capability.fresh()
+
+
+def test_storage_format_only_pending_warning_cancel_and_unchanged_object_reuse(save_fixture, age):
+    with request_scope('synthetic-admin-modes', lambda: None):
+        ctx, workflow, root, remote = save_fixture
+        workflow.encryption.store = KeyStore(workflow.data.parent, age)
+        new_key(workflow.encryption.store, age, workflow.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        workflow.encryption.intention(tip(remote), path, True)
+        first = save(ctx, review(ctx, [path]))
+        assert first['ok'], first
+        commit = tip(remote)
+        ciphertext = git(remote, 'show', commit + ':' + path)
+        repeated = save(ctx, review(ctx, [path]))
+        assert repeated['ok'], repeated
+        assert tip(remote) == commit
+        assert git(remote, 'show', commit + ':' + path) == ciphertext
+        with pytest.raises(EncryptionFailure, match='Confirm'):
+            workflow.encryption.intention(commit, path, False)
+        assert workflow.encryption.intended(commit, path) is not None
+        workflow.encryption.intention(commit, path, False, confirmed=True)
+        assert git(remote, 'show', commit + ':' + path) == ciphertext
+        disabled = save(ctx, review(ctx, [path]))
+        assert disabled['ok'], disabled
+        assert git(remote, 'show', tip(remote) + ':' + path) == (root / path).read_bytes()
+        assert path not in json.loads(git(remote, 'show', tip(remote) + ':.ha-ops/encryption.json'))['files']
+
+
+def test_history_reads_retained_key_and_refuses_missing_historical_identity(save_fixture, age):
+    with request_scope('synthetic-admin-history', lambda: None):
+        ctx, workflow, root, remote, key, path, raw = protected_fixture(save_fixture, age)
+        first = save(ctx, review(ctx, [path]))
+        assert first['ok'], first
+        historical = tip(remote)
+        new_key(workflow.encryption.store, age, workflow.data.parent)
+        workflow.encryption.pending.clear()
+        workflow.encryption.generation += 1
+        (root / path).write_bytes(raw.replace(b'synthetic-one', b'synthetic-new'))
+        second = save(ctx, review(ctx, [path]))
+        assert second['ok'], second
+        assert workflow.encryption.read(historical, path) == raw
+        old_path = workflow.encryption.store.directory / (key['key_id'] + '.txt')
+        old_path.unlink()
+        with pytest.raises((EncryptionFailure, FileNotFoundError)):
+            workflow.encryption.read(historical, path)
+        assert git(remote, 'show', historical + ':' + path).startswith(b'age-encryption.org/v1\n')
+
+
+def test_malformed_but_complete_decryption_opens_view_and_blocks_effect(save_fixture, age):
+    with request_scope('synthetic-admin-invalid', lambda: None):
+        ctx, workflow, root, remote = save_fixture
+        (root / 'addon_configs').mkdir()
+        workflow.encryption.store = KeyStore(workflow.data.parent, age)
+        key = new_key(workflow.encryption.store, age, workflow.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        workflow.encryption.intention(tip(remote), path, True)
+        outcome = save(ctx, review(ctx, [path]))
+        assert outcome['ok'], outcome
+        # Insert a complete valid age blob with invalid native syntax through
+        # disposable Git plumbing, never through an effect-admission bypass.
+        malformed = b'invalid: [unterminated\n'
+        cipher = age.encrypt(malformed, key['recipient'])
+        source = tip(remote)
+        blob = workflow.git._raw(('hash-object', '-w', '--stdin', '--no-filters'), input_bytes=cipher).strip().decode()
+        workflow.git._raw(('update-index', '--cacheinfo', '100644,' + blob + ',' + path))
+        tree = workflow.git._raw(('write-tree',)).strip().decode()
+        commit = workflow.git._raw(('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                                    'commit-tree', tree, '-p', source, '-m', 'Malformed complete encrypted fixture')).strip().decode()
+        subprocess.run(['git', '-C', str(remote), 'fetch', str(workflow.git.git_dir), commit], check=True, capture_output=True)
+        git(remote, 'update-ref', 'refs/heads/main', commit, source)
+        workflow.git._raw(('read-tree', source))
+        for ignored in workflow._prepared()['skip']:
+            workflow.git._raw(('update-index', '--skip-worktree', '--', ignored))
+        workflow.prepare(ctx.load_options())
+        assert workflow.encryption.read(commit, path) == malformed
+        assert workflow.encryption.status(commit, path)['decrypted']
+        refused = command(ctx, 'native_review_apply', {'selected': [path]})
+        assert not refused['ok'] and 'syntax validation failed' in refused['message']
+
+
+@pytest.mark.parametrize('damage', ['digest', 'duplicate', 'symlink', 'traversal', 'extra', 'binary-digest'])
+def test_runtime_installer_refuses_tampered_archives_before_install(tmp_path, damage):
+    import hashlib
+    import importlib.util
+    import tarfile
+    installer_path = Path(__file__).resolve().parents[1] / 'runtime-age-install.py'
+    spec = importlib.util.spec_from_file_location('age_runtime_installer_proof', installer_path)
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode='w:gz') as archive:
+        for name, kind in installer.MEMBERS.items():
+            member = tarfile.TarInfo(name)
+            if kind == 'directory':
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+            else:
+                value = b'synthetic-' + name.encode()
+                member.size = len(value)
+                archive.addfile(member, io.BytesIO(value))
+        if damage in {'duplicate', 'symlink', 'traversal', 'extra'}:
+            name = {'duplicate': 'age/age', 'symlink': 'age/linked', 'traversal': '../outside', 'extra': 'age/unexpected'}[damage]
+            member = tarfile.TarInfo(name)
+            if damage == 'symlink':
+                member.type = tarfile.SYMTYPE
+                member.linkname = '/outside'
+            archive.addfile(member)
+    raw = payload.getvalue()
+    lock = {'architectures': {'fixture': {'url': 'https://example.invalid/pinned',
+        'sha256': '0' * 64 if damage == 'digest' else hashlib.sha256(raw).hexdigest(),
+        'binaries': {name: hashlib.sha256(b'synthetic-age/' + name.encode()).hexdigest()
+                     for name in ('age', 'age-keygen')}}}}
+    if damage == 'binary-digest':
+        lock['architectures']['fixture']['binaries']['age'] = '0' * 64
+    path = tmp_path / 'lock.json'
+    path.write_text(json.dumps(lock))
+    output = tmp_path / 'installed'
+    with mock.patch.object(installer.urllib.request, 'urlopen', return_value=io.BytesIO(raw)):
+        with pytest.raises(ValueError):
+            installer.install('fixture', path, output)
+    assert not output.exists()
+
+
+def test_issued_apply_retains_only_operation_authority_after_session_loss(apply_fixture, age):
+    permitted = [True]
+    def guard():
+        if not permitted[0]:
+            raise EncryptionFailure('Synthetic session expired')
+    with request_scope('synthetic-admin-issued', guard):
+        ctx, workflow, root, remote, calls = apply_fixture
+        workflow.encryption.store = KeyStore(workflow.data.parent, age)
+        new_key(workflow.encryption.store, age, workflow.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        desired = b'name: synthetic-issued-target\n'
+        (root / path).write_bytes(desired)
+        workflow.encryption.intention(tip(remote), path, True)
+        assert save(ctx, review(ctx, [path]))['ok']
+        (root / path).write_bytes(b'name: synthetic-live-before\n')
+        prepared = command(ctx, 'native_review_apply', {'selected': [path]})
+        assert prepared['ok'], prepared
+        def checked_after_write():
+            assert (root / path).read_bytes() == desired
+            permitted[0] = False
+        ctx.do_core_check = checked_after_write
+        applied = command(ctx, 'native_apply', dict(review_id=prepared['native_result']['review_id'], metadata_ack=False, backup_ack=False, parents_ack=False))
+        assert applied['ok'], applied
+        assert ctx.read_state()['active_operation'] is None
+        assert (root / path).read_bytes() == desired
+
+
+def test_whole_file_encryption_preserves_eight_mib_with_ciphertext_overhead(save_fixture, age):
+    with request_scope('synthetic-admin-large', lambda: None):
+        ctx, workflow, root, remote = save_fixture
+        workflow.encryption.store = KeyStore(workflow.data.parent, age)
+        key = new_key(workflow.encryption.store, age, workflow.data.parent)
+        path = 'homeassistant/large-encrypted.yaml'
+        size = 8 * 1024 * 1024
+        raw = b'# synthetic private large file\n'
+        raw += b'#' + b'x' * (size - len(raw) - 2) + b'\n'
+        assert len(raw) == size
+        (root / path).write_bytes(raw)
+        workflow.encryption.intention(tip(remote), path, True)
+        outcome = save(ctx, review(ctx, [path]))
+        assert outcome['ok'], outcome
+        ciphertext = git(remote, 'show', tip(remote) + ':' + path)
+        assert len(ciphertext) > size
+        with workflow.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(ciphertext, identity) == raw
+
+
+def test_deleted_encrypted_preimage_regression(apply_fixture, age):
+    ctx,w,root,remote,calls=apply_fixture
+    path='homeassistant/configuration.yaml'
+    with request_scope('adverse-admin',lambda:None):
+        w.encryption.store=KeyStore(w.data.parent,age)
+        new_key(w.encryption.store,age,w.data.parent)
+        (root/path).write_bytes(b'name: initial-encrypted\n')
+        w.encryption.intention(tip(remote),path,True)
+        assert save(ctx,review(ctx,[path]))['ok']
+        (root/path).unlink()
+        outcome=save(ctx,review(ctx,[path]))
+        assert outcome['ok'],outcome
+        (root/path).write_bytes(b'name: SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821\n')
+        result=command(ctx,'native_review_apply',{'selected':[path]})
+        assert result['ok'],result
+        ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('controlled validation failure'))
+        command(ctx,'native_apply',dict(review_id=result['native_result']['review_id'],metadata_ack=False,backup_ack=False,parents_ack=False))
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' not in all_objects(w.git.git_dir)
+        operation=ctx.read_state()['active_operation']
+        assert operation and operation['evidence']['manifest'][path]['encryption']['format']=='age-v1'
+        ctx.do_core_check=lambda:None
+        rolled_back=command(ctx,'native_rollback_apply',{'operation_id':operation['command_id']})
+        assert rolled_back['ok'],rolled_back
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' in (root/path).read_bytes()
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' not in all_objects(w.git.git_dir)
+
+
+
+def test_remote_deletion_preimage_containment_regression(apply_fixture, age, tmp_path):
+    ctx,w,root,remote,calls=apply_fixture
+    path='homeassistant/configuration.yaml'
+    with request_scope('adverse-admin',lambda:None):
+        w.encryption.store=KeyStore(w.data.parent,age)
+        new_key(w.encryption.store,age,w.data.parent)
+        (root/path).write_bytes(b'name: initial-encrypted\n')
+        w.encryption.intention(tip(remote),path,True)
+        assert save(ctx,review(ctx,[path]))['ok']
+        other=tmp_path/'remote-editor'
+        subprocess.run(['git','clone',str(remote),str(other)],capture_output=True,check=True)
+        git(other,'config','user.name','Fixture');git(other,'config','user.email','fixture@example.invalid')
+        git(other,'rm',path)
+        control=other/'.ha-ops/encryption.json'
+        value=json.loads(control.read_bytes());value['files'].pop(path);control.write_text(json.dumps(value))
+        git(other,'add','.');git(other,'commit','-m','Delete encrypted file');git(other,'push','origin','main')
+        w.prepare(ctx.load_options())
+        (root/path).write_bytes(b'name: SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821\n')
+        result=command(ctx,'native_review_apply',{'selected':[path]})
+        assert result['ok'],result
+        ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('controlled validation failure'))
+        command(ctx,'native_apply',dict(review_id=result['native_result']['review_id'],metadata_ack=False,backup_ack=False,parents_ack=False))
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' not in all_objects(w.git.git_dir)
+        operation=ctx.read_state()['active_operation']
+        assert operation and operation['evidence']['manifest'][path]['encryption']['format']=='age-v1'
+        ctx.do_core_check=lambda:None
+        rolled_back=command(ctx,'native_rollback_apply',{'operation_id':operation['command_id']})
+        assert rolled_back['ok'],rolled_back
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' in (root/path).read_bytes()
+        assert b'SYNTHETIC-DELETED-PROTECTED-PREIMAGE-17821' not in all_objects(w.git.git_dir)
+
+
+
+def test_classic_historical_policy_reads_through_shared_adapter_but_stays_inactive(save_fixture, age, tmp_path):
+    with request_scope('historical-classic-admin', lambda: None):
+        ctx, workflow, root, remote = save_fixture
+        identity = tmp_path / 'classic-identity.txt'
+        subprocess.run([age.keygen, '-pq=false', '-o', str(identity)], capture_output=True, check=True)
+        store = KeyStore(workflow.data.parent, age)
+        workflow.encryption.store = store
+        key = store.import_key(identity.read_bytes(), active=False)
+        path = 'homeassistant/configuration.yaml'
+        raw = b'name: synthetic historical classic\n'
+        encoded = subprocess.run([age.executable, '--encrypt', '--recipient', key['recipient']], input=raw, capture_output=True, check=True).stdout
+        policy = EncryptionPolicy({path:dict(format='age-v1',recipient=key['recipient'],key_id=key['key_id'])}).encode()
+        for name, value in ((path,encoded),('.ha-ops/encryption.json',policy)):
+            oid = workflow.git._raw(('hash-object','-w','--stdin','--no-filters'),input_bytes=value).strip().decode()
+            workflow.git._raw(('update-index','--add','--cacheinfo','100644,'+oid+','+name))
+        tree = workflow.git._raw(('write-tree',)).strip().decode()
+        commit = workflow.git._raw(('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-m','Historical classic fixture')).strip().decode()
+        assert workflow.encryption.read(commit,path)==raw
+        assert store.public()['active'] is None
+        with pytest.raises(EncryptionFailure):
+            store.select(key['key_id'])
+        with pytest.raises(EncryptionFailure):
+            age.encrypt(raw,key['recipient'])
+
+
+def test_lock_purges_teardown_drafts_and_synchronizes_tree_without_late_resurrection():
+    source=(Path(__file__).resolve().parents[1]/'frontend/src/ha-ops.js').read_text()
+    component=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    script="""
+const assert=require('node:assert/strict');
+class LitElement{connectedCallback(){} requestUpdate(){}}
+const css=()=>'',html=()=>'',nothing=null;
+const baseUrl=()=>new URL('http://synthetic.invalid/');
+"""+component+"""
+(async()=>{
+ const panel=new HaOpsNativePreview();panel.connectedCallback();clearInterval(panel.recoveryTimer);
+ panel.connection='connected';panel.blocked=false;panel.config={source:'fixed'};
+ const path='homeassistant/test.yaml';
+ panel.result={patches:[{path,encrypted:true,decrypted:true}],source:'fixed',intent:'save'};
+ let removed=false;
+ const editor={snapshot:{path},session:{dirty:true},captureCandidate:()=>({result:'SYNTHETIC-DECRYPTED-DRAFT'}),suspend:()=>({session:{dirty:true,document:'SYNTHETIC-DECRYPTED-DRAFT'}}),remove:()=>{removed=true;}};
+ panel.renderRoot={querySelectorAll:()=>removed?[]:[editor]};panel.nativeEditor=()=>removed?null:editor;
+ panel.fileDetails.set(path,{snapshot:{path}});
+ panel.nativeDrafts.set(JSON.stringify(['save','homeassistant/ordinary.yaml']),{session:{document:'ordinary draft'}});
+ panel.treeBranches=new Map([['homeassistant',{items:[{path,name:'test.yaml',kind:'file',encrypted:true,decrypted:true}],pages:1,size:1}]]);
+ let finish;
+ panel.readNativeJson=()=>new Promise(resolve=>{finish=resolve;});
+ const loading=panel.loadBranch('homeassistant',false,true);await new Promise(resolve=>setImmediate(resolve));
+ const oldEpoch=panel.treeEpoch;
+ panel.encryptionLocked();
+ assert(panel.treeEpoch>oldEpoch);
+ assert.equal(panel.nativeDrafts.size,1);
+ assert(panel.nativeDrafts.has(JSON.stringify(['save','homeassistant/ordinary.yaml'])));
+ assert.equal(panel.treeBranches.get('homeassistant').items[0].decrypted,false);
+ finish({items:[{path,name:'test.yaml',kind:'file',encrypted:true,decrypted:true}],size:1,page:0,page_size:50,path:'homeassistant'});
+ await loading;
+ assert.equal(panel.treeBranches.get('homeassistant').items[0].decrypted,false);
+ panel.runCommand=async()=>({native_result:{source:'fixed',intent:'save',patches:[{path,encrypted:true,decrypted:true}]}});
+ await panel.act('native_preview');
+ assert.equal(panel.treeBranches.get('homeassistant').items[0].decrypted,true);
+ panel.syncEncryptionRows([{path,encrypted:true,decrypted:false}],'obsolete');
+ assert.equal(panel.treeBranches.get('homeassistant').items[0].decrypted,true);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=10)
+    assert result.returncode==0,result.stderr
