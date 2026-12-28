@@ -2,6 +2,17 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.2.0
+
+- Encrypt selected native files in Git with native age 1.4.0.
+- Manage persistent native hybrid keys, import historical identities, and download recovery keys for custody outside Home Assistant.
+- Choose Encrypt independently of Track. Require a warning before preparing unencrypted storage and change storage mode only with the next explicit selected Commit.
+- Review and edit complete decoded source and Result, including eligible integration settings and credentials, while storing ciphertext at unchanged Git paths.
+- Apply native plaintext through the guarded workflow and restore encrypted historical versions with their matching policy and keys. Preserve private whole-storage recovery across Core stops and App restarts.
+- Require Supervisor 2026.12.0 or later and administrator ingress for keys and decoded views. Lock and session loss invalidate decoded views and pending authority; direct HTTPS remains limited to existing recovery.
+- Quarantine subprocess output until complete success and enforce byte and deadline limits. Prevent plaintext admission to Git objects and Git recovery stores.
+- Keep a recovery key outside Home Assistant. Losing the matching key prevents recovery, and restoring older credentials may require integration sign-in.
+
 ## 3.1.2
 
 - Unify Vaadin button appearance across the App, with theme-aware neutral actions, clear disabled states and consistent keyboard focus.
