@@ -4,10 +4,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-[[ "${1:-}" == --owned-lock-fd && -n "${2:-}" ]] || { echo "Use ./release metadata-only to own the shared publication lock" >&2; exit 1; }
-lock_fd="$2"
-shift 2
-python3 -B release-orchestrator.py legacy-lock-guard "$lock_fd"
+mode="${1:-}"
+if [[ "$mode" == --owned-lock-fd && -n "${2:-}" ]]; then
+  lock_fd="$2"
+  shift 2
+elif [[ "$mode" == --collect-input ]]; then
+  shift
+else
+  echo "Use ./release metadata-only to own the shared publication lock" >&2
+  exit 1
+fi
+collected=0
+if [[ "$mode" == --owned-lock-fd && "${1:-}" == --collected-input ]]; then collected=1; shift; fi
 
 die() {
   printf 'Error: %s\n' "$*" >&2
@@ -64,6 +72,31 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$kind" == major || "$kind" == minor || "$kind" == patch ]] || die 'choose --kind major, minor, or patch'
+# Read exactly through the dot sentinel in Bash; final confirmation stays on stdin.
+if [[ "$collected" == 1 ]]; then
+  impact="${HA_OPS_RELEASE_IMPACT:-}"
+  notes="${HA_OPS_RELEASE_NOTES:-}"
+else
+  printf 'Release impact (one line, English): '
+  IFS= read -r impact
+  printf 'Enter changelog lines in English; finish with a single dot line:\n'
+  notes=""
+  while IFS= read -r line; do
+    [[ "$line" == . ]] && break
+    notes+="$line"$'\n'
+  done
+fi
+[[ -n "${impact//[[:space:]]/}" ]] || die 'release impact must not be empty'
+[[ "$impact" != *$'\n'* ]] || die 'release impact must be one line'
+subject="$(printf '%s' "$notes" | python3 -B release-metadata.py subject-stdin)"
+if [[ "$mode" == --collect-input ]]; then
+  args=(--kind "$kind")
+  [[ -z "$version_arg" ]] || args+=("$version_arg")
+  export HA_OPS_RELEASE_IMPACT="$impact" HA_OPS_RELEASE_NOTES="$notes"
+  exec python3 -B release-orchestrator.py legacy-release-input "${args[@]}"
+fi
+python3 -B release-orchestrator.py legacy-lock-guard "$lock_fd"
+
 python3 -B release-auth.py
 [[ "$(git branch --show-current)" == main ]] || die 'release must run on main'
 [[ "$(git remote get-url origin)" == 'git@github.com:alex-ander-is/ha-ops-addon.git' ]] || die 'unexpected origin'
@@ -86,11 +119,6 @@ remote_tag="$(git ls-remote --tags origin "refs/tags/$version")"
 [[ -z "$remote_tag" ]] || die "tag $version already exists on origin"
 python3 release-ci.py main "$head"
 
-printf 'Release impact (one line, English): '
-IFS= read -r impact
-[[ -n "${impact//[[:space:]]/}" ]] || die 'release impact must not be empty'
-[[ "$impact" != *$'\n'* ]] || die 'release impact must be one line'
-
 body_file="$(mktemp)"
 backup_dir="$(mktemp -d)"
 cp ha-ops/config.yaml "$backup_dir/config.yaml"
@@ -111,12 +139,7 @@ restore_release_files() {
 }
 trap restore_release_files EXIT
 
-printf 'Enter changelog lines in English; finish with a single dot line:\n'
-while IFS= read -r line; do
-  [[ "$line" == . ]] && break
-  printf '%s\n' "$line" >> "$body_file"
-done
-
+printf '%s' "$notes" > "$body_file"
 subject="$(python3 -B release-metadata.py subject "$body_file")"
 
 python3 release-metadata.py "$version" "$body_file"

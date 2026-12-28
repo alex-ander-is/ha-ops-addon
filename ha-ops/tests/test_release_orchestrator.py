@@ -480,7 +480,7 @@ def test_shared_lock_and_legacy_entrypoints_cannot_interleave(release_fixture):
         assert process.stdout.readline().strip() == 'locked'
         with pytest.raises(BlockingIOError): runner.run(path)
         for command in (['./publish-release', 'branch'], ['./release', 'metadata-only', '--kind', 'patch']):
-            result = subprocess.run(command, cwd=root, text=True, capture_output=True, timeout=5)
+            result = subprocess.run(command, cwd=root, text=True, input='Maintenance\n- Retain shared lock ownership.\n.\nN\n', capture_output=True, timeout=5)
             assert result.returncode != 0
         assert control['pushes'] == []
     finally:
@@ -1799,3 +1799,97 @@ def test_publisher_only_failure_is_recovery_specific_and_strict():
         changed=dict(state,**{field:value});assert not ci.recovery_predecessor_failed(changed)
     for status,conclusion in [('in_progress',None),('completed','cancelled'),('completed','success')]:
         changed=json.loads(json.dumps(state));changed['runs'][0]['jobs'][2].update(status=status,conclusion=conclusion);assert not ci.recovery_predecessor_failed(changed)
+
+
+
+def subject_state_snapshot(root, private):
+    return ((root / '.git/index').read_bytes(), git(root, 'rev-parse', 'HEAD'), git(root, 'show-ref'),
+            [(str(p.relative_to(private)), p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in sorted(private.rglob('*')) if p.is_file()])
+
+
+@pytest.mark.parametrize('status', ['active', 'complete'])
+def test_oversized_direct_runner_refuses_before_method_effects(release_fixture, monkeypatch, status):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    runner = module.Runner(30, .01)  # Existing constructor creates private storage; snapshot only afterward.
+    old = dict(schema=1, status=status, phase='complete' if status == 'complete' else 'admit', root=str(root),
+               gitdir=str(root / '.git'), origin=module.publication.ORIGIN, intent=dict(intent),
+               review_digest='a' * 64, workflow='b' * 64, version='3.1.2', metadata_sha=prior)
+    old['intent_digest'] = module.digest({k: old[k] for k in ('intent', 'review_digest', 'origin', 'workflow')})
+    if status == 'complete':
+        old['receipt'] = dict(complete=True, blockers=[], **{k: old[k] for k in ('intent_digest', 'review_digest', 'version', 'metadata_sha')})
+    module.publication.durable_json(runner.path, old)
+    intent['notes'] = '- ' + 'A' * 73; path.write_text(json.dumps(intent))
+    before = subject_state_snapshot(root, runner.p.private)
+    def forbidden(*args, **kwargs): raise AssertionError('invalid admission reached authentication or lock')
+    monkeypatch.setattr(module.publication, 'release_token', forbidden)
+    monkeypatch.setattr(module.publication, 'publication_lock', forbidden)
+    for action in (lambda: runner.run(path), lambda: runner.rebind(path, 'a' * 64)):
+        with pytest.raises(module.Blocked, match='length 73 exceeds limit 72; rephrase'): action()
+        assert subject_state_snapshot(root, runner.p.private) == before
+    assert control['requests'] == [] and control['pushes'] == []
+
+
+def test_historical_long_subject_journal_observation_and_publisher_guard_are_read_only(release_fixture):
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    runner = module.Runner(30, .01)
+    historical = dict(intent, notes='- ' + 'A' * 87)
+    state = dict(schema=1, status='complete', phase='complete', root=str(root), gitdir=str(root / '.git'),
+                 origin=module.publication.ORIGIN, intent=historical, review_digest='a' * 64,
+                 workflow='b' * 64, version='3.1.2', metadata_sha=prior)
+    state['intent_digest'] = module.digest({k: state[k] for k in ('intent', 'review_digest', 'origin', 'workflow')})
+    state['receipt'] = dict(complete=True, blockers=[], **{k: state[k] for k in ('intent_digest', 'review_digest', 'version', 'metadata_sha')})
+    module.publication.durable_json(runner.path, state)
+    before = subject_state_snapshot(root, runner.p.private)
+    for action in ('status', 'inspect'):
+        result = subprocess.run([str(root / 'release-runner'), action], cwd=root, text=True, capture_output=True, timeout=5)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['complete']
+        assert subject_state_snapshot(root, runner.p.private) == before
+    assert runner.load()['intent']['notes'] == historical['notes']
+    module.publication.coordinator_guard(runner.p.private)
+    assert subject_state_snapshot(root, runner.p.private) == before
+    with pytest.raises(module.Blocked, match='length 87'):
+        module.validate_intent(historical)
+    assert control['requests'] == [] and control['pushes'] == []
+
+
+def test_historical_long_failed_metadata_identity_rebind_remains_strict_for_new_input(release_fixture, monkeypatch):
+    import hashlib
+    module, root, remote, intent, path, prior, old_tag, control = release_fixture
+    intent['notes'] = '- ' + 'A' * 87; path.write_text(json.dumps(intent))
+    # Reproduce an already-issued legacy journal with the old producer in this fixture only.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(module, 'validate_intent', module.validate_intent_structure)
+        legacy.setattr(module.metadata, 'subject', lambda notes: module.metadata.extract_subject(notes)[:72])
+        p, original, checkpoint = failed_metadata_fixture(release_fixture, monkeypatch)
+    runner = module.Runner(30, .01); before = subject_state_snapshot(root, p.private)
+    with pytest.raises(module.Blocked, match='length 87'):
+        runner.rebind(path, hashlib.sha256(original).hexdigest())
+    assert subject_state_snapshot(root, p.private) == before
+    intent['notes'] = '- Admit a valid replacement without changing historical notes.'; path.write_text(json.dumps(intent))
+    calls = []
+    reconstruct = module.metadata.historical_commit_message
+    def historical_identity(*args):
+        calls.append(args); return reconstruct(*args)
+    monkeypatch.setattr(module.metadata, 'historical_commit_message', historical_identity)
+    # Historical identity remains verifiable, but existing business-intent immutability still refuses changed notes.
+    with pytest.raises(module.Blocked, match='rebind business intent changed: notes'):
+        runner.rebind(path, hashlib.sha256(original).hexdigest())
+    assert calls and calls[0][2] == '- ' + 'A' * 87
+    assert subject_state_snapshot(root, p.private) == before
+    assert runner.path.read_bytes() == original and p.path.read_bytes() == checkpoint
+
+
+
+def test_structured_subject_uses_same_effective_extraction_and_keeps_other_policy():
+    module = load_runner()
+    intent = dict(schema=1, kind='patch', impact='Compatible maintenance', context='Schema-only subject proof',
+                  implementation_sha='a' * 40, review='.codex-audit/runs/fixture/state.json', scope=['release'], owned_branches=[])
+    for notes in ('- ' + 'A' * 72, '-* \n- ' + 'A' * 72 + '\n- ' + 'B' * 300, '- Keep  interior   spaces unchanged.'):
+        assert module.validate_intent(dict(intent, notes=notes))['notes'] == notes
+    with pytest.raises(module.Blocked, match='length 73 exceeds limit 72; rephrase'):
+        module.validate_intent(dict(intent, notes='-* \n- ' + 'A' * 73))
+    with pytest.raises(module.Blocked, match='must not inject'):
+        module.validate_intent(dict(intent, notes='-* \n- Release-Type: invalid injected title'))
+    with pytest.raises(module.Blocked, match='substantive English'):
+        module.validate_intent(dict(intent, notes='- Кириллица remains forbidden by existing policy.'))

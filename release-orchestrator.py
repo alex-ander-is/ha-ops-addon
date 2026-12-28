@@ -73,7 +73,7 @@ def read_json(path, *, private=False, limit=16 * 1024 * 1024):
     return json.loads(raw)
 
 
-def validate_intent(value):
+def validate_intent_structure(value):
     errors = []
     keys = {'schema', 'kind', 'impact', 'notes', 'implementation_sha', 'review', 'scope',
             'context', 'owned_branches', 'failed_predecessor'}
@@ -96,7 +96,10 @@ def validate_intent(value):
             or '\x00' in notes or '\r' in notes or '.' in notes.splitlines() or re.search('[\u0400-\u04ff]', notes)):
         errors.append('notes require substantive English bullet text without protocol delimiters')
     if isinstance(notes, str):
-        subject = next((line.strip().lstrip('-* ').strip()[:72] for line in notes.splitlines() if line.strip()), '')
+        try:
+            subject = metadata.extract_subject(notes)
+        except ValueError as error:
+            errors.append(str(error)); subject = ''
         if re.match(r'^Release-(?:Type|Impact):', subject): errors.append('notes subject must not inject a release trailer')
     if not isinstance(value.get('implementation_sha'), str) or not publication.SHA.fullmatch(value['implementation_sha']):
         errors.append('implementation_sha must be a full lowercase SHA')
@@ -127,6 +130,15 @@ def validate_intent(value):
     return value
 
 
+def validate_intent(value):
+    value = validate_intent_structure(value)
+    try:
+        metadata.subject(value['notes'])
+    except ValueError as error:
+        raise Blocked(str(error)) from error
+    return value
+
+
 def completed_scoped_report(report):
     """Honor explicit audited scope without accepting incomplete reviewer proof."""
     fields = ('title', 'evidence', 'reproduction', 'expected', 'actual', 'reachability',
@@ -148,7 +160,7 @@ def validate_journal(state, root, gitdir):
             or state.get('status') not in ('active', 'complete')
             or not re.fullmatch('[0-9a-f]{64}', str(state.get('intent_digest')))):
         raise Blocked('coordinator identity/schema mismatch')
-    validate_intent(state.get('intent'))
+    validate_intent_structure(state.get('intent'))
     identity = {'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}
     if state.get('same_version'): identity['same_version'] = state['same_version']
     if state.get('published_successor'): identity['published_successor'] = state['published_successor']
@@ -456,7 +468,7 @@ class Runner:
             if self.state.get('hosted_recovery') and not self.state.get('metadata_sha'):
                 witness = self.state.get('metadata_issuance')
                 expected = dict(schema=1, parent=implementation, tree=self.state.get('metadata_tree'),
-                                message=metadata.commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes']),
+                                message=metadata.historical_commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes']),
                                 intent_digest=self.state['intent_digest'])
                 if (not isinstance(witness, dict) or any(witness.get(key) != value for key, value in expected.items())
                         or not isinstance(witness.get('proof'), dict)
@@ -554,7 +566,8 @@ class Runner:
         if self.p.git('rev-parse', head + '^{tree}') != self.state['metadata_tree']:
             raise Blocked('metadata child tree differs from intended tree')
         self.p.command(['python3', 'release-policy.py', 'check', implementation, head, '--metadata-only', '--without-tag'])
-        expected_message = metadata.commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes'])
+        # Verify an already-issued child; only historical identity reconstruction preserves legacy subjects.
+        expected_message = metadata.historical_commit_message(self.state['intent']['kind'], self.state['intent']['impact'], self.state['intent']['notes'])
         if self.p.git('log', '-1', '--format=%B', head) != expected_message:
             raise Blocked('metadata commit message differs from admitted intent')
         self.save('metadata-publication', metadata_sha=head)
@@ -756,7 +769,7 @@ class Runner:
                 if (self.p.git('rev-parse', sha + '^') != implementation
                         or self.p.git('rev-parse', sha + '^{tree}') != old.get('metadata_tree')
                         or self.p.command(['python3', 'release-policy.py', 'version', sha]) != old.get('version')
-                        or self.p.git('log', '-1', '--format=%B', sha) != metadata.commit_message(old['intent']['kind'], old['intent']['impact'], old['intent']['notes'])):
+                        or self.p.git('log', '-1', '--format=%B', sha) != metadata.historical_commit_message(old['intent']['kind'], old['intent']['impact'], old['intent']['notes'])):
                     raise Blocked('failed metadata commit identity changed')
                 self.p.command(['python3', 'release-policy.py', 'check', implementation, sha, '--metadata-only', '--without-tag'])
                 retirement = {'sha': sha, 'version': old['version']}
@@ -830,9 +843,9 @@ class Runner:
             return {'rebound': True, 'intent_digest': identity}
 
     def run(self, intent_path, retry_effect=None):
-        self.observations.invalidate()
         self.intent_path = Path(intent_path).absolute()
         intent = validate_intent(read_json(self.intent_path))
+        self.observations.invalidate()
         publication.release_token()
         self.retry_effect = retry_effect
         with self.ownership():
@@ -901,10 +914,21 @@ def observe():
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == 'legacy-release':
+        return subprocess.call(['bash', str(Path(__file__).with_name('release-interactive')), '--collect-input', *argv[1:]])
+    if argv and argv[0] == 'legacy-release-input':
+        try:
+            notes = os.environ.get('HA_OPS_RELEASE_NOTES', '')
+            metadata.subject(notes)
+            if not re.search(r'^[-*] \S', notes, re.M): raise ValueError('changelog needs at least one list item')
+            impact = os.environ.get('HA_OPS_RELEASE_IMPACT', '')
+            if not impact.strip(): raise ValueError('release impact must not be empty')
+            if '\n' in impact: raise ValueError('release impact must be one line')
+        except ValueError as error:
+            print('Error: ' + str(error), file=sys.stderr); return 1
         p = publication.Publication(600, 10)
         with publication.publication_lock(p.private) as descriptor:
             publication.coordinator_guard(p.private)
-            return p.command(['bash', 'release-interactive', '--owned-lock-fd', str(descriptor), *argv[1:]], transport=True, stream=True, pass_fds=(descriptor,))
+            return p.command(['bash', 'release-interactive', '--owned-lock-fd', str(descriptor), '--collected-input', *argv[1:]], transport=True, stream=True, pass_fds=(descriptor,))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('run', 'rebind', 'status', 'inspect', 'cleanup-guard', 'legacy-lock-guard'))
     parser.add_argument('--intent')

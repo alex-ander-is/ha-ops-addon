@@ -26,6 +26,47 @@ def run(args, cwd, **kwargs):
     return subprocess.run(args, cwd=cwd, text=True, capture_output=True, **kwargs)
 
 
+def load_metadata():
+    spec = importlib.util.spec_from_file_location('release_metadata_test', ROOT / 'release-metadata.py')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('title', ['A' * 72, 'é' * 72, 'A' + '😀' * 71, 'Keep  interior   spaces'])
+def test_shared_subject_preserves_entire_first_effective_title(title):
+    metadata = load_metadata()
+    notes = '\n-* \n  - ** ' + title + '  \n- ' + 'B' * 300 + '\n'
+    assert metadata.subject(notes) == title
+    assert metadata.commit_arguments('patch', 'Maintenance', notes)[1] == title
+    assert metadata.commit_message('patch', 'Maintenance', notes).splitlines()[0] == title
+
+
+@pytest.mark.parametrize('title', ['A' * 73, 'é' * 73, 'A' + '😀' * 72, 'A' * 71 + ' ' + 'must not be cut'])
+def test_shared_subject_refuses_full_oversize_before_prepare(title, tmp_path, monkeypatch):
+    metadata = load_metadata(); notes = '- ' + title
+    monkeypatch.chdir(tmp_path)
+    for operation in (lambda: metadata.subject(notes), lambda: metadata.commit_arguments('patch', 'Maintenance', notes),
+                      lambda: metadata.commit_message('patch', 'Maintenance', notes),
+                      lambda: metadata.prepare('1.0.1', notes),
+                      lambda: metadata.prepare('1.0.1', notes, ('version: "1.0.0"\n', '# Changelog\n\n## 1.0.0\n'))):
+        with pytest.raises(ValueError, match=f'length {len(title)} exceeds limit 72; rephrase'):
+            operation()
+        assert list(tmp_path.iterdir()) == []
+    # The explicitly historical identity helper alone retains issued legacy bytes.
+    assert metadata.historical_commit_message('patch', 'Maintenance', notes).splitlines()[0] == title[:72]
+
+
+def test_shared_subject_skips_prefix_only_and_refuses_empty_effective_title():
+    metadata = load_metadata()
+    with pytest.raises(ValueError, match='nonempty'):
+        metadata.subject('\n-* \n ** -- \n')
+    assert metadata.subject('-* \n- Useful first title\n- ' + 'B' * 200) == 'Useful first title'
+    submitted = 'Keep release subject validation exact.'
+    with pytest.raises(ValueError, match='exceeds limit 72'):
+        metadata.subject('- ' + submitted + ' additional wording' * 10)
+    assert metadata.subject('- ' + submitted) == submitted  # A newly submitted shorter prefix is valid.
+
+
 class ReleaseScriptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -84,6 +125,108 @@ class ReleaseScriptTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def release_snapshot(self):
+        import stat
+        selected = [self.repo / 'ha-ops/config.yaml', self.repo / 'ha-ops/CHANGELOG.md', self.repo / '.git/index']
+        private = self.repo / '.git/ha-ops-publication'
+        return ([(str(p.relative_to(self.repo)), p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in selected],
+                run(['git', 'rev-parse', 'HEAD'], self.repo).stdout,
+                run(['git', 'show-ref'], self.repo).stdout,
+                None if not private.exists() else [(str(p.relative_to(private)), p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in sorted(private.rglob('*')) if p.is_file()])
+
+    def test_subject_rejection_early_real_git_entrypoints(self):
+        import json
+        notes = '- ' + 'A' * 71 + ' ' + 'must not be cut'
+        body = self.bin / 'oversized-notes'; body.write_text(notes + '\n')
+        head = run(['git', 'rev-parse', 'HEAD'], self.repo).stdout.strip()
+        intent = dict(schema=1, kind='patch', impact='Compatible maintenance', notes=notes,
+                      implementation_sha=head, review='.codex-audit/runs/cli/state.json', scope=['release'],
+                      context='Invalid subject early no-effect proof', owned_branches=[])
+        target = self.bin / 'intent.json'; target.write_text(json.dumps(intent))
+        # Any authentication access before refusal would produce the wrong diagnostic.
+        (self.repo / 'release-auth.py').write_text("raise AssertionError('authentication must not run')\n")
+        effects = self.bin / 'unexpected-effect'
+        self.env.update(REFUSE_EFFECTS='yes', UNEXPECTED_EFFECT=str(effects), HA_OPS_RELEASE_IMPACT='Maintenance', HA_OPS_RELEASE_NOTES=notes)
+        target_git = self.bin / 'git'
+        wrapper = target_git.read_text()
+        guard = "\nif os.environ.get('REFUSE_EFFECTS')=='yes' and args[0] in ('ls-remote','push','add','reset','commit','update-ref'):\n Path(os.environ['UNEXPECTED_EFFECT']).write_text('git '+args[0]);sys.exit(93)\n"
+        target_git.write_text(wrapper.replace("if args[0]=='ls-remote':", guard + "if args[0]=='ls-remote':"))
+        for name in ('mktemp', 'cp'):
+            probe = self.bin / name
+            probe.write_text('#!/bin/sh\nprintf effect > "$UNEXPECTED_EFFECT"\nexit 93\n'); probe.chmod(0o755)
+        for existing in (False, True):
+            if existing:
+                private = self.repo / '.git/ha-ops-publication'; private.mkdir(mode=0o700)
+                (private / 'coordinator.json').write_bytes(b'preserve exact prior evidence\n')
+            for command in ([sys.executable, 'release-metadata.py', 'subject', str(body)],
+                            [sys.executable, 'release-metadata.py', 'commit', 'patch', 'Maintenance', str(body)],
+                            [sys.executable, 'release-metadata.py', '0.11.1', str(body)],
+                            ['./release', '--intent', str(target)],
+                            ['./release-runner', 'rebind', '--intent', str(target), '--from-digest', 'a' * 64],
+                            ['./release', 'metadata-only', '--kind', 'patch'],
+                            [sys.executable, 'release-orchestrator.py', 'legacy-release-input', '--kind', 'patch'],
+                            ['bash', 'release-interactive', '--owned-lock-fd', '999', '--collected-input', '--kind', 'patch'],
+                            ['bash', 'release-interactive', '--owned-lock-fd', '999', '--kind', 'patch']):
+                with self.subTest(existing=existing, command=command):
+                    before = self.release_snapshot()
+                    result = self.script(command, input='Maintenance\n' + notes + '\n.\ny\n')
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('exceeds limit 72; rephrase', result.stdout + result.stderr)
+                    self.assertEqual(self.release_snapshot(), before)
+                    self.assertFalse(self.push_log.exists())
+                    self.assertFalse(effects.exists())
+
+    def test_internal_input_handoff_is_not_a_public_collection_option(self):
+        before = self.release_snapshot()
+        result = self.script(['./release', 'metadata-only', '--collected-input', '--kind', 'patch'],
+                             input='Maintenance\n- Retain explicit input collection.\n.\ny\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unknown option: --collected-input', result.stderr)
+        self.assertEqual(self.release_snapshot(), before)
+
+    def test_subject_length72_early_real_git_metadata_commit(self):
+        title = 'A' * 72
+        result = self.script(['./release', 'metadata-only', '--kind', 'patch'],
+                             input='Compatible maintenance\n- ' + title + '\n.\ny\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(run(['git', 'log', '-1', '--format=%s'], self.repo).stdout.rstrip('\n'), title)
+        self.assertIn('- ' + title, (self.repo / 'ha-ops/CHANGELOG.md').read_text())
+        self.assertFalse(self.push_log.exists())
+
+    def test_subject_length72_declined_commit_preserves_single_input_collection(self):
+        title = 'A' * 72
+        before = run(['git', 'rev-parse', 'HEAD'], self.repo).stdout
+        result = self.script(['./release', 'metadata-only', '--kind', 'patch'],
+                             input='Maintenance\n- ' + title + '\n.\nN\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('Release impact (one line, English):'), 1)
+        self.assertEqual(result.stdout.count('Enter changelog lines in English'), 1)
+        self.assertIn('Stopped before commit', result.stdout)
+        self.assertEqual(run(['git', 'rev-parse', 'HEAD'], self.repo).stdout, before)
+        self.assertIn('- ' + title, (self.repo / 'ha-ops/CHANGELOG.md').read_text())
+        self.assertEqual(set(run(['git', 'diff', '--cached', '--name-only'], self.repo).stdout.splitlines()),
+                         {'ha-ops/config.yaml', 'ha-ops/CHANGELOG.md'})
+
+    def test_legacy_revalidates_changed_body_before_git_commit(self):
+        before_head = run(['git', 'rev-parse', 'HEAD'], self.repo).stdout
+        captured_index = self.bin / 'precommit-index'
+        self.env['PRECOMMIT_INDEX'] = str(captured_index)
+        wrapper = self.bin / 'python3'
+        text = wrapper.read_text()
+        insertion = ('if [ "$1" = -B ] && [ "$2" = release-metadata.py ] && [ "$3" = commit ]; then\n'
+                     '  cp .git/index "$PRECOMMIT_INDEX"\n'
+                     '  printf "%s\\n" "- ' + 'A' * 73 + '" > "$6"\n'
+                     'fi\n')
+        wrapper.write_text(text.replace('#!/bin/sh\n', '#!/bin/sh\n' + insertion, 1))
+        result = self.script(['./release', 'metadata-only', '--kind', 'patch'],
+                             input='Maintenance\n- Valid original complete release title.\n.\ny\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('length 73 exceeds limit 72; rephrase', result.stderr)
+        self.assertEqual(run(['git', 'rev-parse', 'HEAD'], self.repo).stdout, before_head)
+        self.assertEqual((self.repo / '.git/index').read_bytes(), captured_index.read_bytes())
+        self.assertIn('- Valid original complete release title.', (self.repo / 'ha-ops/CHANGELOG.md').read_text())
+        self.assertFalse(self.push_log.exists())
 
     def test_help_describes_classification_and_no_publish_option(self):
         result = run(["./release", "metadata-only", "--help"], self.repo)
@@ -208,13 +351,13 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")
 
     def test_explicit_version_must_match_kind(self):
-        result = self.script(["./release", "metadata-only", "--kind", "patch", "0.12.0"])
+        result = self.script(["./release", "metadata-only", "--kind", "patch", "0.12.0"], input="Maintenance\n- Retain exact release controls.\n.\nN\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("patch release from 0.11.0 must be 0.11.1", result.stderr)
 
     def test_metadata_preparation_requires_green_published_implementation(self):
         self.env["CI_GREEN"] = "no"
-        blocked = self.script(["./release", "metadata-only", "--kind", "patch"])
+        blocked = self.script(["./release", "metadata-only", "--kind", "patch"], input="Maintenance\n- Retain exact release controls.\n.\nN\n")
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("CI not verified", blocked.stderr)
         self.assertEqual(run(["git", "status", "--porcelain"], self.repo).stdout, "")

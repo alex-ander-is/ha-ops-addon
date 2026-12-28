@@ -4,12 +4,24 @@ from pathlib import Path
 import subprocess
 
 
-def subject(notes):
+def extract_subject(notes):
     for line in notes.splitlines():
         value = line.strip().lstrip('-* ').strip()
         if value:
-            return value[:72]
+            return value
     raise ValueError('changelog needs a nonempty line')
+
+
+def subject(notes):
+    value = extract_subject(notes)
+    if len(value) > 72:
+        raise ValueError(f'Release subject length {len(value)} exceeds limit 72; rephrase the entire title')
+    return value
+
+
+def historical_commit_message(kind, impact, notes):
+    """Reconstruct an already-issued legacy commit identity, never fresh input."""
+    return '\n\n'.join([extract_subject(notes)[:72], impact, 'Release-Type: ' + kind, 'Release-Impact: ' + impact])
 
 
 def commit_arguments(kind, impact, notes):
@@ -36,6 +48,7 @@ def render(version, notes, config, changelog):
 
 
 def prepare(version, notes, original=None):
+    subject(notes)
     paths = [Path('ha-ops/config.yaml'), Path('ha-ops/CHANGELOG.md')]
     for path, content in zip(paths, render(version, notes, *(original if original is not None else (p.read_text() for p in paths)))):
         path.write_text(content)
@@ -43,8 +56,8 @@ def prepare(version, notes, original=None):
 
 if __name__ == '__main__':
     import sys
-    if sys.argv[1] == 'subject':
-        notes = Path(sys.argv[2]).read_text()
+    if sys.argv[1] in ('subject', 'subject-stdin'):
+        notes = sys.stdin.read() if sys.argv[1] == 'subject-stdin' else Path(sys.argv[2]).read_text()
         if not re.search(r'^[-*] \S', notes, re.M): raise SystemExit('changelog needs at least one list item')
         print(subject(notes))
     elif sys.argv[1] == 'commit':

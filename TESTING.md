@@ -71,6 +71,32 @@ only HTTP/source boundaries controlled. They retain fresh latest/direct reads,
 prove terminal-Job reuse and invalidation, and keep standalone hook/child checks
 independent. The same publisher scenario retains two Release GETs and one POST.
 
+## Release subject admission
+
+`release-metadata.py` extracts the first effective title using the established
+outer/bullet-prefix stripping, then accepts the entire title at up to72 Unicode
+code points. Longer fresh input refuses with its length, the72 limit and rephrase
+guidance; no helper truncates a newly admitted title. A newly submitted shorter
+title is valid even when it is a prefix of a rejected title. Later bullets do
+not become the title. Other existing note/schema policies remain in force.
+
+Select `shared_subject`, `subject_length72`, `subject_rejection_early` and
+`legacy_revalidates` in `test_release_script.py`, and `oversized_direct`,
+`historical_long` and `structured_subject` in `test_release_orchestrator.py`.
+The real-Git ingress regression checks pristine/existing publication storage,
+release bytes/modes, raw index, HEAD/refs and transient auth/network/stage/reset/
+temp/copy effect markers. Legacy input is collected once in shell memory before
+publication storage/lock/authentication, with strict revalidation at its internal
+handoff and direct metadata commit. Piped final y/N remains available.
+Historical journal observations retain structural/digest/receipt validation;
+only explicitly named already-issued commit identity reconstruction preserves
+legacy truncation. Historical business-note immutability is unchanged, and old
+notes do not grant fresh admission. Direct Runner proof snapshots after its
+existing constructor; public CLI proof owns the no-storage-before-admission
+boundary. Reuse unchanged publisher guards and one ordinary real-Git complete/
+repeat control; broad release-tool execution belongs to the existing main CI
+group rather than a local full-module/full-product run.
+
 ## Publication hook and verification selection
 
 ```sh
