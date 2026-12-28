@@ -13,27 +13,24 @@ import { rowDecorations, estimateHeights, ROW_HEIGHT } from "./cm6-paired-view.j
 const theme = EditorView.theme({ "&": { height: "100%", backgroundColor: "var(--ha-card-bg,#fff)", color: "var(--ha-text,#222)" }, ".cm-scroller": { overflowY: "scroll", scrollbarGutter: "stable", fontFamily: "monospace", fontSize: "13px", lineHeight: "20px" }, ".cm-content": { padding: "4px 0", minWidth: "0", width: "100%" }, ".cm-line": { padding: "0" }, ".paired-row": { position: "relative", boxSizing: "border-box", paddingLeft: "62px", paddingRight: "4px", lineHeight: "20px", overflow: "hidden" }, ".paired-row-text": { display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere", minHeight: "20px", tabSize: "4" }, ".paired-number": { position: "absolute", left: "0", top: "0", width: "40px", textAlign: "right", color: "var(--ha-muted,#777)" }, ".paired-sign": { color: "color-mix(in srgb,var(--diff-color) 75%,var(--ha-text,#222))", fontWeight: "600", position: "absolute", left: "44px", top: "0", width: "14px" }, ".paired-row.removed": { "--diff-color": "#d33", backgroundColor: "color-mix(in srgb,var(--diff-color) 9%,var(--ha-card-bg,#fff))" },
   ".paired-row.added": { "--diff-color": "#198c35", backgroundColor: "color-mix(in srgb,var(--diff-color) 9%,var(--ha-card-bg,#fff))" },
   ".paired-row.alignment": { backgroundColor: "var(--ha-code-bg,rgba(127,127,127,.05))" },
-  ".active-block": { boxShadow: "inset 2px 0 #888, inset -2px 0 #888" },
-  ".frame-top": { borderTop: "none", backgroundImage: "linear-gradient(#888,#888)", backgroundSize: "100% 2px", backgroundRepeat: "no-repeat" },
-  ".frame-bottom::after": { content: '\"\"', position: "absolute", left: "0", right: "0", bottom: "0", height: "2px", background: "#888" },
+  ".active-block": { boxShadow: "inset 1px 0 #888, inset -1px 0 #888" },
+  ".frame-top": { borderTop: "none", backgroundImage: "linear-gradient(#888,#888)", backgroundSize: "100% 1px", backgroundRepeat: "no-repeat" },
+  ".frame-bottom::after": { content: '\"\"', position: "absolute", left: "0", right: "0", bottom: "0", height: "1px", background: "#888" },
   ".paired-row.accepted": { backgroundColor: "color-mix(in srgb,var(--diff-color) 3%,var(--ha-card-bg,#fff))" },
   ".changed-span": { backgroundColor: "color-mix(in srgb,var(--diff-color) 29%,var(--ha-card-bg,#fff))", boxDecorationBreak: "clone" },
   ".changed-span.accepted-part": { backgroundColor: "color-mix(in srgb,var(--diff-color) 11%,var(--ha-card-bg,#fff))" },
-  ".selected-span": { textDecoration: "none", backgroundColor: "color-mix(in srgb,var(--ha-primary,#0388cc) 35%,var(--ha-card-bg,#fff))", outline: "1px solid color-mix(in srgb,var(--ha-primary,#0388cc) 75%,var(--ha-text,#222))", outlineOffset: "-1px" },
-  ".selected-span.accepted-part": { backgroundColor: "color-mix(in srgb,var(--ha-primary,#0388cc) 15%,var(--ha-card-bg,#fff))" },
   ".cm-content .cm-changedLine": { backgroundColor: "color-mix(in srgb,#198c35 3%,var(--ha-card-bg,#fff))" },
   ".cm-content .cm-deletedChunk": { backgroundColor: "color-mix(in srgb,#d33 3%,var(--ha-card-bg,#fff))" },
   ".cm-content .cm-changedText": { backgroundColor: "color-mix(in srgb,#198c35 11%,var(--ha-card-bg,#fff))", backgroundImage: "none", textDecoration: "none" },
   ".cm-deletedChunk .cm-deletedText": { backgroundColor: "color-mix(in srgb,#d33 11%,var(--ha-card-bg,#fff))", backgroundImage: "none", textDecoration: "none" },
   "@media (forced-colors: active)": {
     ".paired-row": { backgroundColor: "Canvas", color: "CanvasText" },
-    ".changed-span": { border: "1px solid GrayText", boxSizing: "border-box" },
-    ".changed-span.accepted-part": { borderStyle: "dashed" },
-    ".selected-span, .selected-span.accepted-part": { backgroundColor: "Highlight", color: "HighlightText", outline: "2px solid Highlight", outlineOffset: "1px", forcedColorAdjust: "none" },
-    ".cm-content .cm-changedText, .cm-deletedChunk .cm-deletedText": { border: "1px dashed GrayText", backgroundColor: "Canvas", color: "CanvasText" },
-    ".active-block": { borderLeft: "2px solid CanvasText", borderRight: "2px solid CanvasText" },
-    ".frame-top": { borderTop: "2px solid CanvasText" },
-    ".frame-bottom": { borderBottom: "2px solid CanvasText" }
+    ".changed-span": { backgroundColor: "Canvas", color: "CanvasText" },
+    ".changed-span.accepted-part": { color: "GrayText" },
+    ".cm-content .cm-changedText, .cm-deletedChunk .cm-deletedText": { backgroundColor: "Canvas", color: "GrayText" },
+    ".active-block": { borderLeft: "1px solid GrayText", borderRight: "1px solid GrayText" },
+    ".frame-top": { borderTop: "1px solid GrayText" },
+    ".frame-bottom": { borderBottom: "1px solid GrayText" }
   }
 });
 const mark = StateEffect.define();

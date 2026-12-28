@@ -1,8 +1,8 @@
 # Planned 3.1.3: background highlighting for selected change fragments
 
-Status: IMPLEMENTED, pending release. The user must see the actual rendered
-implementation before any version or release preparation. No version bump,
-release or Home Assistant installation is included.
+Status: IMPLEMENTED; release tracking is separate. The user has reviewed the
+rendered implementation and authorized the follow-up refinement and release.
+This document records no version, tag, publication or Home Assistant installation.
 Recorded: December 27, 2026.
 
 ## Outcome
@@ -94,3 +94,16 @@ and literal underscores must match their existing source/Result state; no backen
 operation is needed for this presentation-only task. Representative actual
 screenshots and executed evidence are retained in the task audit run for user
 review; screenshots are not release approval or physical-phone qualification.
+
+## Accepted follow-up: semantic colors and one current-block frame
+
+After reviewing the actual implementation, the user removed the extra selection
+color: neither pane uses blue fragment fill or per-fragment outlines/borders.
+The navigator indicates the current block only with a 1px gray frame on all
+sides. Pale red/green rows, stronger changed bytes and quieter already-in-Result
+fragments remain unchanged. This supersedes the earlier primary-accent and
+fragment-outline treatment above; range/active keys and draft behavior stay the
+same. Forced-colors uses the system Canvas/CanvasText/GrayText palette and a real
+1px current-block border, without extra fragment selection colors or frames.
+The user separately authorized a release after this refinement's review. This
+implementation note itself changes no version, tag, release metadata or live HA.
