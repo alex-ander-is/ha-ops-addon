@@ -93,7 +93,8 @@ def test_entrypoints_invalid_config_before_effects(auth):
     module, path = auth
     env = dict(os.environ, GITHUB_TOKEN='GITHUB_TOKEN=marker-private')
     for args in (['./publish-release', 'branch'], ['./release', 'metadata-only', '--kind', 'patch']):
-        result = subprocess.run(args, cwd=ROOT, env=env, text=True, capture_output=True)
+        result = subprocess.run(args, cwd=ROOT, env=env, text=True, capture_output=True,
+                                input='Compatible maintenance\n- Retain the release authentication boundary.\n.\nN\n')
         assert result.returncode != 0
         assert 'marker-private' not in result.stdout + result.stderr
         assert 'invalid release token' in result.stdout + result.stderr
