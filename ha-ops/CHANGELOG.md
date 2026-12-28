@@ -2,6 +2,16 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.1.2
+
+- Unify Vaadin button appearance across the App, with theme-aware neutral actions, clear disabled states and consistent keyboard focus.
+- Edit new YAML and JSON file Results before Commit or eligible Apply; include selected source changes or manually prepare the exact content using the existing review workflow.
+- Distinguish an absent new Result from an explicitly accepted empty file. Clearing a new Result creates nothing, while an empty existing Result preserves the file.
+- Preserve draft content and native Undo/Redo during manual file exclusion; ordinary editing never automatically includes an excluded file. Retain encoding, newline, freshness and native operation safeguards.
+- Identify new and edited files with bundled Home Assistant MDI icons and a concise New file label.
+- Highlight changed bytes more strongly within pale red/green rows and mute changes already included in the Result. Use one thin gray current-block frame in both panels, without blue fragment fills or boxes.
+- Preserve literal text and change ranges, with verified light/dark, narrow/wrapped and forced-colors rendering.
+
 ## 3.1.1
 
 - Assemble selected file changes in the normal Changes view with vertically stacked CodeMirror 6 source and editable Result panels, exact line transfers, Undo/Redo, preserved drafts and responsive review.
