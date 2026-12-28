@@ -1,7 +1,8 @@
 # Planned 3.1.3: background highlighting for selected change fragments
 
-Status: PLANNED. This records the user's requested UI change; no application
-implementation, version bump, release or Home Assistant installation is implied.
+Status: IMPLEMENTED, pending release. The user must see the actual rendered
+implementation before any version or release preparation. No version bump,
+release or Home Assistant installation is included.
 Recorded: December 27, 2026.
 
 ## Outcome
@@ -66,3 +67,30 @@ This planning update requires documentation/link/diff checks only. The visual
 and behavior checks above belong to implementation. A subsequent authorized
 release retains its normal complete-suite and exact-SHA publication gates;
 physical phone qualification is not implied by browser emulation.
+
+## Accepted Fork clarification and implemented presentation
+
+The accepted hierarchy uses pale red/green rows and stronger backgrounds on the
+existing exact changed fragments. Fragments already included in Result are
+quieter in both panels; “included” describes the draft content, independently of
+the file checkbox. The active fragment uses the HA primary accent with an
+outline and no underline. Added/removed signs remain visible and retain semantic
+color, including when the active accent is present. Literal underscores remain
+ordinary file characters.
+
+The implementation adds presentation classes from existing ownership/accepted
+information and reuses the same segment keys and text. It changes no range
+calculation, navigation, session/history, file selection or operation behavior.
+The native Edit Result contour uses the same quieter in-Result row/text
+hierarchy and removes the bundled merge gradient underline. Forced-colors uses
+system colors, a real active outline and solid/dashed fragment borders so the
+current and included state does not rely on background images or shadows.
+
+Normal App proof uses the existing safe local harness with actual scalar versus
+quoted-template, whitespace-only, punctuation and disjoint-span changes. Inspect
+light/dark HA token palettes, desktop and 390px wrapped layouts, forced colors,
+active navigation, Include/Exclude and native Undo/Redo. Exact DOM/candidate text
+and literal underscores must match their existing source/Result state; no backend
+operation is needed for this presentation-only task. Representative actual
+screenshots and executed evidence are retained in the task audit run for user
+review; screenshots are not release approval or physical-phone qualification.

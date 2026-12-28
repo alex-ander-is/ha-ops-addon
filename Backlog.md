@@ -1,10 +1,11 @@
 # 2026-12-27
 
-- 16. [PLANNED] Highlight every selected change fragment with a background in 3.1.3
+- 16. [IMPLEMENTED] Highlight every selected change fragment with a background in 3.1.3
   - Replace selected-fragment underlining with clear theme-aware background highlighting for text, whitespace, quotes, punctuation and template delimiters in Proposed and Result wherever rendered.
   - Preserve actual file characters (including literal underscores), change ranges, added/removed distinction, navigation, editing and operation behavior.
   - Plan and acceptance: [Planned 3.1.3 active change highlight](docs/planned-3.1.3-active-change-highlight.md), including actual normal-App light/dark, narrow/wrapped and forced-colors verification.
   - Boundary: planning only; no application styling, version, tag, release or live HA change is represented here. The separate 3.1.2 plan remains unchanged.
+  - Current implementation/status update (2026-12-28): IMPLEMENTED, pending release. Actual changed fragments now have stronger backgrounds on pale semantic rows; already-in-Result fragments are quieter independently of the file checkbox; the active accent has an outline and no underline. The same text/range/accepted mapping is retained. Normal App light/dark, narrow/wrapped, forced-colors, text/capture and Include/Exclude/Undo/Redo proof is required before delivery. No version, tag, release preparation or home HA installation is included; the user must see the actual implementation first.
 
 - 15. [IMPLEMENTED] Recognizable new/edited file icons and editable new-file Results in 3.1.2
   - User outcome: recognize a new file immediately, include only wanted content, and edit the Result before confirming it; a new file does not require accepting all source content unchanged.

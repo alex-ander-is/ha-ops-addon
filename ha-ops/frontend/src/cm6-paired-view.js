@@ -40,7 +40,7 @@ class PairedRow extends WidgetType {
   }
   toDOM() {
     const cell = this.row[this.kind], element = document.createElement("span");
-    element.className = `paired-row ${this.kind}-pane ${cell.status}${this.frame ? " active-block " + this.frame : ""}${this.kind === "source" && cell.spans.length && cell.spans.every((span) => span.accepted) ? " accepted" : ""}`;
+    element.className = `paired-row ${this.kind}-pane ${cell.status}${this.frame ? " active-block " + this.frame : ""}${cell.spans.length && (this.kind === "result" || cell.spans.every((span) => span.accepted)) ? " accepted" : ""}`;
     element.dataset.rowKey = this.row.key;
     element.dataset.rowKind = cell.status;
     element.dataset.targetLine = this.row.targetLine ?? "";
@@ -66,13 +66,14 @@ class PairedRow extends WidgetType {
     for (const { from, to, keys } of textSegments(cell)) {
       const segment = document.createElement("span");
       segment.textContent = cell.text.slice(from, to);
+      if (keys.length) segment.classList.add("changed-span");
       if (keys.length) segment.addEventListener("click", (event) => {
         event.stopPropagation();
         const key = keys.includes(this.owner.active) ? this.owner.active : keys[0];
         this.owner.selectBlock(key);
       });
       if (keys.includes(this.active)) segment.classList.add("selected-span");
-      if (this.kind === "source" && keys.length && cell.spans.filter((span) => span.from < to && span.to > from).every((span) => span.accepted)) segment.classList.add("accepted-part");
+      if (keys.length && (this.kind === "result" || cell.spans.filter((span) => span.from < to && span.to > from).every((span) => span.accepted))) segment.classList.add("accepted-part");
       text.append(segment);
     }
     if (!cell.text.length) text.setAttribute("aria-label", cell.status === "alignment" ? "Alignment space" : "Empty line");
