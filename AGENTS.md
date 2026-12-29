@@ -198,6 +198,21 @@ the local-only exception.
 For HA Ops visual UI behavior, run the affected flow with Playwright through
 Shared MCP and inspect screenshot or DOM evidence; do not treat green non-visual unit tests as sufficient
 for HA Ops rendering under the global verification policy.
+## Section Help and explanatory content
+
+For every future new or touched HA Ops section needing more than one short line
+of explanation, include section Help in its feature intent and acceptance criteria.
+Use an accessible header control with the bundled `mdi:comment-question-outline`
+icon, a meaningful accessible name, keyboard operation and expanded-state feedback.
+Fetch that section's same-App documentation only when Help is explicitly expanded;
+never embed long Help content in the initial bundle, page or hidden DOM. Provide
+accessible loading feedback, a local error and Retry. Documentation contains no
+keys or private data; this does not imply a public documentation site.
+Indent expanded content consistently with the section text and use Title Case
+headings. Essential one-line status, safety warnings and destructive confirmation
+text stay visible without expanding Help. This rule governs future feature work;
+it does not itself implement Help or retrofit existing sections.
+
 ## App-wide button appearance
 
 This contract applies throughout HA Ops: dashboard actions, tools, editors,

@@ -1175,3 +1175,23 @@ linear monotonic status moves, raw bytes/modes/history, old audit ledgers and
 coordinator/receipt provenance. Reuse unchanged product/Lab evidence. Include one
 existing actual complete/repeat or interruption fixture for the touched runner;
 the full suite remains a hosted exact-SHA publication gate.
+
+## Temporary History UI Quarantine
+
+Select `test_native_ui.py::test_history_ui_quarantine_keeps_changes_and_pending_recovery_without_effects`
+with the existing fresh primary-GID scratch, `node`/`native-files` prerequisites
+and protected runner. Add affected native page lifecycle, History request-freshness
+and existing storage recovery summary/confirmation selectors. The guard executes
+production render methods: normal App has no History mount, populated History mode
+renders nothing, and Changes remains shown with pending Restore/Apply/Save recovery
+without a diff, in normal/direct transport contexts. Rendering issues no commands.
+Backend History APIs and operation-owned recovery remain unchanged.
+
+Rebuild the tracked main bundle using installed locked frontend dependencies.
+Separate actual normal-App desktop/narrow Shared MCP proof must show absent
+History list/raw diff/flat chooser/new Restore initiator and retained Changes and
+recovery. Component-method proof is not a screenshot or physical-device result.
+History may return only after separate task 20 is implemented, reviewed and
+user-accepted; no URL/feature flag or unrelated release work exposes legacy UI.
+No full local suite is justified by this bounded containment; retain focused
+readiness and hosted publication gates.

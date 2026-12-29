@@ -1,5 +1,15 @@
 # 2026-12-29
 
+- 20. [TODO] Redesign Git History and historical Restore for a future version
+  - Keep History browsing and Restore initiation hidden until this separate redesign is implemented, reviewed and user-accepted; retain existing Changes/direct operation recovery. Version number is TBD.
+  - Plan and acceptance: [Git History redesign](docs/planned-git-history-redesign.md), including fresh-result viewport handling, native hierarchical file preview, distinct Commit Changes and current-HA Restore intention, dedicated reviewed Restore Commit and explicit open questions.
+  - Boundary: pending design/implementation task; current UI containment does not complete this task. No release, live change or broader Restore coordination is authorized here.
+
+- 19. [TODO] Refine encryption key and file-selection UX
+  - Record the agreed key list, validation, secret cleanup, file indicators and lazy section Help behavior; preserve current backend/security/recovery until this separate work is implemented and reviewed.
+  - Plan and acceptance: [Encryption UX](docs/planned-encryption-ux.md). Key necessity/use indicators are omitted from this proposed iteration; no long-term performance or key-deletion safety claim is made.
+  - Boundary: future encryption UX only, separate from History task 20 and dependency/toolchain task 18. No version number, release or live installation is assigned.
+
 - 18. [TODO] Update dependencies and align the isolated toolchain for HA Ops 3.3
   - Start with incremental local runtime/package upgrades; preserve existing dependencies and caches where compatible. Use targeted repair first and a justified full reinstall only when needed. Keep independent lock-based `npm ci` verification in CI.
   - Plan and acceptance: [HA Ops 3.3 dependency and toolchain maintenance](docs/planned-3.3-dependency-updates.md), including Node/Python alignment, complete direct/transitive/runtime/base/Actions/tool inventory, architect-led blocker decisions, platform/UI proof, rollback and resource-aware cleanup.

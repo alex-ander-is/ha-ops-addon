@@ -1725,3 +1725,40 @@ assert.equal(page.seenEntries.size,3);
     result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
     assert ".previewLog=${this.state.last_action === 'native_preview'}" in source
+
+
+def test_history_ui_quarantine_keeps_changes_and_pending_recovery_without_effects():
+    source=SOURCE.read_text()
+    preview=source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
+    app=source[source.index('class HaOpsApp extends'):source.index('// Defer normal App startup')]
+    script="""
+const assert=require('node:assert/strict');class LitElement {requestUpdate(){}};
+const css=()=>'',nothing=null,TEXT={},TEXT_KEYS={};let fixtureFilePreview=false;
+const text=value=>Array.isArray(value)?value.map(text).join(''):value==null||typeof value==='function'?'':String(value);
+const html=(parts,...values)=>parts.reduce((out,part,i)=>out+part+text(values[i]),'');
+const t=key=>key,window={haOpsDirect:false};
+"""+preview+app+"""
+const hidden=new HaOpsNativePreview();hidden.mode='history';hidden.connection='http';
+hidden.history={commits:[{commit:'a'.repeat(40)}]};hidden.historyDiff={patch:'private historical text',paths:['homeassistant/a.yaml']};
+hidden.historySelected=new Set(['homeassistant/a.yaml']);hidden.applyReview={write_policy:'restore',patch:'private review'};hidden.error='old error';
+hidden.historyTemplate=()=>{throw Error('History must not render');};hidden.applyTemplate=()=>{throw Error('History must not expose Restore');};
+assert.equal(hidden.render(),nothing);
+for(const direct of [false,true]){
+ window.haOpsDirect=direct;
+ const frame=Object.create(HaOpsApp.prototype);Object.assign(frame,{directMode:direct,view:{native:{prepared:true,confirmed:true}},state:{},connection:'http',mutationBlocked:()=>false,isRunning:()=>false,actionButton:()=>nothing,previewTemplate:()=>nothing,renderGitAccess:()=>nothing,nativeStorageRecoveryOwnsPanel:()=>false});
+ const rendered=frame.render();assert(rendered.includes('mode="changes"'));assert(rendered.includes('data-testid="change-list"'));
+ assert(!rendered.includes('mode="history"'));assert(!rendered.includes('data-testid="git-history"'));assert(!rendered.includes('Git History'));assert(!rendered.includes('Restore Preview'));
+ if(!direct)assert(rendered.includes('mode="structure"'));
+ for(const kind of ['restore','apply','save']){
+  const panel=new HaOpsNativePreview();panel.mode='changes';panel.connection='http';panel.result=null;panel.runCommand=()=>{throw Error('Rendering must not issue recovery');};
+  const operation={operation_id:'owned',phase:'recovery_required',available:true,write_policy:kind,inspect_available:true};
+  panel.config=kind==='save'?{save_operation:operation}:{apply_operation:operation};let shown;
+  panel.toggleAttribute=(name,value)=>{if(name==='shown')shown=value;};panel.updated(new Map([['config',null]]));assert.equal(shown,true);
+  const view=panel.render();assert(view.includes('Changes'));
+  if(kind==='save')assert(view.includes('Inspect Save'));
+  else {assert(view.includes('data-testid="native-recovery-summary"'));assert(view.includes('data-testid="native-rollback-apply"'));assert(view.includes(kind==='restore'?'Native exact Restore':'Native Apply'));}
+ }
+}
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=8)
+    assert result.returncode==0,result.stderr

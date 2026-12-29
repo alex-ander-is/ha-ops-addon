@@ -2193,8 +2193,7 @@ class HaOpsNativePreview extends LitElement {
   render() {
     const blocked = this.blocked || this.pending || this.scopeDirty;
     if (this.mode === 'structure') return this.structureTemplate(blocked);
-    if (this.mode === 'history') return html`<h2>Git History</h2>${this.historyTemplate(blocked)}${this.applyTemplate(blocked, false)}
-      ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : nothing}`;
+    if (this.mode === 'history') return nothing;
     const files = this.result?.patches || [];
     const diffFiles = files.filter(row => this.contentCapable(row));
     const expandable = diffFiles.length > 0 || this.changeTreeRows().some(node => node.children.size > 0);
@@ -2551,9 +2550,7 @@ class HaOpsApp extends LitElement {
         ${!this.directMode ? html`<ha-ops-native-preview ?inert=${fixtureFilePreview} mode="structure" data-testid="tracked-structure"
           .backendVersion=${this.backendVersion} .config=${native} .blocked=${controlsBlocked}
           .draftChanged=${dirty => {this.scopeDirty = dirty;}}
-          .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'structure')}></ha-ops-native-preview>
-        <ha-ops-native-preview ?inert=${fixtureFilePreview} mode="history" data-testid="git-history" .backendVersion=${this.backendVersion} .config=${native}
-          .scopeDirty=${this.scopeDirty} .blocked=${controlsBlocked} .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'history')}></ha-ops-native-preview>` : nothing}
+          .connection=${this.connection} .runCommand=${(command, payload) => this.runNative(command, payload, 'structure')}></ha-ops-native-preview>` : nothing}
       </main>
       <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary"
         .opened=${this.confirmOpen}
