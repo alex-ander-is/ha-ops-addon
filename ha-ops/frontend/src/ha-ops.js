@@ -1,7 +1,7 @@
 import "./button-theme.js";
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { live } from "lit/directives/live.js";
-import { mdiFileOutline, mdiFileLockOutline, mdiFileLockOpenOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline } from "@mdi/js";
+import { mdiFileOutline, mdiFileLockOutline, mdiFileLockOpenOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline, mdiCommentQuestionOutline } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -824,7 +824,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { encryptionStatus:{state:true}, encryptionImportActive:{state:true}, encryptionImport:{state:true}, encryptionConfirm:{state:true}, encryptionExport:{state:true}, nativeWrap:{state:true}, collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { encryptionPaste:{state:true}, encryptionFileName:{state:true}, encryptionLoad:{state:true}, encryptionError:{state:true}, encryptionNotice:{state:true}, encryptionForm:{state:true}, encryptionValidation:{state:true}, encryptionHelpOpen:{state:true}, encryptionHelpState:{state:true}, encryptionHelpText:{state:true}, encryptionKeyBusy:{state:true}, encryptionStatus:{state:true}, encryptionImport:{state:true}, encryptionConfirm:{state:true}, encryptionExport:{state:true}, nativeWrap:{state:true}, collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -907,6 +907,7 @@ class HaOpsNativePreview extends LitElement {
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
     .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
 
+    .encryption-section { margin:12px 0; } .encryption-content { padding-inline-start:20px; } .encryption-heading { display:flex;align-items:center;gap:8px; } .encryption-heading h3 { margin:0; } .encryption-help-icon { width:20px;height:20px;fill:currentColor; } .encryption-key-id { overflow-wrap:anywhere; } .encryption-help { white-space:pre-wrap; } .encryption-content vaadin-text-area { width:100%; }
     .storage-user-check { margin:16px 0;padding:16px;border:2px solid #c2410c;border-radius:8px;background:#ffedd5;color:#7c2d12; }
     .storage-user-check h3 { margin-top:0; }
 `;
@@ -914,7 +915,7 @@ class HaOpsNativePreview extends LitElement {
     super();
     this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.config = {}; this.draft = {include:[],exclude:[]}; this.dirty = false; this.result = null; this.error = ''; this.pending = false; this.confirmOpen = false; this.displayEpoch = 0; this.nativeDrafts = new Map(); this.nativeWrap=true; this.applyReview = null; this.applyConfirmOpen = false; this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyMessage = ""; this.saveReview = null; this.saveSubject = "Save selected Home Assistant changes"; this.parentsAck = false; this.cancelSaveConfirmation(); this.saveMessage = "";
     this.mode = 'changes';
-    this.encryptionStatus = null; this.encryptionImportActive=true; this.encryptionImport = ''; this.encryptionConfirm = null; this.encryptedPaths = new Set();
+    this.encryptionPaste='';this.encryptionFileName='';this.encryptionLoad='idle';this.encryptionError='';this.encryptionNotice='';this.encryptionForm=false;this.encryptionValidation=null;this.encryptionHelpOpen=false;this.encryptionHelpState='idle';this.encryptionHelpText='';this.encryptionEpoch=0;this.encryptionInputEpoch=0;this.encryptionHelpEpoch=0;this.encryptionKeyBusy=false;this.encryptionOwner=null;this.encryptionRequests=new Set();this.encryptionStatus = null; this.encryptionImport = ''; this.encryptionConfirm = null; this.encryptedPaths = new Set();
     this.scopeDirty = false;
     this.treeErrors = new Map();
     this.treeEpoch = 0;
@@ -954,18 +955,18 @@ class HaOpsNativePreview extends LitElement {
   }
   invalidateResult() { for(const node of this.renderRoot?.querySelectorAll?.('ha-ops-cm6-prototype')||[]) this.cancelFile(node.snapshot.path); this.history=null; this.historyDiff=null; this.historySelected=new Set(); this.applyAck = false; this.applyParentsAck = false; this.applyBackupAck = false; this.applyReview = null; this.applyConfirmOpen = false; this.result = null; this.saveReview = null; this.cancelSaveConfirmation(); this.selectedFiles = new Set(); this.displayEpoch++; }
   connectedCallback() { super.connectedCallback?.();
-    this.encryptionLocked = () => this.invalidateEncryptedViews();
+    this.encryptionLocked = event => {const preserveInput=Boolean(event?.detail?.selectionChanged && event.detail.origin===this && event.detail.preserveForm);this.resetEncryptionContext(preserveInput);this.invalidateEncryptedViews(preserveInput);if(!event?.detail?.selectionChanged){this.encryptionLoad='error';this.encryptionError='Encryption authorization unavailable. Reopen Home Assistant or retry loading keys.';}};
     this.encryptionStateChanged = event => this.syncEncryptionRows(event.detail.rows, event.detail.source);
     globalThis.addEventListener?.('ha-ops-encryption-state', this.encryptionStateChanged);
     globalThis.addEventListener?.('ha-ops-encryption-lock', this.encryptionLocked);
-    this.beforeNativeUnload=event=>this.warnNativeUnload(event);globalThis.addEventListener?.("beforeunload",this.beforeNativeUnload); this.invalidateResult();this.recoveryTimer=setInterval(()=>{this.recoveryTick=performance.now();if(this.config?.apply_operation?.lifecycle)this.refreshRecoveryStatus();},1000); }
-  invalidateEncryptedViews() {
+    this.beforeNativeUnload=event=>{this.clearEncryptionInput();this.warnNativeUnload(event);};globalThis.addEventListener?.("beforeunload",this.beforeNativeUnload); this.invalidateResult();this.recoveryTimer=setInterval(()=>{this.recoveryTick=performance.now();if(this.config?.apply_operation?.lifecycle)this.refreshRecoveryStatus();},1000); }
+  invalidateEncryptedViews(preserveInput=false) {
     // Teardown may suspend an editor. Purge only after it has finished.
     this.invalidateResult();
     for (const key of this.nativeDrafts.keys()) {
       try { if (this.encryptedPaths.has(JSON.parse(key)[1])) this.nativeDrafts.delete(key); } catch {}
     }
-    this.encryptionImport=''; this.encryptionConfirm=null;
+    if(!preserveInput)this.clearEncryptionInput(); this.encryptionConfirm=null;
     this.resetTreeReads();
     this.treeBranches=new Map([...this.treeBranches].map(([path,branch])=>[path,{
       ...branch,items:branch.items.map(row=>row.encrypted?{...row,decrypted:false}:row),
@@ -1008,7 +1009,7 @@ class HaOpsNativePreview extends LitElement {
   recoveryDeadline(operation) {
     const date=new Date(operation?.lifecycle?.deadline*1000);return Number.isFinite(date.getTime()) ? date.toISOString() : 'unavailable';
   }
-  disconnectedCallback() { globalThis.removeEventListener?.('ha-ops-encryption-lock',this.encryptionLocked);globalThis.removeEventListener?.('ha-ops-encryption-state',this.encryptionStateChanged);this.invalidateEncryptedViews();globalThis.removeEventListener?.("beforeunload",this.beforeNativeUnload);this.recoveryAction=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
+  disconnectedCallback() { this.resetEncryptionContext();globalThis.removeEventListener?.('ha-ops-encryption-lock',this.encryptionLocked);globalThis.removeEventListener?.('ha-ops-encryption-state',this.encryptionStateChanged);this.invalidateEncryptedViews();globalThis.removeEventListener?.("beforeunload",this.beforeNativeUnload);this.recoveryAction=null;this.storageConfirmation=null;this.storageLifecycleConfirmation=null;clearInterval(this.recoveryTimer);this.recoveryConfirm=null;this.invalidateResult();this.resetTreeReads();super.disconnectedCallback?.(); }
   fileChoiceBlocked() { return this.blocked || this.pending || !['connected', 'http'].includes(this.connection) || !this.result; }
   toggleFile(path, checked, checkbox) {
     const exists = this.result?.patches?.some(file => file.path === path && file.eligible !== false);
@@ -1296,6 +1297,12 @@ class HaOpsNativePreview extends LitElement {
   }
   cancelFile(path) {
     const editor=this.nativeEditor(path),detail=this.fileDetails.get(path);
+    if(this.encryptedPaths.has(path) || detail?.encrypted || this.result?.patches?.some(row=>row.path===path && row.encrypted)) {
+      detail?.request?.controller?.abort();editor?.remove();
+      const details=new Map(this.fileDetails);details.delete(path);this.fileDetails=details;
+      for(const key of this.nativeDrafts.keys()){try{if(JSON.parse(key)[1]===path)this.nativeDrafts.delete(key);}catch{}}
+      this.displayEpoch++;return;
+    }
     if(detail?.snapshot&&editor?.session) {
       let candidate;
       try{candidate=editor.captureCandidate();}catch{/* Conflicted drafts still retain exact native history. */}
@@ -1441,16 +1448,17 @@ class HaOpsNativePreview extends LitElement {
     this.fileDetails = entries.set(path, detail);
   }
   updated(changed) {
+    if(changed.has('connection') && !['connected','http'].includes(this.connection)){this.resetEncryptionContext();this.invalidateEncryptedViews();}
+    if(changed.has('mode') && this.mode!=='structure')this.resetEncryptionContext();
     if (this.result && (changed.has('selectedFiles') || changed.has('result'))) {
       const allowed = new Set(this.result.patches.filter(row => row.eligible !== false).map(row => row.path));
       const selected = new Set([...this.selectedFiles].filter(path => allowed.has(path)));
       if (selected.size !== this.selectedFiles.size) this.selectedFiles = selected;
     }
     if (this.mode === 'changes') this.toggleAttribute?.('shown', Boolean(this.result || this.error || this.pending || this.config?.apply_operation || this.config?.save_operation || this.applyMessage || this.saveMessage || this.rollbackReceipt));
-    if (this.mode === 'structure' && !this.treeBranches.has('')) this.loadBranch('');
     if (changed.has('scopeDirty') && this.scopeDirty) this.invalidateResult();
     if (changed.has('rollbackReceipt')) this.showRollbackReceipt();
-    if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) this.invalidateEncryptedViews();
+    if (changed.has('backendVersion') && changed.get('backendVersion') !== this.backendVersion) {this.resetEncryptionContext();this.invalidateEncryptedViews();}
     if (this.saveConfirmation && !this.currentSaveConfirmation(this.saveConfirmation)) this.cancelSaveConfirmation();
     if (changed.has('blocked') && this.blocked) { this.confirmOpen = false; this.cancelSaveConfirmation(); this.applyConfirmOpen = false; }
     if (changed.has('config') && this.config) {
@@ -1466,9 +1474,11 @@ class HaOpsNativePreview extends LitElement {
       if (readinessKey !== this.readinessKey) { this.readinessKey = readinessKey; this.invalidateResult(); }
       const key = JSON.stringify(this.config.selection);
       if (key !== this.selectionKey) { this.selectionKey = key; if (!this.dirty) { this.draft = structuredClone(this.config.selection || {include:[],exclude:[]}); this.setDraftDirty(false); } this.invalidateResult(); }
-      if (this.source !== this.config.source) { this.source = this.config.source; this.invalidateEncryptedViews(); }
+      if (this.source !== this.config.source) { this.source = this.config.source; this.resetEncryptionContext();this.invalidateEncryptedViews(); }
     }
     if (changed.has('connection') && !['connected','http'].includes(this.connection)) { this.invalidateEncryptedViews(); this.confirmOpen = false; }
+    if(this.mode==='structure' && ['connected','http'].includes(this.connection) && this.encryptionLoad==='idle' && !this.blocked && !this.pending && !this.encryptionOwner)this.encryptionAction('status');
+    if(this.mode==='structure' && ['connected','http'].includes(this.connection) && !['idle','loading'].includes(this.encryptionLoad) && !this.encryptionOwner && !this.treeBranches.has(''))this.loadBranch('');
   }
   visibleTreeRows() {
     const rows = [];
@@ -1498,6 +1508,7 @@ class HaOpsNativePreview extends LitElement {
     this.treeBranches = new Map(this.treeBranches).set(path, branch);
     const current = () => epoch === this.treeEpoch && this.treeBranches.get(path)?.request === branch.request;
     const promise = this.treeQueue.catch(() => {}).then(async () => {
+      if(this.encryptionOwner)await this.encryptionOwner.finished;
       if (!current()) return;
       const controller = new AbortController(); this.treeRead = controller;
       try {
@@ -2044,58 +2055,119 @@ class HaOpsNativePreview extends LitElement {
       <title>${opened ? 'Encrypted — decrypted' : 'Encrypted — locked'}</title>
       <path d=${opened ? mdiFileLockOpenOutline : mdiFileLockOutline}></path></svg>`;
   }
-  async encryptionAction(action, body, download=false) {
-    if (this.pending || this.blocked) return;
-    this.pending = true; this.error = '';
-    this.dispatchEvent(new CustomEvent('encryption-busy', {bubbles:true,composed:true,detail:true}));
-    try {
-      const response = await fetch(new URL(`encryption/${action}`, baseUrl()), {
-        method: body === undefined ? 'GET' : 'POST', cache:'no-store',
-        headers:{'Accept':'application/json','Content-Type':'application/json'},
-        ...(body === undefined ? {} : {body:JSON.stringify(body)}),
-      });
-      if (download && response.ok) {
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a'); link.href=url; link.download=`ha-ops-recovery-${body.key_id}.txt`;
-        link.click(); setTimeout(()=>URL.revokeObjectURL(url),0); return;
-      }
-      const value = await response.json();
-      if (!response.ok || !value.ok) {
-        if ([401,403].includes(response.status)) globalThis.dispatchEvent(new CustomEvent('ha-ops-encryption-lock'));
-        throw Error(value.message || 'Encryption action unavailable');
-      }
-      if (action==='status') this.encryptionStatus=value;
-      if (['create','import','intention','active'].includes(action) || action==='status' && Object.keys(value.keys || {}).length) this.dispatchEvent(new CustomEvent('encryption-enabled',{bubbles:true,composed:true}));
-      if (['create','import'].includes(action)) { this.encryptionExport=value.key_id; this.encryptionImport=''; }
-      if (['create','import','active','lock','intention'].includes(action)) {
-        globalThis.dispatchEvent(new CustomEvent('ha-ops-encryption-lock'));
-        if (action!=='lock') {
-          const status=await fetch(new URL('encryption/status',baseUrl()),{cache:'no-store'});
-          const keys=await status.json(); if(status.ok && keys.ok)this.encryptionStatus=keys;
-        }
-        await this.refreshTree();
-      }
-    } catch(error) { this.error=error.message; }
-    finally {
-      this.pending=false;
-      this.dispatchEvent(new CustomEvent('encryption-busy',{bubbles:true,composed:true,detail:false}));
-    }
+  clearEncryptionInput() {
+    clearTimeout(this.encryptionValidationTimer);this.encryptionInputEpoch++;
+    for(const request of this.encryptionRequests || [])if(request.purpose==='validation')request.controller.abort();
+    this.encryptionImport='';this.encryptionPaste='';this.encryptionFileName='';this.encryptionValidation=null;this.encryptionForm=false;
+    for(const node of this.renderRoot?.querySelectorAll?.('[data-key-input]') || [])node.value='';
   }
-  async lockEncryption() {
-    globalThis.dispatchEvent(new CustomEvent('ha-ops-encryption-lock'));
+  resetEncryptionContext(preserveInput=false) {
+    this.encryptionEpoch++;for(const request of this.encryptionRequests || [])request.controller.abort();if(!preserveInput)this.clearEncryptionInput();this.encryptionStatus=null;this.encryptionLoad='idle';
+    this.encryptionError='';this.encryptionNotice='';this.encryptionHelpOpen=false;
+    this.encryptionHelpEpoch++;this.encryptionHelpText='';this.encryptionHelpState='idle';
+  }
+  beginEncryptionWork() {
+    if(this.encryptionOwner)return null;
+    const owner={};owner.finished=new Promise(resolve=>{owner.finish=resolve;});this.encryptionOwner=owner;this.encryptionKeyBusy=true;
+    this.dispatchEvent(new CustomEvent('encryption-busy',{bubbles:true,composed:true,detail:true}));return owner;
+  }
+  endEncryptionWork(owner) {
+    if(this.encryptionOwner!==owner)return;
+    this.encryptionOwner=null;this.encryptionKeyBusy=false;owner.finish();
+    this.dispatchEvent(new CustomEvent('encryption-busy',{bubbles:true,composed:true,detail:false}));
+    if(this.encryptionForm && this.encryptionValidation?.state==='waiting'){clearTimeout(this.encryptionValidationTimer);this.encryptionValidationTimer=setTimeout(()=>this.queueKeyValidation(),Math.max(0,(this.encryptionValidationDue || 0)-performance.now()));}
+  }
+  editEncryptionInput(value, source='paste') {
+    this.encryptionInputEpoch++;clearTimeout(this.encryptionValidationTimer);
+    this.encryptionImport=value;this.encryptionPaste=source==='paste'?value:'';if(source==='paste')this.encryptionFileName='';
+    if(new TextEncoder().encode(value).length>65536 || new TextEncoder().encode(JSON.stringify({identity:value})).length>131072){this.encryptionValidation={state:'invalid',message:'Invalid key format'};return;}
+    this.encryptionValidation=value.trim()?{state:'waiting'}:null;
+    this.encryptionValidationDue=performance.now()+400;
+    if(value.trim())this.encryptionValidationTimer=setTimeout(()=>this.queueKeyValidation(),400);
+  }
+  async readEncryptionFile(event) {
+    const inputNode=event.target,file=inputNode?.files?.[0],epoch=this.encryptionEpoch;if(inputNode)inputNode.value='';
+    this.editEncryptionInput('');const input=++this.encryptionInputEpoch;
+    if(!file)return;
+    if(file.size>65536){this.encryptionValidation={state:'invalid',message:'Invalid key format'};return;}
     try {
-      const response=await fetch(new URL('encryption/lock',baseUrl()),{
-        method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:'{}',
-      });
-      const value=await response.json();
-      if(!response.ok || !value.ok)throw Error(value.message || 'Lock authorization unavailable');
-    } catch(error) { this.error=error.message; }
+      let value;
+      if(typeof file.arrayBuffer==='function'){const bytes=await file.arrayBuffer();try{value=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{if(epoch===this.encryptionEpoch && input===this.encryptionInputEpoch && this.encryptionForm)this.encryptionValidation={state:'invalid',message:'Invalid key format'};return;}}
+      else value=await file.text();
+      if(epoch===this.encryptionEpoch && input===this.encryptionInputEpoch && this.encryptionForm){this.encryptionFileName=file.name || 'Selected key file';this.editEncryptionInput(value,'file');}}
+    catch {if(epoch===this.encryptionEpoch && input===this.encryptionInputEpoch)this.encryptionValidation={state:'error',message:'Key file unavailable. Choose the file again.'};}
+    finally {if(inputNode)inputNode.value='';}
+  }
+  async encryptionRequest(path, options={}, kind='json', purpose='read') {
+    const epoch=this.encryptionEpoch,controller=new AbortController(),request={controller,purpose};this.encryptionRequests.add(request);let timer;
+    const cancelled=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(Error('Encryption request cancelled. Refresh status before retrying an action.')),{once:true}));
+    try {
+      return await Promise.race([cancelled,(async()=>{const response=await fetch(new URL(path,baseUrl()),{...options,signal:controller.signal,cache:'no-store'});if([401,403].includes(response.status)){if(epoch===this.encryptionEpoch)globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock'));throw Error('Encryption authorization unavailable. Reopen Home Assistant or retry loading keys.');}const value=await response[kind]();return {response,value};})(),
+        new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Encryption request timed out. Refresh status before retrying an action.'));},40000);})]);
+    }finally{clearTimeout(timer);this.encryptionRequests.delete(request);}
+  }
+  async queueKeyValidation() {
+    if(!this.encryptionForm || !this.encryptionImport.trim() || this.encryptionOwner || this.encryptionValidation?.state==='invalid')return;
+    if(this.blocked || this.pending || this.treeRead || this.treeRefreshing){clearTimeout(this.encryptionValidationTimer);this.encryptionValidationTimer=setTimeout(()=>this.queueKeyValidation(),400);return;}
+    const epoch=this.encryptionEpoch,input=this.encryptionInputEpoch,identity=this.encryptionImport;
+    const owner=this.beginEncryptionWork();if(!owner)return;
+    this.encryptionValidation={state:'loading'};
+    try {
+      const {response,value}=await this.encryptionRequest('encryption/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identity})},'json','validation');
+      if(epoch!==this.encryptionEpoch || input!==this.encryptionInputEpoch || !this.encryptionForm)return;
+      if([401,403].includes(response.status)){globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock'));return;}
+      if(!response.ok || !value.ok)throw Error('Key validation unavailable. Retry validation.');
+      this.encryptionValidation=value.valid?{...value,state:'valid'}:{state:'invalid',message:'Invalid key format'};
+    }catch {if(epoch===this.encryptionEpoch && input===this.encryptionInputEpoch && this.encryptionForm)this.encryptionValidation={state:'error',message:'Key validation unavailable. Retry validation.'};}
+    finally {this.endEncryptionWork(owner);}
+  }
+  async toggleEncryptionHelp() {
+    this.encryptionHelpOpen=!this.encryptionHelpOpen;const request=++this.encryptionHelpEpoch;
+    if(!this.encryptionHelpOpen){this.encryptionHelpText='';this.encryptionHelpState='idle';return;}
+    const epoch=this.encryptionEpoch;this.encryptionHelpState='loading';
+    try {const {response,value:text}=await this.encryptionRequest('assets/encryption-help.txt',{},'text');if(!response.ok)throw Error();
+      if(epoch===this.encryptionEpoch && request===this.encryptionHelpEpoch && this.encryptionHelpOpen){this.encryptionHelpText=text;this.encryptionHelpState='loaded';}}
+    catch {if(epoch===this.encryptionEpoch && request===this.encryptionHelpEpoch && this.encryptionHelpOpen)this.encryptionHelpState='error';}
+  }
+  async encryptionAction(action, body, download=false) {
+    const effect=['create','import','active','intention'].includes(action);
+    if(this.pending || this.blocked || this.encryptionOwner || this.treeRead || this.treeRefreshing || [...this.treeBranches.values()].some(branch=>branch.loading) || effect && !['loaded','empty'].includes(this.encryptionLoad))return;
+    const owner=this.beginEncryptionWork();if(!owner)return;
+    let epoch=this.encryptionEpoch,input=this.encryptionInputEpoch,effectIssued=false,effectConfirmed=false,effectRefused=false;this.encryptionError='';
+    if(action==='status')this.encryptionLoad='loading';
+    const current=()=>epoch===this.encryptionEpoch;
+    try {
+      effectIssued=effect;
+      const {response,value}=await this.encryptionRequest(`encryption/${action}`,{method:body===undefined?'GET':'POST',headers:{'Accept':'application/json','Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},download?'blob':'json');
+      if(download && response.ok){const blob=value;if(!current())return;const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download=`ha-ops-recovery-${body.key_id}.txt`;link.click();}finally{URL.revokeObjectURL(url);}return;}
+      if(!current())return;
+      if(!response.ok || !value.ok){effectRefused=effect && response.status===409 && value?.ok===false && typeof value.message==='string';if([401,403].includes(response.status))globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock'));throw Error(value.message || 'Encryption action unavailable');}
+      effectConfirmed=effect;
+      if(action==='status'){this.encryptionStatus=value;this.encryptionLoad=Object.keys(value.keys || {}).length?'loaded':'empty';}
+      if(['create','import','intention','active'].includes(action) || action==='status' && Object.keys(value.keys || {}).length)this.dispatchEvent(new CustomEvent('encryption-enabled',{bubbles:true,composed:true}));
+      const preserveForm=action==='import' && input!==this.encryptionInputEpoch;
+      if(['create','import'].includes(action)){this.encryptionExport=value.key_id;if(!preserveForm)this.clearEncryptionInput();input=this.encryptionInputEpoch;}
+      if(value.selection_changed || action==='intention'){
+        globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock',{detail:{selectionChanged:true,origin:this,preserveForm}}));epoch=this.encryptionEpoch;input=this.encryptionInputEpoch;
+        this.encryptionNotice=action==='intention'?'Encryption intention changed. Review affected previews again.':'Changing the key protects future commits. It does not revoke access to older copies. Review affected previews again.';
+      }
+      if(['create','import','active','intention'].includes(action)){
+        const {response:status,value:keys}=await this.encryptionRequest('encryption/status');if(!current())return;
+        if(!status.ok || !keys.ok)throw Error('Key status unavailable. Retry loading keys.');
+        this.encryptionStatus=keys;this.encryptionLoad=Object.keys(keys.keys || {}).length?'loaded':'empty';
+        if(value.selection_changed || action==='intention'){this.endEncryptionWork(owner);await this.refreshTree();}
+      }
+    }catch(error){if(current()){
+      if(effectRefused){this.encryptionError=error.message;return;}
+      if(effectIssued && !effectConfirmed){const preserveForm=action==='import' && input!==this.encryptionInputEpoch;globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock',{detail:{selectionChanged:true,origin:this,preserveForm}}));epoch=this.encryptionEpoch;this.encryptionStatus=null;this.encryptionLoad='uncertain';this.encryptionNotice='Key action outcome is unknown. Reload key status before another key action.';}
+      else this.encryptionLoad='error';
+      this.encryptionError=error.message;}}
+    finally {this.endEncryptionWork(owner);}
   }
   encryptionCheckbox(row, blocked) {
     if (row.kind!=='file') return nothing;
     return html`<vaadin-checkbox aria-label=${`Encrypt file ${row.name}`} data-encrypt-path=${row.path}
-      .checked=${live(Boolean(row.intended_encrypt))} ?disabled=${blocked || !row.eligible || !this.encryptionStatus}
+      .checked=${live(Boolean(row.intended_encrypt))} ?disabled=${blocked || !row.eligible || !['loaded','empty'].includes(this.encryptionLoad) || !this.encryptionStatus || (!row.intended_encrypt && !this.encryptionStatus.active)}
       @change=${event=>{
         event.target.checked=Boolean(row.intended_encrypt);
         if(blocked || !row.eligible)return;
@@ -2104,29 +2176,34 @@ class HaOpsNativePreview extends LitElement {
       }}></vaadin-checkbox>`;
   }
   encryptionTemplate(blocked) {
-    return html`<vaadin-details summary="Encryption keys">
-      <div class="actions">
-        <vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.encryptionAction('status')}>Load encryption keys</vaadin-button>
-        <vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.encryptionAction('create',{})}>Create key</vaadin-button>
-        <vaadin-button theme="secondary" ?disabled=${!['connected','http'].includes(this.connection)} @click=${()=>this.lockEncryption()}>Lock</vaadin-button>
-      </div>
-      <p>Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.</p>
-      <vaadin-text-area label="Native age identity to import" .value=${this.encryptionImport}
-        ?disabled=${blocked} @value-changed=${event=>{this.encryptionImport=event.detail.value || '';}}></vaadin-text-area>
-      <vaadin-checkbox .checked=${this.encryptionImportActive} ?disabled=${blocked} @checked-changed=${event=>{this.encryptionImportActive=event.detail.value;}}>Use for new encryption</vaadin-checkbox>
-      <vaadin-button theme="secondary" ?disabled=${blocked || !this.encryptionImport.trim()}
-        @click=${()=>this.encryptionAction('import',{identity:this.encryptionImport,active:this.encryptionImportActive})}>Import existing key</vaadin-button>
-      ${Object.entries(this.encryptionStatus?.keys || {}).map(([id,recipient])=>html`<div class="actions">
-        <code title=${id}>${id.slice(0,16)}</code>${this.encryptionStatus.active===id?html`<span>Active</span>`:!recipient.startsWith('age1pq1')?html`<span>Historical decryption key</span>`:html`<vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.encryptionAction('active',{key_id:id})}>Use key</vaadin-button>`}
-        <vaadin-button theme="secondary" ?disabled=${blocked} @click=${()=>this.encryptionAction('export',{key_id:id},true)}>Download recovery key</vaadin-button>
-      </div>`)}
-      ${this.encryptionExport?html`<p role="status">Key ready. Download a recovery copy and save it outside Home Assistant.</p>`:nothing}
-    </vaadin-details>
+    const busy=blocked || this.encryptionKeyBusy || this.treeRefreshing || Boolean(this.treeRead),effectBlocked=busy || !['loaded','empty'].includes(this.encryptionLoad),validation=this.encryptionValidation;
+    return html`<section class="encryption-section" aria-labelledby="encryption-heading">
+      <div class="encryption-heading"><h3 id="encryption-heading">Encryption Keys</h3>
+        <vaadin-button theme="icon tertiary" aria-label="Help For Encryption Keys" aria-controls="encryption-help" aria-expanded=${String(this.encryptionHelpOpen)} @click=${()=>this.toggleEncryptionHelp()}><svg class="encryption-help-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${typeof mdiCommentQuestionOutline==='undefined'?'':mdiCommentQuestionOutline}></path></svg></vaadin-button></div>
+      <div class="encryption-content">
+        <p>Stored keys remain available after closing this view, reload, and App restart.</p>
+        <p>Changing the key protects future commits. It does not revoke access to older copies.</p>
+        <p>Save a recovery key outside Home Assistant. Downloading it does not verify that you hold an external copy.</p>
+        ${this.encryptionLoad==='loading'?html`<p role="status">Loading Encryption Keys…</p>`:this.encryptionLoad==='empty'?html`<p role="status">No Stored Keys</p>`:nothing}
+        ${this.encryptionError?html`<p role="alert" class="error">${this.encryptionError}</p><vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.encryptionAction('status')}>Retry Loading Keys</vaadin-button>`:nothing}
+        ${this.encryptionNotice?html`<p role="status">${this.encryptionNotice}</p>`:nothing}
+        <div class="actions"><vaadin-button theme="secondary" ?disabled=${effectBlocked} @click=${()=>this.encryptionAction('create',{})}>Create Key</vaadin-button>
+        <vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>{this.encryptionForm=true;}}>Use Custom Key</vaadin-button></div>
+        <p>Create Key stores a new key and uses it for new commits. Use Custom Key validates your pasted key or key file before import.</p>
+        ${this.encryptionForm?html`<div role="group" aria-label="Custom Key">
+          <vaadin-text-area data-key-input label="Private Key" .value=${this.encryptionPaste} @value-changed=${event=>{if(event.detail.value!==this.encryptionPaste)this.editEncryptionInput(event.detail.value || '');}}></vaadin-text-area>
+          ${this.encryptionFileName?html`<p>Selected Key File: ${this.encryptionFileName}. Private text is hidden.</p>`:nothing}
+          <input data-key-input type="file" hidden @change=${event=>this.readEncryptionFile(event)}>
+          <div class="actions"><vaadin-button theme="secondary" @click=${()=>this.renderRoot.querySelector('input[type=file]').click()}>Choose Key File</vaadin-button><vaadin-button theme="secondary" @click=${()=>this.clearEncryptionInput()}>Close Custom Key</vaadin-button></div>
+          ${validation?html`<p role=${['invalid','error'].includes(validation.state)?'alert':'status'}>${validation.state==='waiting'?'Waiting To Validate…':validation.state==='loading'?'Validating Key…':validation.state==='valid'?validation.can_select?'Valid Key':'Valid Key. This key cannot be selected for new commits.':validation.message}</p>`:nothing}
+          ${validation?.state==='error'?html`<vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.queueKeyValidation()}>Retry Validation</vaadin-button>`:nothing}
+          <vaadin-button theme="secondary" ?disabled=${effectBlocked || validation?.state!=='valid'} @click=${()=>{if(this.encryptionValidation?.state==='valid')this.encryptionAction('import',{identity:this.encryptionImport,active:Boolean(this.encryptionValidation.can_select)});}}>${validation?.can_select?'Import And Use For New Commits':'Import Key'}</vaadin-button>
+        </div>`:nothing}
+        ${Object.entries(this.encryptionStatus?.keys || {}).map(([id,recipient])=>html`<div><code class="encryption-key-id">${id}</code><div class="actions">${this.encryptionStatus.active===id?html`<span>Used for New Commits</span>`:recipient.startsWith('age1pq1')?html`<vaadin-button theme="secondary" ?disabled=${effectBlocked} @click=${()=>this.encryptionAction('active',{key_id:id})}>Use For New Commits</vaadin-button>`:nothing}<vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.encryptionAction('export',{key_id:id},true)}>Download Recovery Key</vaadin-button></div></div>`)}
+        ${this.encryptionHelpOpen?html`<div id="encryption-help" aria-live="polite">${this.encryptionHelpState==='loading'?html`<p role="status">Loading Help…</p>`:this.encryptionHelpState==='error'?html`<p role="alert">Help unavailable.</p><vaadin-button theme="secondary" @click=${()=>{this.encryptionHelpOpen=false;this.toggleEncryptionHelp();}}>Retry Help</vaadin-button>`:html`<div class="encryption-help">${this.encryptionHelpText}</div>`}</div>`:nothing}
+      </div></section>
     <p>Encrypting new versions does not remove plaintext from earlier commits.</p>
-    <vaadin-confirm-dialog header="Store this file without encryption?" .opened=${Boolean(this.encryptionConfirm)}
-      confirm-theme="warning" cancel-theme="secondary" reject-theme="secondary" confirm-text="Store unencrypted" cancel-button-visible
-      @cancel=${()=>{this.encryptionConfirm=null;}} @closed=${()=>{this.encryptionConfirm=null;}}
-      @confirm=${()=>{const path=this.encryptionConfirm;this.encryptionConfirm=null;if(path)this.encryptionAction('intention',{path,enabled:false,confirmed:true});}}>
+    <vaadin-confirm-dialog header="Store This File Without Encryption?" .opened=${Boolean(this.encryptionConfirm)} confirm-theme="warning" cancel-theme="secondary" reject-theme="secondary" confirm-text="Store Unencrypted" cancel-button-visible @cancel=${()=>{this.encryptionConfirm=null;}} @closed=${()=>{this.encryptionConfirm=null;}} @confirm=${()=>{const path=this.encryptionConfirm;this.encryptionConfirm=null;if(path)this.encryptionAction('intention',{path,enabled:false,confirmed:true});}}>
       The next commit will store this file without encryption. Anyone with access to the repository will be able to read it, and its content will remain in Git history.
     </vaadin-confirm-dialog>`;
   }
@@ -2176,8 +2253,8 @@ class HaOpsNativePreview extends LitElement {
         <vaadin-grid-column header="Size" flex-grow="0" width="90px"
           ${columnBodyRenderer(row => row.kind === 'continuation' ? nothing : html`<span class="tree-reason" data-size-path=${row.path}
             title=${this.treeSizeReason(row)} aria-label=${`${this.treeSize(row)}${this.treeSizeReason(row) ? ' · ' + this.treeSizeReason(row) : ''}`}>${this.treeSize(row)}</span>`, [])}></vaadin-grid-column>
-        <vaadin-grid-column header="Encrypt" flex-grow="0" width="85px"
-          ${columnBodyRenderer(row => this.encryptionCheckbox(row, blocked), [blocked, this.encryptionStatus])}></vaadin-grid-column>
+        ${!this.directMode && ['connected','http'].includes(this.connection)?html`<vaadin-grid-column header="Encrypt" flex-grow="0" width="85px"
+          ${columnBodyRenderer(row => this.encryptionCheckbox(row, blocked), [blocked, this.encryptionStatus])}></vaadin-grid-column>`:nothing}
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>

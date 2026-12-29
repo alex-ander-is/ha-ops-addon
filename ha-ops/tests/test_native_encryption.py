@@ -598,3 +598,124 @@ const baseUrl=()=>new URL('http://synthetic.invalid/');
 """
     result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=10)
     assert result.returncode==0,result.stderr
+
+
+def test_pure_identity_validation_and_typed_failures(tmp_path, age):
+    from native_encryption import InvalidIdentity, ProviderUnavailable
+    store = KeyStore(tmp_path, age)
+    raw = subprocess.run([age.keygen, '-pq=true'], capture_output=True, check=True).stdout
+    before = list(tmp_path.iterdir())
+    valid = age.validate_identity(raw, expected_key_id='0' * 64)
+    assert valid['valid'] and valid['can_select'] and valid['matches_expected'] is False
+    assert list(tmp_path.iterdir()) == before and not store.directory.exists()
+    for value in (b'', b'not a private key', b'\xff', raw + raw, b'X' * 65537):
+        with pytest.raises(InvalidIdentity, match='Invalid key format'):
+            age.validate_identity(value)
+    assert not store.directory.exists()
+    first = store.import_key(raw, active=True)
+    catalog = store.directory / 'catalog.json'
+    witness = (catalog.read_bytes(), catalog.stat().st_mtime_ns, catalog.stat().st_ino)
+    assert not store.import_key(raw, active=True)['selection_changed']
+    assert not store.select(first['key_id'])['selection_changed']
+    assert (catalog.read_bytes(), catalog.stat().st_mtime_ns, catalog.stat().st_ino) == witness
+    assert age.validate_identity(raw)['key_id'] == first['key_id']
+    assert (catalog.read_bytes(), catalog.stat().st_mtime_ns, catalog.stat().st_ino) == witness
+    framing = b'AGE-SECRET-KEY-1SYNTHETIC\n'
+    path = executable(tmp_path, 'import sys\nsys.exit(1)\n')
+    with pytest.raises(InvalidIdentity):
+        Age(path, path).validate_identity(framing)
+    path = executable(tmp_path, 'import os,signal\nos.kill(os.getpid(),signal.SIGTERM)\n')
+    with pytest.raises(ProviderUnavailable):
+        Age(path, path).validate_identity(framing)
+    with pytest.raises(ProviderUnavailable):
+        Age('/nonexistent/age', '/nonexistent/age-keygen').validate_identity(framing)
+    path = executable(tmp_path, 'import time\ntime.sleep(10)\n')
+    with pytest.raises(ProviderUnavailable):
+        Age(path, path, timeout=.1).validate_identity(framing)
+    path = executable(tmp_path, 'import sys\nsys.exit(1)\n')
+    calls=[]
+    def revoked():
+        calls.append(True)
+        if len(calls)>2: raise EncryptionFailure('authority revoked')
+    with pytest.raises(EncryptionFailure, match='authority revoked'):
+        Age(path,path).validate_identity(framing,revoked)
+
+
+def test_key_reselection_is_arbitrary_and_noop_preserves_catalog(tmp_path, age):
+    store=KeyStore(tmp_path,age)
+    keys=[new_key(store,age,tmp_path) for _ in range(3)]
+    for index in (0,1,0,2):
+        result=store.select(keys[index]['key_id'])
+        assert result['selection_changed']
+        assert store.public()['active']==keys[index]['key_id']
+        catalog=store.directory/'catalog.json'
+        before=(catalog.read_bytes(),catalog.stat().st_mtime_ns,catalog.stat().st_ino)
+        assert not store.select(keys[index]['key_id'])['selection_changed']
+        assert not store.import_key(store.export(keys[index]['key_id']),True)['selection_changed']
+        assert (catalog.read_bytes(),catalog.stat().st_mtime_ns,catalog.stat().st_ino)==before
+    assert len(store.public()['keys'])==3
+    retained=store.directory/(keys[0]['key_id']+'.txt')
+    retained.write_bytes(store.export(keys[1]['key_id']))
+    with pytest.raises(EncryptionFailure, match='differs'):
+        store.select(keys[0]['key_id'])
+
+
+def test_validation_http_no_effects_noop_invalidation_and_exact_fields(save_fixture, age):
+    from native_encryption import ProviderUnavailable
+    ctx, workflow, root, remote = save_fixture
+    workflow.encryption.store=KeyStore(workflow.data.parent,age)
+    store=workflow.encryption.store
+    raw=subprocess.run([age.keygen,'-pq=true'],capture_output=True,check=True).stdout.decode()
+    def call(action, body):
+        data=json.dumps(body).encode();headers=Message()
+        headers['Content-Length']=str(len(data));headers['Content-Type']='application/json'
+        output=[]
+        handler=SimpleNamespace(path='/encryption/'+action,command='POST',headers=headers,rfile=io.BytesIO(data),send_json=lambda value,status=200:output.append((status,value)))
+        with request_scope('synthetic-http-admin',lambda:None), mock.patch('web.reserve_action_slot',return_value=(True,{},True)), mock.patch('web.release_action_slot') as release:
+            assert encryption_web.request(handler,ctx)
+            release.assert_called_once_with(ctx,True)
+        return output[0]
+    workflow.encryption.pending['retained']='intention'
+    workflow.display_previews['retained']='preview'
+    generation=workflow.encryption.generation
+    with mock.patch.object(workflow.save,'clear_review') as save_clear, mock.patch.object(workflow.apply,'clear_review') as apply_clear:
+        status,value=call('validate',{'identity':raw,'expected_key_id':'0'*64})
+        assert status==200 and value['valid'] and not value['matches_expected']
+        assert not store.directory.exists()
+        assert workflow.encryption.generation==generation
+        assert workflow.encryption.pending=={'retained':'intention'} and workflow.display_previews=={'retained':'preview'}
+        save_clear.assert_not_called();apply_clear.assert_not_called()
+        assert call('validate',{'identity':'malformed'})==(200,dict(ok=True,valid=False,message='Invalid key format'))
+        assert call('validate',{'identity':raw,'expected_key_id':None})[0]==403
+        with mock.patch.object(age,'validate_identity',side_effect=ProviderUnavailable('provider interrupted')):
+            status,value=call('validate',{'identity':raw})
+            assert status==503 and 'unavailable' in value['message']
+        status,created=call('import',{'identity':raw,'active':True})
+        assert status==200 and created['selection_changed']
+        assert workflow.encryption.generation==generation+1
+        save_clear.assert_called_once();apply_clear.assert_called_once()
+        workflow.encryption.pending['retained']='intention';workflow.display_previews['retained']='preview'
+        save_clear.reset_mock();apply_clear.reset_mock()
+        assert call('import',{'identity':raw,'active':True})[1]['selection_changed'] is False
+        assert call('active',{'key_id':created['key_id']})[1]['selection_changed'] is False
+        assert workflow.encryption.generation==generation+1
+        assert workflow.encryption.pending=={'retained':'intention'} and workflow.display_previews=={'retained':'preview'}
+        save_clear.assert_not_called();apply_clear.assert_not_called()
+
+
+def test_validation_retains_request_authorization_and_origin_boundary(save_fixture):
+    ctx, workflow, root, remote=save_fixture
+    ctx.call_supervisor=lambda method,path,timeout:{'data':{'version':'2026.12.4'} if path=='/supervisor/info' else {'ingress_url':'/api/hassio_ingress/synthetic_app_token/'}}
+    handler=ingress_handler();handler.command='POST';handler.headers['Origin']='http://other.invalid'
+    with pytest.raises(EncryptionFailure,match='Origin'):
+        encryption_web.Capability(handler,ctx)
+    handler.headers.replace_header('Origin','http://example.invalid')
+    capability=encryption_web.Capability(handler,ctx)
+    assert capability.session
+    data=json.dumps({'identity':'malformed'}).encode();headers=Message();headers['Content-Length']=str(len(data));headers['Content-Type']='application/json';output=[]
+    request=SimpleNamespace(path='/encryption/validate',command='POST',headers=headers,rfile=io.BytesIO(data),send_json=lambda value,status=200:output.append((status,value)))
+    with mock.patch('web.reserve_action_slot',return_value=(True,{},True)),mock.patch('web.release_action_slot') as release:
+        assert encryption_web.request(request,ctx)
+        release.assert_called_once_with(ctx,True)
+    assert output[0][0]==403 and output[0][1]['ok'] is False
+    assert not workflow.encryption.store.directory.exists()

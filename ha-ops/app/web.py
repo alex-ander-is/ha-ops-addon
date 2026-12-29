@@ -1241,6 +1241,13 @@ def create_handler(ctx):
                 self.end_headers()
                 self.wfile.write(json.dumps({"ok": True}).encode())
                 return
+            if parsed.path.endswith('/assets/encryption-help.txt'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write((Path(__file__).parent / 'static' / 'encryption-help.txt').read_bytes())
+                return
             if parsed.path.endswith("/assets/cm6-prototype.js"):
                 asset = Path(__file__).parent / 'static' / 'cm6-prototype.js'
                 self.send_response(200)

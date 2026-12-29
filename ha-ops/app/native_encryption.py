@@ -72,6 +72,27 @@ class EncryptionFailure(GitFailure):
     """A sanitized failure that never carries child output or secret inputs."""
 
 
+class ProviderUnavailable(EncryptionFailure):
+    """The provider could not complete its bounded operation."""
+
+
+class InvalidIdentity(EncryptionFailure):
+    """The native parser rejected the supplied identity, without diagnostics."""
+
+
+def normalized_identity(raw):
+    if not isinstance(raw, bytes) or len(raw) > KEY_LIMIT:
+        raise InvalidIdentity('Invalid key format')
+    try:
+        lines = [line.strip() for line in raw.decode('ascii').splitlines()
+                 if line.strip() and not line.lstrip().startswith('#')]
+    except UnicodeError:
+        raise InvalidIdentity('Invalid key format') from None
+    if len(lines) != 1 or not re.fullmatch(r'AGE-SECRET-KEY-(?:PQ-1|1)[A-Z0-9]+', lines[0]):
+        raise InvalidIdentity('Invalid key format')
+    return (lines[0] + '\n').encode()
+
+
 def unique(pairs):
     value = {}
     for key, item in pairs:
@@ -141,7 +162,7 @@ class Age:
                 raise ValueError('Absolute pinned encryption executable required')
         self.executable, self.keygen, self.timeout = executable, keygen, timeout
 
-    def _run(self, argv, raw=b'', limit=CIPHERTEXT_LIMIT, guard=lambda: None, pass_fds=()):
+    def _run(self, argv, raw=b'', limit=CIPHERTEXT_LIMIT, guard=lambda: None, pass_fds=(), rejection=EncryptionFailure):
         """Drain bounded stdout/stderr without ever admitting partial output."""
         if not isinstance(raw, bytes) or len(raw) > CIPHERTEXT_LIMIT:
             raise EncryptionFailure('Encryption input exceeds the file budget')
@@ -167,7 +188,7 @@ class Age:
                 while selector.get_map():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise EncryptionFailure('Encryption operation timed out')
+                        raise ProviderUnavailable('Encryption operation timed out')
                     guard()
                     for key, _ in selector.select(min(remaining, 0.1)):
                         if key.data == 'stdin':
@@ -186,18 +207,21 @@ class Age:
                             if key.data == 'stdout':
                                 output.extend(chunk)
                                 if len(output) > limit:
-                                    raise EncryptionFailure('Encryption output exceeds the file budget')
+                                    raise ProviderUnavailable('Encryption output exceeds the file budget')
                             else:
                                 errors += len(chunk)
                                 if errors > 65536:
-                                    raise EncryptionFailure('Encryption diagnostic budget exceeded')
+                                    raise ProviderUnavailable('Encryption diagnostic budget exceeded')
             process.wait(timeout=max(0.001, deadline - time.monotonic()))
+            guard()
+            if process.returncode < 0:
+                raise ProviderUnavailable('Encryption executable interrupted')
             if process.returncode != 0:
-                raise EncryptionFailure('Encryption operation failed; check the required key and complete file')
+                raise rejection('Invalid key format' if rejection is InvalidIdentity else 'Encryption operation failed; check the required key and complete file')
             guard()
             return bytes(output)
         except (OSError, subprocess.SubprocessError):
-            raise EncryptionFailure('Encryption executable unavailable or operation interrupted') from None
+            raise ProviderUnavailable('Encryption executable unavailable or operation interrupted') from None
         finally:
             if process is not None:
                 if process.returncode is None:
@@ -230,6 +254,26 @@ class Age:
             raise EncryptionFailure('A verified private identity descriptor is required')
         return self._run([self.executable, '--decrypt', '--identity', '/dev/fd/' + str(identity)], raw,
                          limit=FILE_CONTENT_LIMIT, guard=guard, pass_fds=(identity,))
+
+    def validate_identity(self, raw, guard=lambda: None, expected_key_id=None):
+        guard()
+        identity = normalized_identity(raw)
+        if expected_key_id is not None and (not isinstance(expected_key_id, str) or not KEY_ID.fullmatch(expected_key_id)):
+            raise EncryptionFailure('Exact public key ID required')
+        output = self._run([self.keygen, '-y'], identity, limit=KEY_LIMIT,
+                           guard=guard, rejection=InvalidIdentity)
+        try:
+            recipient = output.decode('ascii').removesuffix('\n')
+        except UnicodeError:
+            raise InvalidIdentity('Invalid key format') from None
+        if not (RECIPIENT.fullmatch(recipient) or CLASSIC_RECIPIENT.fullmatch(recipient)):
+            raise InvalidIdentity('Invalid key format')
+        guard()
+        key_id = public_key_id(recipient)
+        result = dict(valid=True, key_id=key_id, can_select=bool(RECIPIENT.fullmatch(recipient)))
+        if expected_key_id is not None:
+            result['matches_expected'] = key_id == expected_key_id
+        return result
 
     def recipient(self, identity, guard=lambda: None):
         if type(identity) is not int:
@@ -366,23 +410,17 @@ class KeyStore:
             return {'schema': 1, 'active': None, 'keys': {}}
 
     def import_key(self, raw, active=False, guard=lambda: None):
-        if not isinstance(raw, bytes) or len(raw) > KEY_LIMIT:
-            raise EncryptionFailure('Bounded native identity required')
-        try:
-            lines = [line.strip() for line in raw.decode('ascii').splitlines()
-                     if line.strip() and not line.lstrip().startswith('#')]
-        except UnicodeError:
-            raise EncryptionFailure('A native age identity is required') from None
-        if (len(lines) != 1 or not re.fullmatch(r'AGE-SECRET-KEY-(?:PQ-1|1)[A-Z0-9]+', lines[0])):
-            raise EncryptionFailure('Import exactly one native age identity')
+        identity = normalized_identity(raw)
         guard()
         with self.disk(create=True) as directory:
             catalog = self._catalog(directory)
+            before_active = catalog['active']
+            before_keys = dict(catalog['keys'])
             name = '.import-' + secrets.token_hex(16)
-            self._atomic(directory, name, (lines[0] + '\n').encode())
+            self._atomic(directory, name, identity)
             try:
                 with self._descriptor(directory, name) as (fd, imported):
-                    if imported != (lines[0] + '\n').encode():
+                    if imported != identity:
                         raise EncryptionFailure('Private encryption import changed')
                     recipient = self.age.recipient(fd, guard)
                 if active and not RECIPIENT.fullmatch(recipient):
@@ -398,13 +436,17 @@ class KeyStore:
                 try:
                     previous = self._read(directory, key_id + '.txt')
                 except FileNotFoundError:
-                    self._atomic(directory, key_id + '.txt', (lines[0] + '\n').encode())
+                    self._atomic(directory, key_id + '.txt', identity)
                 else:
-                    if previous != (lines[0] + '\n').encode():
+                    if previous != identity:
                         raise EncryptionFailure('Encryption identity differs from retained key')
                 guard()
-                self._atomic(directory, 'catalog.json', encoded_catalog)
-                return dict(key_id=key_id, recipient=recipient, active=catalog['active'] == key_id)
+                changed = before_active != catalog['active']
+                stored = key_id not in before_keys
+                if stored or changed:
+                    self._atomic(directory, 'catalog.json', encoded_catalog)
+                return dict(key_id=key_id, recipient=recipient, active=catalog['active'] == key_id,
+                            selection_changed=changed, stored=stored)
             finally:
                 os.unlink(name, dir_fd=directory)
 
@@ -429,10 +471,15 @@ class KeyStore:
             recipient = catalog['keys'].get(key_id)
             if not isinstance(recipient, str) or not RECIPIENT.fullmatch(recipient):
                 raise EncryptionFailure('Select an imported native hybrid key')
-            self._read(directory, key_id + '.txt')
+            with self._descriptor(directory, key_id + '.txt') as (fd, _):
+                if self.age.recipient(fd, guard) != recipient:
+                    raise EncryptionFailure('Encryption identity differs from retained key')
             guard()
-            catalog['active'] = key_id
-            self._atomic(directory, 'catalog.json', json.dumps(catalog, sort_keys=True).encode())
+            changed = catalog['active'] != key_id
+            if changed:
+                catalog['active'] = key_id
+                self._atomic(directory, 'catalog.json', json.dumps(catalog, sort_keys=True).encode())
+            return dict(selection_changed=changed, key_id=key_id)
 
     @contextmanager
     def identity(self, key_id):

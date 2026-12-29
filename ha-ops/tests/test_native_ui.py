@@ -1762,3 +1762,159 @@ for(const direct of [false,true]){
 """
     result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=8)
     assert result.returncode==0,result.stderr
+
+
+def test_encryption_ux_async_fences_cleanup_help_and_noop():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.dispatchEvent=()=>{};
+ n.renderRoot={querySelectorAll:()=>[]};n.encryptionForm=true;
+ let timers=[];const realSet=setTimeout,realClear=clearTimeout;
+ global.setTimeout=(fn,ms)=>{const entry={fn,ms};timers.push(entry);return entry;};global.clearTimeout=entry=>{if(entry)entry.cancelled=true;};
+ n.editEncryptionInput('first');assert.equal(timers.at(-1).ms,400);
+ n.editEncryptionInput('second');assert(timers.at(-2).cancelled);
+ let finish;global.fetch=()=>new Promise(resolve=>finish=resolve);
+ const running=n.queueKeyValidation();assert.equal(n.encryptionValidation.state,'loading');assert(n.encryptionOwner);
+ n.editEncryptionInput('third');finish(jsonResponse({ok:true,valid:true,can_select:true,key_id:'old'}));await running;
+ assert.notEqual(n.encryptionValidation?.key_id,'old');
+ // The newest input is queued only after the previous bounded request releases ownership.
+ assert.equal(n.encryptionOwner,null);const queued=timers.at(-1);assert(queued.ms<=400 && queued.ms>=0);queued.fn();const newerOwner=n.encryptionOwner;assert(newerOwner);
+ n.clearEncryptionInput();finish(jsonResponse({ok:true,valid:true,can_select:true,key_id:'late'}));await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(n.encryptionImport,'');assert.equal(n.encryptionValidation,null);assert.equal(n.encryptionOwner,null);
+ n.encryptionForm=true;n.editEncryptionInput('typed');const epoch=n.encryptionInputEpoch;
+ let read;const file={size:12,text:()=>new Promise(resolve=>read=resolve)},target={files:[file],value:'chosen'};
+ const reading=n.readEncryptionFile({target});n.editEncryptionInput('newer paste');read('obsolete file');await reading;assert.equal(n.encryptionImport,'newer paste');assert.equal(target.value,'');
+ n.encryptionForm=true;let fetches=[];global.fetch=async url=>{fetches.push(String(url));return new Response('Lazy Section Documentation');};
+ assert.equal(n.encryptionHelpText,'');assert.equal(fetches.length,0);await n.toggleEncryptionHelp();assert.equal(fetches.length,1);assert.equal(n.encryptionHelpText,'Lazy Section Documentation');await n.toggleEncryptionHelp();assert.equal(n.encryptionHelpText,'');
+ n.clearEncryptionInput();n.encryptionStatus={keys:{}};n.encryptionLoad='empty';n.pending=false;
+ n.nativeDrafts.set('ordinary',{session:{document:'retain'}});n.refreshTree=()=>{throw Error('noop must not refresh tree');};
+ global.fetch=async url=>jsonResponse(String(url).endsWith('/active')?{ok:true,selection_changed:false}:{ok:true,active:'a',keys:{a:'age1pq1synthetic'}});
+ await n.encryptionAction('active',{key_id:'a'});assert(n.nativeDrafts.has('ordinary'));assert.equal(n.encryptionStatus.active,'a');
+ // Timeout covers response-body reads as well as a fetch that never resolves.
+ global.fetch=async()=>({json:()=>new Promise(()=>{})});const timeout=n.encryptionAction('status');const timeoutTimer=timers.at(-1);assert.equal(timeoutTimer.ms,40000);timeoutTimer.fn();await timeout;
+ assert.equal(n.encryptionOwner,null);assert.equal(n.encryptionLoad,'error');
+ // Closing a decrypted editor removes the plaintext rather than suspending it into a draft.
+ const path='homeassistant/private.yaml';n.encryptedPaths.add(path);let removed=false;
+ n.nativeEditor=()=>({remove:()=>removed=true,suspend:()=>{throw Error('plaintext must never suspend');}});n.fileDetails.set(path,{snapshot:{private:'plaintext'}});n.nativeDrafts.set(JSON.stringify(['save',path]),{private:'plaintext'});
+ n.cancelFile(path);assert(removed);assert(!n.fileDetails.has(path));assert(!n.nativeDrafts.has(JSON.stringify(['save',path])));assert(n.nativeDrafts.has('ordinary'));
+ global.setTimeout=realSet;global.clearTimeout=realClear;
+ """)
+
+
+def test_encryption_auto_status_auth_error_is_stable_and_retry_is_explicit():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.blocked=false;
+ n.renderRoot={querySelectorAll:()=>[]};n.dispatchEvent=()=>{};n.loadBranch=()=>{};
+ let calls=0;const listeners=new Map();global.addEventListener=(name,handler)=>listeners.set(name,handler);global.dispatchEvent=event=>listeners.get(event.type)?.(event);n.connectedCallback();clearInterval(n.recoveryTimer);
+ global.fetch=async()=>{calls++;return jsonResponse({ok:false,message:'admin unavailable'},403);};
+ n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls,1);assert.equal(n.encryptionLoad,'error');assert.equal(n.encryptionOwner,null);
+ n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+ global.fetch=async()=>{calls++;return jsonResponse({ok:true,active:null,keys:{}});};
+ await n.encryptionAction('status');assert.equal(calls,2);assert.equal(n.encryptionLoad,'empty');
+ const values=[];n.renderRoot={querySelectorAll:()=>[{set value(v){values.push(v);}}]};n.encryptionForm=true;n.editEncryptionInput('private');n.clearEncryptionInput();assert.deepEqual(values,['']);assert.equal(n.encryptionImport,'');assert.equal(n.encryptionPaste,'');
+ n.encryptionForm=true;await n.readEncryptionFile({target:{files:[{size:20,name:'key.txt',text:async()=> 'file-private'}],value:'selected'}});assert.equal(n.encryptionImport,'file-private');assert.equal(n.encryptionPaste,'');assert.equal(n.encryptionFileName,'key.txt');n.clearEncryptionInput();
+ """)
+
+
+def test_encryption_templates_full_ids_conditional_column_and_lazy_help():
+    _diff_row_js(r"""
+ global.columnBodyRenderer=()=>null;
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
+ const id='a'.repeat(64);n.encryptionStatus={active:id,keys:{[id]:'age1pq1synthetic'}};n.encryptionLoad='loaded';
+ const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
+ let template=n.encryptionTemplate(false),rendered=text(template);
+ assert(rendered.includes(id));assert(rendered.includes('Used for New Commits'));assert(!rendered.includes('Historical decryption key'));assert(!rendered.includes('Load encryption keys'));assert(!rendered.includes('>Lock<'));
+ assert(!rendered.includes('Lazy Documentation Canary'));assert.equal(n.encryptionHelpState,'idle');
+ n.encryptionHelpOpen=true;n.encryptionHelpState='loading';assert(text(n.encryptionTemplate(false)).includes('Loading Help'));
+ n.encryptionHelpState='error';assert(text(n.encryptionTemplate(false)).includes('Retry Help'));
+ n.encryptionHelpState='loaded';n.encryptionHelpText='Lazy Documentation Canary';assert(text(n.encryptionTemplate(false)).includes('Lazy Documentation Canary'));
+ n.encryptionHelpOpen=false;assert(!text(n.encryptionTemplate(false)).includes('Lazy Documentation Canary'));
+ assert(text(n.structureTemplate(false)).includes('header="Encrypt"'));n.directMode=true;assert(!text(n.structureTemplate(false)).includes('header="Encrypt"'));
+ n.directMode=false;n.connection='disconnected';assert(!text(n.structureTemplate(false)).includes('header="Encrypt"'));
+ """)
+
+
+def test_encryption_late_status_help_export_and_binary_file_fences():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.dispatchEvent=()=>{};n.renderRoot={querySelectorAll:()=>[]};
+ let finish;global.fetch=()=>new Promise(resolve=>finish=resolve);
+ const status=n.encryptionAction('status');n.resetEncryptionContext();finish(jsonResponse({ok:true,active:'stale',keys:{stale:'age1pq1synthetic'}}));await status;assert.equal(n.encryptionStatus,null);assert.equal(n.encryptionOwner,null);
+ const help=n.toggleEncryptionHelp();await n.toggleEncryptionHelp();finish(new Response('obsolete help'));await help;assert.equal(n.encryptionHelpOpen,false);assert.equal(n.encryptionHelpText,'');
+ let downloads=0;global.document={createElement:()=>{downloads++;return{click(){}};}};
+ const exporting=n.encryptionAction('export',{key_id:'a'},true);n.resetEncryptionContext();finish(new Response('synthetic-private-export'));await exporting;assert.equal(downloads,0);
+ n.encryptionForm=true;const bad=new Uint8Array([255]);await n.readEncryptionFile({target:{files:[{size:1,arrayBuffer:async()=>bad.buffer}],value:'selected'}});assert.equal(n.encryptionValidation.message,'Invalid key format');
+ let requests=0;global.fetch=async()=>{requests++;throw Error('oversize must not fetch');};n.editEncryptionInput('é'.repeat(32769));await n.queueKeyValidation();assert.equal(n.encryptionValidation.message,'Invalid key format');assert.equal(requests,0);await n.readEncryptionFile({target:{files:[{size:65537}],value:'selected'}});assert.equal(n.encryptionValidation.message,'Invalid key format');assert.equal(requests,0);
+ const bom=new Uint8Array([239,187,191,65]);await n.readEncryptionFile({target:{files:[{size:4,name:'bom.txt',arrayBuffer:async()=>bom.buffer}],value:'selected'}});assert.equal(n.encryptionImport,'\ufeffA');assert.equal(n.encryptionPaste,'');n.clearEncryptionInput();
+ """)
+
+
+def test_encryption_auth_refusal_precedes_input_freshness_and_body_parsing():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ function make(){const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();let locks=0;global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>{if(e.type==='ha-ops-encryption-lock')locks++;listeners.get(e.type)?.(e);};n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';n.encryptionStatus={active:'old',keys:{old:'age1pq1synthetic'}};n.encryptionForm=true;n.encryptionImport='synthetic-private';n.encryptionPaste=n.encryptionImport;n.result={patches:[{path:'homeassistant/private.yaml',encrypted:true}]};n.locks=()=>locks;return n;}
+ for(const boundary of ['edited-validation','non-json-status','followup','export']){
+  const n=make();let finish,calls=0;
+  if(boundary==='edited-validation'){
+   global.fetch=()=>new Promise(resolve=>finish=resolve);const running=n.queueKeyValidation();n.editEncryptionInput('newer-private');finish(jsonResponse({ok:false},403));await running;
+  }else if(boundary==='followup'){
+   global.fetch=async()=>++calls===1?jsonResponse({ok:true,selection_changed:false}):new Response('Forbidden',{status:403});await n.encryptionAction('active',{key_id:'a'});
+  }else{global.fetch=async()=>new Response('Forbidden',{status:403});await n.encryptionAction(boundary==='export'?'export':'status',boundary==='export'?{key_id:'a'}:undefined,boundary==='export');}
+  assert.equal(n.locks(),1,boundary);assert.equal(n.encryptionImport,'',boundary);assert.equal(n.encryptionPaste,'',boundary);assert.equal(n.encryptionForm,false,boundary);assert.equal(n.result,null,boundary);assert.equal(n.encryptionLoad,'error',boundary);assert.equal(n.encryptionOwner,null,boundary);assert.equal(n.encryptionValidation,null,boundary);
+ }
+ const n=make();let finish;global.fetch=()=>new Promise(resolve=>finish=resolve);const old=n.encryptionAction('status');n.resetEncryptionContext();n.encryptionForm=true;n.editEncryptionInput('new-context-private');finish(new Response('Forbidden',{status:403}));await old;await new Promise(resolve=>setImmediate(resolve));assert.equal(n.locks(),0);assert.equal(n.encryptionImport,'new-context-private');n.clearEncryptionInput();
+ """)
+
+
+def test_completed_import_reconciles_selection_after_close_or_edit():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ for(const boundary of ['close','edit']){
+  const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>listeners.get(e.type)?.(e);n.connectedCallback();clearInterval(n.recoveryTimer);
+  n.encryptionLoad='loaded';n.encryptionStatus={active:'old',keys:{old:'age1pq1synthetic'}};n.encryptionForm=true;n.editEncryptionInput('key-to-import');n.encryptionValidation={state:'valid',can_select:true};n.result={patches:[{path:'homeassistant/private.yaml',encrypted:true}]};n.nativeDrafts.set('ordinary',{session:{document:'keep'}});let finish,calls=0,refreshes=0;n.refreshTree=async()=>refreshes++;
+  global.fetch=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve(jsonResponse({ok:true,active:'new',keys:{old:'age1pq1synthetic',new:'age1pq1synthetic'}}));
+  const importing=n.encryptionAction('import',{identity:n.encryptionImport,active:true});if(boundary==='close')n.clearEncryptionInput();else n.editEncryptionInput('newer-private');finish(jsonResponse({ok:true,selection_changed:true,key_id:'new',stored:true}));await importing;
+  assert.equal(n.encryptionStatus.active,'new');assert.equal(n.result,null);assert.equal(refreshes,1);assert.equal(calls,2);assert.equal(n.encryptionOwner,null);assert(n.nativeDrafts.has('ordinary'));
+  assert.equal(n.encryptionForm,boundary==='edit');assert.equal(n.encryptionImport,boundary==='edit'?'newer-private':'');n.clearEncryptionInput();
+ }
+ """)
+
+
+def test_initial_tree_and_key_status_serialize_actual_queued_methods():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.blocked=false;n.dispatchEvent=()=>{};n.renderRoot={querySelectorAll:()=>[]};let order=[],finish;
+ n.readNativeJson=async()=>{order.push('tree');return{path:'',page:0,page_size:50,size:0,items:[]};};global.fetch=()=>{order.push('status-start');return new Promise(resolve=>finish=resolve);};
+ const loading=n.encryptionAction('status'),tree=n.loadBranch('');await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(order,['status-start']);finish(jsonResponse({ok:true,active:null,keys:{}}));await loading;await tree;assert.deepEqual(order,['status-start','tree']);assert.equal(n.treeBranches.get('').error,null);
+ n.resetTreeReads();n.treeBranches=new Map();order=[];const firstTree=n.loadBranch('');await n.encryptionAction('status');await firstTree;assert.deepEqual(order,['tree']);assert.equal(n.treeBranches.get('').error,null);
+ global.fetch=async()=>{order.push('status');return jsonResponse({ok:true,keys:{},active:null});};await n.encryptionAction('status');assert.deepEqual(order,['tree','status']);
+ const event={target:{files:[{size:5,text:()=>new Promise(resolve=>finish=resolve)}],value:'chosen'}};const input=event.target;n.encryptionForm=true;const file=n.readEncryptionFile(event);event.target=null;finish('synthetic-file');await file;assert.equal(input.value,'');assert.equal(n.encryptionImport,'synthetic-file');assert.equal(n.encryptionPaste,'');n.clearEncryptionInput();
+ """)
+    source=SOURCE.read_text()
+    assert 'fill:currentColor' in source.split('.encryption-help-icon {',1)[1].split('}',1)[0]
+
+
+def test_uncertain_key_effect_clears_stale_authority_without_replay():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>listeners.get(e.type)?.(e);n.connectedCallback();clearInterval(n.recoveryTimer);n.result={patches:[{path:'homeassistant/private.yaml',encrypted:true}]};n.encryptionLoad='loaded';n.encryptionStatus={active:'old',keys:{old:'age1pq1synthetic'}};n.encryptionForm=true;n.editEncryptionInput('private');let calls=0;global.fetch=async()=>{calls++;throw Error('response lost');};await n.encryptionAction('import',{identity:n.encryptionImport,active:true});assert.equal(calls,1);assert.equal(n.encryptionLoad,'uncertain');assert.equal(n.encryptionStatus,null);assert.equal(n.result,null);await n.encryptionAction('create',{});assert.equal(calls,1);
+ global.fetch=async()=>{calls++;return jsonResponse({ok:true,active:'new',keys:{new:'age1pq1synthetic'}});};await n.encryptionAction('status');assert.equal(calls,2);assert.equal(n.encryptionLoad,'loaded');assert.equal(n.encryptionStatus.active,'new');n.clearEncryptionInput();
+ """)
+
+
+def test_unknown_key_effect_requires_successful_status_after_failed_retries():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>listeners.get(e.type)?.(e);n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';n.encryptionStatus={active:'old',keys:{old:'age1pq1synthetic'}};n.encryptionForm=true;n.editEncryptionInput('private');let posts=0;
+ global.fetch=async(url,options={})=>{if(options.method==='POST')posts++;throw Error('response lost');};await n.encryptionAction('import',{identity:n.encryptionImport,active:true});assert.equal(posts,1);
+ for(const failure of ['503','network','non-json']){
+  global.fetch=async(url,options={})=>{if(options.method==='POST'){posts++;throw Error('must remain fenced');}if(failure==='network')throw Error('status unavailable');return failure==='503'?jsonResponse({ok:false,message:'unavailable'},503):new Response('invalid json');};
+  await n.encryptionAction('status');assert.equal(n.encryptionLoad,'error');for(const action of ['create','import','active'])await n.encryptionAction(action,{});assert.equal(posts,1,failure);
+  const rendered=n.encryptionTemplate(false);const templates=allTemplates(rendered);const create=templates.find(t=>t.strings.some(part=>part.includes('Create Key')));assert(create.values.includes(true));
+ }
+ n.resetEncryptionContext();await n.encryptionAction('create',{});assert.equal(posts,1);
+ global.fetch=async(url,options={})=>{if(options.method==='POST'){posts++;return jsonResponse({ok:false,message:'Another operation is active or requires recovery'},409);}return jsonResponse({ok:true,active:'new',keys:{new:'age1pq1synthetic'}});};await n.encryptionAction('status');assert.equal(n.encryptionLoad,'loaded');await n.encryptionAction('create',{});assert.equal(posts,2);assert.equal(n.encryptionLoad,'loaded');assert.equal(n.encryptionStatus.active,'new');assert(!n.encryptionNotice.includes('unknown'));n.clearEncryptionInput();
+ n.result={patches:[{path:'homeassistant/plain.yaml'}]};const result=n.result,status=n.encryptionStatus;await n.encryptionAction('active',{key_id:'new'});assert.equal(n.result,result);assert.equal(n.encryptionStatus,status);assert.equal(n.encryptionLoad,'loaded');assert(n.encryptionError.includes('Another operation'));
+ """)

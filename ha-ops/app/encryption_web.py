@@ -10,7 +10,7 @@ from urllib.parse import urlparse, parse_qs
 import urllib.request
 
 from direct_auth import origin
-from native_encryption import EncryptionFailure, request_scope, unique
+from native_encryption import EncryptionFailure, InvalidIdentity, ProviderUnavailable, request_scope, unique
 
 CAPABILITY_NOTE = 'Encrypted files require Supervisor 2026.12.0 or later and administrator ingress identity headers.'
 PATH = re.compile(r'/api/hassio_ingress/([A-Za-z0-9_-]+)/?')
@@ -51,6 +51,10 @@ def identity(handler, expected_path):
     if len(sessions) != 1:
         raise EncryptionFailure(CAPABILITY_NOTE)
     return path.rstrip('/'), user, sessions[0]
+
+
+class EncryptionBusy(EncryptionFailure):
+    pass
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -154,7 +158,7 @@ def probe(handler, ctx):
 
 
 def action_route(path):
-    return re.fullmatch(r'(?:/api/hassio_ingress/[A-Za-z0-9_-]+)?/encryption/(status|create|import|active|export|lock|intention)', path)
+    return re.fullmatch(r'(?:/api/hassio_ingress/[A-Za-z0-9_-]+)?/encryption/(status|validate|create|import|active|export|lock|intention)', path)
 
 
 def request(handler, ctx):
@@ -170,7 +174,7 @@ def request(handler, ctx):
         if action != 'lock':
             allowed, state, locked = web.reserve_action_slot(ctx, "native_encryption")
             if not allowed or web.command_in_flight(ctx.read_state()):
-                raise EncryptionFailure("Another operation is active or requires recovery")
+                raise EncryptionBusy("Another operation is active or requires recovery")
         encryption.require()
         encryption.fresh()
         action = match[1]
@@ -207,13 +211,21 @@ def request(handler, ctx):
             body = json.loads(raw, object_pairs_hook=unique)
             if not isinstance(body, dict):
                 raise EncryptionFailure('Exact encryption action object required')
-            if action == 'create' and not body:
+            if action == 'validate' and set(body) in ({'identity'}, {'identity', 'expected_key_id'}) and isinstance(body['identity'], str):
+                if 'expected_key_id' in body and (not isinstance(body['expected_key_id'], str) or not re.fullmatch(r'[0-9a-f]{64}', body['expected_key_id'])):
+                    raise EncryptionFailure('Exact public key ID required')
+                try:
+                    result = dict(ok=True, **encryption.store.age.validate_identity(
+                        body['identity'].encode(), encryption.fresh, body.get('expected_key_id')))
+                except InvalidIdentity:
+                    encryption.fresh()
+                    result = dict(ok=True, valid=False, message='Invalid key format')
+            elif action == 'create' and not body:
                 result = dict(ok=True, **encryption.store.create(encryption.fresh))
             elif action == 'import' and set(body) == {'identity', 'active'} and type(body['active']) is bool and isinstance(body['identity'], str):
                 result = dict(ok=True, **encryption.store.import_key(body['identity'].encode(), body['active'], encryption.fresh))
             elif action == 'active' and set(body) == {'key_id'}:
-                encryption.store.select(body['key_id'], encryption.fresh)
-                result = dict(ok=True)
+                result = dict(ok=True, **encryption.store.select(body['key_id'], encryption.fresh))
             elif action == 'lock' and not body:
                 encryption.lock_view()
                 handler.send_json(dict(ok=True))
@@ -235,13 +247,17 @@ def request(handler, ctx):
                 return True
             else:
                 raise EncryptionFailure('Exact encryption action fields required')
-            if action in {'create', 'import', 'active'}:
+            if action in {'create', 'import', 'active'} and result.get('selection_changed'):
                 encryption.generation += 1
                 encryption.pending.clear()
                 ctx.native_workflow.display_previews.clear()
                 ctx.native_workflow.save.clear_review()
                 ctx.native_workflow.apply.clear_review()
         handler.send_json(result)
+    except EncryptionBusy as error:
+        handler.send_json(dict(ok=False, message=str(error)), status=409)
+    except ProviderUnavailable:
+        handler.send_json(dict(ok=False, message='Key validation unavailable' if action == 'validate' else 'Encryption action unavailable'), status=503)
     except EncryptionFailure as error:
         handler.send_json(dict(ok=False, message=getattr(handler, 'encryption_refusal', str(error))), status=403)
     except (OSError, ValueError, TypeError, RecursionError):

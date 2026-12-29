@@ -1195,3 +1195,32 @@ History may return only after separate task 20 is implemented, reviewed and
 user-accepted; no URL/feature flag or unrelated release work exposes legacy UI.
 No full local suite is justified by this bounded containment; retain focused
 readiness and hosted publication gates.
+
+## Encryption Keys UX
+
+Task 19 keeps the qualified native provider, storage schema, ingress authorization,
+classic-key decryption and hybrid-key selection boundaries. Select
+`test_native_encryption.py -k 'pure_identity or key_reselection or validation_http'`
+for pure stdin validation, malformed/mismatch/unavailable classification, no disk
+creation or authority changes during validation, arbitrary reselection and exact
+catalog-preserving no-ops. Retain the adjacent provider/guard, persistent-key,
+classic-key and encrypted-view teardown selectors when those contracts change.
+
+Select `test_native_ui.py -k 'encryption_ux or encryption_auto'` for production
+component debounce, serialized async ownership, stale input/file/response fences,
+file text remaining hidden, explicit secret cleanup, lazy Help, read-body timeout,
+stable authorization-error Retry and ordinary draft preservation on no-op.
+The correction selectors `completed_import`, `initial_tree_and_key` and
+`uncertain_key` additionally cover completed-effect reconciliation after form
+close/edit, actual queued tree/status ownership, detached event targets, and
+unknown-effect invalidation without automatic replay. Authorization refusals are
+checked before JSON/body parsing across primary/follow-up/export requests.
+Include the existing History quarantine and native page lifecycle selectors when
+common rendering changes. Rebuild the tracked main bundle with installed locked
+frontend dependencies. These checks do not replace rendered normal-App Shared MCP
+proof of desktop/narrow, light/dark, keyboard/focus/disabled states and real paste,
+file, reselection, no-op, Help and error flows. A fixture-only synthetic ingress
+authority seam must remain outside production; record any Darwin generation seam
+separately from unchanged Linux generation qualification. No full local suite is
+required for this bounded UX contour; retain focused readiness and publication
+gates.
