@@ -1,3 +1,10 @@
+# 2026-12-29
+
+- 18. [TODO] Update dependencies and align the isolated toolchain for HA Ops 3.3
+  - Start with incremental local runtime/package upgrades; preserve existing dependencies and caches where compatible. Use targeted repair first and a justified full reinstall only when needed. Keep independent lock-based `npm ci` verification in CI.
+  - Plan and acceptance: [HA Ops 3.3 dependency and toolchain maintenance](docs/planned-3.3-dependency-updates.md), including Node/Python alignment, complete direct/transitive/runtime/base/Actions/tool inventory, architect-led blocker decisions, platform/UI proof, rollback and resource-aware cleanup.
+  - Boundary: rules and complete assignment only. Target 3.3 is planned; no dependency installation, implementation, version bump, release/tag or live HA change is authorized by recording this entry. Pending upgrade/deferral choices require explicit resolution before implementation.
+
 # 2026-12-28
 
 - 17. [DONE] Encrypt selected files in Git and review decrypted content in the next version

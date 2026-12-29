@@ -57,6 +57,41 @@ version is still supported or free of relevant known vulnerabilities.
   security evidence changes. No feature intent is ready while a required update
   decision or verification remains unresolved.
 
+### Incremental local upgrades and reproducible CI
+
+Standing user decision: distinguish upgrading a runtime, updating dependency
+versions, installing dependencies and building application assets. A Node major
+change alone does not require updating every npm package or deleting
+`node_modules`. Do not run broad `npm update` merely to switch Node; it can
+change dependency resolution and the lockfile independently of that switch.
+
+- Start locally with the existing isolated project environment and installed
+  dependencies. Record the baseline, select the approved runtime, update only
+  the intended packages with the native package manager, then run the ordinary
+  build and behavior-based affected checks. Preserve unrelated packages and
+  caches. Review every declaration/lock change and explain required transitive
+  changes; incremental updating does not waive the complete currency inventory.
+- Diagnose a concrete incompatibility before escalating cleanup. Prefer a
+  targeted rebuild/reinstall for an affected native addon or platform binary.
+  A full local dependency reinstall or cache reset needs a recorded reason,
+  such as a demonstrated inconsistent installation, failed targeted repair or
+  an upstream requirement. Do not make it the default or erase evidence first.
+- Respect the package manager's actual limits: a Python interpreter change may
+  require a new isolated virtual environment because the old one is tied to its
+  interpreter. Record that necessity, preserve the old environment for rollback
+  and reuse downloads where valid; do not modify system Python or shared tools.
+- Preserve CI's independent reproducibility gate: `npm ci` installs the exact
+  committed lock and replaces any existing `node_modules`; a valid npm download
+  cache may still be reused. Local incremental success and CI reproducibility
+  are complementary evidence. Do not add a duplicate clean local install when
+  applicable CI already supplies it, or weaken CI to reuse an unverified tree.
+- Rebuilding frontend output is separate from reinstalling dependencies and
+  rebuilding the App image. Run each only when its inputs or required proof
+  demand it. Record platform/runtime paths, selected checks, results, unexpected
+  dependency churn and any escalation. Separate download/install time, active
+  verification and CI waiting in estimates; extend an estimate only for an
+  identified blocker, not an assumed full reinstall.
+
 ## Approved 2.6.4 to 3.0.0 transition
 
 The user approved this transition contract on November 22, 2026. It supersedes
