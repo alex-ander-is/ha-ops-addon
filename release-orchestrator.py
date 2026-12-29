@@ -153,6 +153,143 @@ def completed_scoped_report(report):
                for finding in report['findings'])
 
 
+def status_closeout(p, review, intent, review_digest):
+    """Qualify at most the two finite monotonic document status moves, read-only."""
+    def refuse():
+        raise Blocked('unsupported status closeout; obtain exact-candidate review')
+    if (os.environ.get('GIT_REPLACE_REF_BASE') is not None
+            or p.git('for-each-ref', '--count=1', '--format=%(objectname)', 'refs/replace/')
+            or p.git('rev-parse', '--is-shallow-repository') != 'false'
+            or (p.gitdir / 'info/grafts').exists() or (p.gitdir / 'info/grafts').is_symlink()):
+        refuse()
+    def obj(oid, kind, limit=1024 * 1024):
+        if not publication.SHA.fullmatch(oid): refuse()
+        if p.git('--no-replace-objects', 'cat-file', '-t', oid) != kind: refuse()
+        size = p.git('--no-replace-objects', 'cat-file', '-s', oid)
+        if not size.isdecimal() or int(size) > limit: refuse()
+        return p.command(['git', '--no-replace-objects', 'cat-file', kind, oid], raw=True)
+    def entries(oid):
+        raw = obj(oid, 'tree')
+        result = {}; offset = 0; previous = None
+        while offset < len(raw):
+            end = raw.find(b'\0', offset)
+            if end < 0 or end + 21 > len(raw): refuse()
+            header = raw[offset:end].split(b' ', 1)
+            if len(header) != 2: refuse()
+            mode, name = header
+            if (mode not in (b'40000', b'100644', b'100755', b'120000', b'160000')
+                    or not name or name in (b'.', b'..') or name.lower() == b'.git'
+                    or b'/' in name or name in result): refuse()
+            # Git compares directory names as though suffixed with '/', files NUL.
+            key = name + (b'/' if mode == b'40000' else b'\0')
+            if previous is not None and key <= previous: refuse()
+            binary_oid = raw[end + 1:end + 21]
+            if binary_oid == b'\0' * 20: refuse()
+            result[name] = (mode, binary_oid.hex()); offset = end + 21; previous = key
+        return result
+    def locate(tree, path):
+        bits = path.split(b'/')
+        for i, bit in enumerate(bits):
+            mode, oid = entries(tree).get(bit, (None, None))
+            if i == len(bits) - 1:
+                if mode not in (b'100644', b'100755'): refuse()
+                return mode, oid
+            if mode != b'40000': refuse()
+            tree = oid
+    def changes(a, b, allowed, prefix=b''):
+        left, right = entries(a), entries(b); found = []
+        for name in sorted(left.keys() | right.keys()):
+            if left.get(name) == right.get(name): continue
+            path = prefix + name
+            if name not in left or name not in right: refuse()
+            mode, before = left[name]; newmode, after = right[name]
+            if mode != newmode: refuse()
+            if mode == b'40000' and any(x.startswith(path + b'/') for x in allowed):
+                found.extend(changes(before, after, allowed, path + b'/'))
+            elif path in allowed and mode in (b'100644', b'100755'):
+                found.append((path, before, after))
+            else: refuse()
+        return found
+    original = review['commit']; candidate = intent['implementation_sha']
+    accepted = review.get('intent')
+    if not isinstance(accepted, dict) or not isinstance(accepted.get('goal'), str) or not isinstance(review.get('task'), str): refuse()
+    numbers = [re.findall(r'\btask\s+(\d+)\b', text, re.I) for text in (review['task'], accepted['goal'])]
+    if any(not x or len(set(x)) != 1 for x in numbers) or numbers[0][0] != numbers[1][0]: refuse()
+    number = numbers[0][0]; original_tree = review['reviewed_tree']
+    original_header = obj(original, 'commit', 16384).split(b'\n\n', 1)[0].splitlines()
+    if [x[5:].decode() for x in original_header if x.startswith(b'tree ')] != [original_tree]: refuse()
+    backlog = obj(locate(original_tree, b'Backlog.md')[1], 'blob')
+    if b'```' in backlog or b'~~~' in backlog: refuse()
+    rows = list(re.finditer(rb'(?m)^- (\d+)\. [^\r\n]+', backlog))
+    matches = [x for x in rows if x[1] == number.encode()]
+    if len(matches) != 1: refuse()
+    row = re.fullmatch(rb'- (\d+)\. \[(TODO|IN_PROGRESS|DONE)\] [^\r\n]+', matches[0][0])
+    if row is None: refuse()
+    row_offset = matches[0].start()
+    following = [x.start() for x in rows if x.start() > row_offset]
+    section = backlog[row_offset:min(following) if following else len(backlog)]
+    lines = section.splitlines(keepends=True); kept = [lines[0]]
+    for line in lines[1:]:
+        if line.strip() and not line.startswith(b' '): break
+        if line.lstrip().startswith((b'```', b'~~~')): refuse()
+        kept.append(line)
+    section = b''.join(kept)
+    labels = re.findall(rb'(?m)^ *- (?:Detailed task and acceptance|Plan and acceptance):[^\r\n]*', section)
+    if len(labels) != 1: refuse()
+    clauses = re.findall(rb'(?m)^  - (?:Detailed task and acceptance|Plan and acceptance): ([^\r\n]+)', section)
+    if len(clauses) != 1: refuse()
+    links = re.findall(rb'\[[^\]\r\n]+\]\(([^)\r\n]+)\)', clauses[0])
+    if len(links) != 1 or not clauses[0].startswith(b'['): refuse()
+    assignment = links[0]
+    if (len(assignment) > 1024 or not re.fullmatch(rb'docs/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.md', assignment)
+            or any(part in (b'.', b'..') for part in assignment.split(b'/'))): refuse()
+    if not isinstance(accepted.get('scope', []), list) or any(not isinstance(x, str) for x in accepted.get('scope', [])): refuse()
+    named = accepted['goal'] + '\n' + '\n'.join(accepted.get('scope', []) if isinstance(accepted.get('scope', []), list) else [])
+    if not re.search(r'(?<![A-Za-z0-9_./-])' + re.escape(assignment.decode()) + r'(?![A-Za-z0-9_./-])', named): refuse()
+    assignment_blob = obj(locate(original_tree, assignment)[1], 'blob')
+    old = b'Status: TODO; decisions complete, feature not implemented. Checked'
+    new = b'Status: IMPLEMENTED; locally and in Lab verified. Checked'
+    # The assignment's actual status is immediately after its heading and blank line.
+    status = re.match(rb'#[^\r\n]+(\r?\n)\1(?P<status>' + re.escape(old) + b'|' + re.escape(new) + b')', assignment_blob)
+    if status is None: refuse()
+    allowed = {b'Backlog.md', assignment}; chain = []; current = candidate
+    while current != original:
+        if len(chain) == 2: refuse()  # Each of the two status moves can occur only once.
+        commit = obj(current, 'commit', 16384)
+        header = commit.split(b'\n\n', 1)[0].splitlines()
+        parents = [x[7:].decode() for x in header if x.startswith(b'parent ')]
+        trees = [x[5:].decode() for x in header if x.startswith(b'tree ')]
+        if len(parents) != 1 or len(trees) != 1: refuse()
+        chain.append((current, parents[0], trees[0])); current = parents[0]
+    prior_tree = original_tree; seen = set(); proof = []
+    for sha, parent, tree in reversed(chain):
+        changed = changes(prior_tree, tree, allowed)
+        if not changed: refuse()
+        records = []
+        for path, before, after in changed:
+            if path in seen: refuse()
+            a, b = obj(before, 'blob'), obj(after, 'blob')
+            if path == b'Backlog.md':
+                if row[2] not in (b'TODO', b'IN_PROGRESS'): refuse()
+                expected = a[:row_offset + row.start(2)] + b'DONE' + a[row_offset + row.end(2):]
+            else:
+                if status['status'] != old: refuse()
+                expected = a[:status.start('status')] + new + a[status.end('status'):]
+            if a == expected or b != expected: refuse()
+            seen.add(path); records.append(dict(path=path.decode(), before=before, after=after))
+        proof.append(dict(commit=sha, parent=parent, tree=tree, paths=records)); prior_tree = tree
+    effective = sorted(set(review['task_paths']) | {x.decode() for x in seen})
+    if intent['scope'] != effective: refuse()
+    return dict(schema=1, review_reference=intent['review'], review_digest=review_digest,
+                reviewed_sha=original, reviewed_tree=original_tree, reviewed_scope=sorted(review['task_paths']),
+                candidate_sha=candidate, candidate_tree=prior_tree, effective_scope=effective,
+                task=number, assignment=assignment.decode(), commits=proof, mechanically_qualified=True)
+
+
+def closeout_field(proof):
+    return {'status_closeout': proof} if proof is not None else {}
+
+
 def validate_journal(state, root, gitdir):
     if (type(state) is not dict or type(state.get('schema')) is not int or state['schema'] != 1
             or state.get('root') != root or state.get('gitdir') != str(gitdir)
@@ -162,6 +299,7 @@ def validate_journal(state, root, gitdir):
         raise Blocked('coordinator identity/schema mismatch')
     validate_intent_structure(state.get('intent'))
     identity = {'intent': state['intent'], 'review_digest': state.get('review_digest'), 'origin': state['origin'], 'workflow': state.get('workflow')}
+    if 'status_closeout' in state: identity['status_closeout'] = state['status_closeout']
     if state.get('same_version'): identity['same_version'] = state['same_version']
     if state.get('published_successor'): identity['published_successor'] = state['published_successor']
     if state['intent_digest'] != digest(identity):
@@ -170,6 +308,8 @@ def validate_journal(state, root, gitdir):
             or state['receipt'].get('complete') is not True or state['receipt'].get('blockers') != []
             or any(state['receipt'].get(key) != state.get(key) for key in ('intent_digest', 'review_digest', 'version', 'metadata_sha'))):
         raise Blocked('complete state has no verified receipt')
+    if state['status'] == 'complete' and {k:state[k] for k in ('status_closeout',) if k in state} != {k:state['receipt'][k] for k in ('status_closeout',) if k in state['receipt']}:
+        raise Blocked('receipt closeout identity mismatch')
     return state
 
 
@@ -210,14 +350,20 @@ class Runner:
         return state
 
     def review(self, intent):
+        reviewed, tree, proof = self.review_details(intent)
+        return reviewed, tree
+
+    def review_details(self, intent):
         review = read_json(Path(self.p.root) / intent['review'])
-        tree = self.p.git('rev-parse', intent['implementation_sha'] + '^{tree}')
+        original = review.get('commit')
+        if not isinstance(original, str) or not publication.SHA.fullmatch(original): raise Blocked('invalid original review commit')
+        tree = self.p.git(*(['--no-replace-objects'] if original != intent['implementation_sha'] else []), 'rev-parse', original + '^{tree}')
         if (type(review.get('schema')) is not int or review.get('schema') != 3 or review.get('status') != 'committed' or review.get('phase') != 'committed'
-                or review.get('commit') != intent['implementation_sha'] or review.get('reviewed_tree') != tree
+                or review.get('reviewed_tree') != tree
                 or review.get('run') != Path(intent['review']).parent.name or review.get('repo') != self.p.root
                 or review.get('report_contract') not in (2, 3) or review.get('audit_profile') not in ('full', 'short')
                 or review.get('active_roles') != {} or review.get('open_in_scope') != []
-                or sorted(review.get('task_paths', [])) != sorted(intent['scope'])):
+                or (original == intent['implementation_sha'] and sorted(review.get('task_paths', [])) != sorted(intent['scope']))):
             raise Blocked('review is not committed/clean for this exact SHA/tree/scope')
         reports = review.get('round_reports', {})
         required = ('tester-contract',) if review.get('audit_profile') == 'short' else ('tester-contract', 'tester-failure', 'tester-integration')
@@ -225,14 +371,15 @@ class Runner:
             raise Blocked('required completed clean tester reports missing')
         if (type(review.get('round')) is not int or review['round'] < 0
                 or not isinstance(review.get('commit_snapshot'), dict)
-                or review['commit_snapshot'].get('head') != intent['implementation_sha'] or review['commit_snapshot'].get('status') != []
+                or review['commit_snapshot'].get('head') != original or review['commit_snapshot'].get('status') != []
                 or not isinstance(review.get('events'), list)
-                or not any(isinstance(event, dict) and event.get('type') == 'committed' and event.get('commit') == intent['implementation_sha'] for event in review['events'])
+                or not any(isinstance(event, dict) and event.get('type') == 'committed' and event.get('commit') == original for event in review['events'])
                 or not isinstance(review.get('test_results'), list)
                 or any(not any(isinstance(result, dict) and result.get('role') == role and result.get('round') == review['round']
                                and result.get('report') == reports[role] for result in review['test_results']) for role in required)):
             raise Blocked('audit commit/result ledger is incomplete or stale')
-        return digest(review), tree
+        proof = status_closeout(self.p, review, intent, digest(review)) if original != intent['implementation_sha'] else None
+        return digest(review), proof['candidate_tree'] if proof else tree, proof
 
     def workflow(self, sha):
         try:
@@ -240,12 +387,15 @@ class Runner:
         except (ValueError, KeyError) as error:
             raise Blocked(str(error)) from error
 
+    def review_binding(self, intent):
+        reviewed, tree, proof = self.review_details(intent)
+        if reviewed != self.state['review_digest'] or tree != self.state['implementation_tree'] or closeout_field(proof) != {k:self.state[k] for k in ('status_closeout',) if k in self.state}:
+            raise Blocked('review evidence changed')
+
     def context(self):
         if self.intent_path and validate_intent(read_json(self.intent_path)) != self.state['intent']:
             raise Blocked('intent changed during release')
-        reviewed, tree = self.review(self.state['intent'])
-        if reviewed != self.state['review_digest'] or tree != self.state['implementation_tree']:
-            raise Blocked('review evidence changed')
+        self.review_binding(self.state['intent'])
         if (self.p.git('remote', 'get-url', 'origin') != publication.ORIGIN
                 or self.p.git('remote', 'get-url', '--push', 'origin') != publication.ORIGIN
                 or self.p.git('branch', '--show-current') != 'main'):
@@ -647,6 +797,7 @@ class Runner:
         self.save(cleanup=results)
         receipt = {key: self.state.get(key) for key in ('intent_digest', 'review_digest', 'implementation_tree', 'metadata_sha', 'metadata_tree', 'version', 'qualification',
                     'implementation_ci', 'metadata-publication_ci', 'tag_ci', 'release', 'cleanup', 'predecessor', 'workflow')}
+        receipt.update(closeout_field(self.state.get('status_closeout')))
         receipt.update(schema=1, implementation_sha=self.state['intent']['implementation_sha'], scope=self.state['intent']['scope'],
                        review_reference=self.state['intent']['review'], context=self.state['intent']['context'],
                        kind=self.state['intent']['kind'], impact=self.state['intent']['impact'], origin=publication.ORIGIN,
@@ -725,7 +876,7 @@ class Runner:
                 return {'rebound': True, 'intent_digest': old['intent_digest']}
             if hashlib.sha256(raw).hexdigest() != expected: raise Blocked('stale original coordinator digest')
             allowed = {'schema', 'status', 'phase', 'root', 'gitdir', 'origin', 'intent', 'intent_digest',
-                       'review_digest', 'implementation_tree', 'workflow', 'created', 'updated',
+                       'review_digest', 'implementation_tree', 'status_closeout', 'workflow', 'created', 'updated',
                        'outcome', 'blockers', 'next_action', 'effect'}
             retirement = None
             published = None
@@ -783,8 +934,8 @@ class Runner:
                     if prior.get(key) != intent.get(key): raise Blocked('rebind business intent changed: ' + key)
             if any(item not in intent['owned_branches'] for item in prior['owned_branches']):
                 raise Blocked('rebind cannot discard original branch ownership')
-            old_review, old_tree = self.review(prior)
-            if old_review != old['review_digest'] or old_tree != old['implementation_tree'] or self.workflow(prior['implementation_sha']) != old['workflow']:
+            old_review, old_tree, old_proof = self.review_details(prior)
+            if old_review != old['review_digest'] or old_tree != old['implementation_tree'] or closeout_field(old_proof) != {k:old[k] for k in ('status_closeout',) if k in old} or self.workflow(prior['implementation_sha']) != old['workflow']:
                 raise Blocked('original review changed')
             if prior['implementation_sha'] == intent['implementation_sha']: raise Blocked('rebind needs a reviewed descendant')
             ancestor = published['sha'] if published else retirement['sha'] if retirement else prior['implementation_sha']
@@ -795,18 +946,18 @@ class Runner:
                 self.p.git('merge-base', '--is-ancestor', item['tip'], intent['implementation_sha'])
                 local = self.p.git('for-each-ref', '--format=%(objectname)', item['local_ref'])
                 if local and local != item['tip']: raise Blocked('owned branch tip differs at rebind')
-            reviewed, tree = self.review(intent)
+            reviewed, tree, proof = self.review_details(intent)
             workflow = self.workflow(intent['implementation_sha'])
             recovery.workflow(self.p.git, intent['implementation_sha'])
-            identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow})
+            identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow, **closeout_field(proof)})
             same = None
             if same_version:
                 if read_json(Path(self.p.root)/intent['review']).get('audit_profile')!='full':raise Blocked('same-version repair requires a full independent audit')
                 policy.recovery_source(retirement['sha'], intent['implementation_sha'])
                 same = dict(original=retirement['sha'], version=retirement['version'], implementation=intent['implementation_sha'])
-                identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow, 'same_version': same})
+                identity = digest({'intent': intent, 'review_digest': reviewed, 'origin': publication.ORIGIN, 'workflow': workflow, 'same_version': same, **closeout_field(proof)})
             if published:
-                identity=digest({'intent':intent,'review_digest':reviewed,'origin':publication.ORIGIN,'workflow':workflow,'published_successor':published})
+                identity=digest({'intent':intent,'review_digest':reviewed,'origin':publication.ORIGIN,'workflow':workflow,'published_successor':published, **closeout_field(proof)})
             name = 'coordinator-lineage-' + expected + '-' + identity + ('-' + digest(retirement) if retirement else '') + '.json'
             archive = {'schema': 1, 'original': base64.b64encode(raw).decode(), 'original_sha256': expected, 'successor': identity}
             if published:
@@ -818,6 +969,7 @@ class Runner:
             self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
                               intent=intent, intent_digest=identity, review_digest=reviewed, implementation_tree=tree, workflow=workflow,
                               created=timestamp(), lineage={'file': name, 'original_sha256': expected})
+            self.state.update(closeout_field(proof))
             if same: self.state['same_version'] = same; archive['same_version'] = same
             if published:self.state['published_successor']=published
             if retirement: self.state['retired_metadata'] = retirement
@@ -851,7 +1003,15 @@ class Runner:
         with self.ownership():
             self.state = self.load()
             if self.state is not None:
-                if self.state['intent'] == intent and self.state['status'] == 'complete': return self.state['receipt']
+                if self.state['intent'] == intent and self.state['status'] == 'complete':
+                    canonical = self.p.private / ('receipt-' + self.state['intent_digest'] + '.json')
+                    try:
+                        retained = read_json(canonical, private=True)
+                    except FileNotFoundError as error:
+                        raise Blocked('canonical completed receipt missing; preserve state for inspection') from error
+                    if retained != self.state['receipt']:
+                        raise Blocked('canonical completed receipt mismatch')
+                    return retained
                 if self.state['intent'] != intent:
                     if self.state['status'] != 'complete': raise Blocked('another immutable release intent owns the journal')
                     archive = self.p.private / ('completed-' + self.state['intent_digest'] + '.json')
@@ -866,11 +1026,12 @@ class Runner:
                     self.p.git('merge-base', '--is-ancestor', item['tip'], intent['implementation_sha'])
                     local = self.p.git('for-each-ref', '--format=%(objectname)', item['local_ref'])
                     if local and local != item['tip']: raise Blocked('owned branch tip differs at admission')
-                review_digest, tree = self.review(intent)
+                review_digest, tree, proof = self.review_details(intent)
                 workflow = self.workflow(intent['implementation_sha'])
-                identity = digest({'intent': intent, 'review_digest': review_digest, 'origin': publication.ORIGIN, 'workflow': workflow})
+                identity = digest({'intent': intent, 'review_digest': review_digest, 'origin': publication.ORIGIN, 'workflow': workflow, **closeout_field(proof)})
                 self.state = dict(schema=1, status='active', phase='admit', root=self.p.root, gitdir=str(self.p.gitdir), origin=publication.ORIGIN,
                                   intent=intent, intent_digest=identity, review_digest=review_digest, implementation_tree=tree, workflow=workflow, created=timestamp())
+                self.state.update(closeout_field(proof))
                 self.guard()
                 self.save()
             if self.state['phase'] == 'admit':

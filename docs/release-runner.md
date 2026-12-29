@@ -339,3 +339,53 @@ succeeded; it remains a failure and never satisfies ordinary green CI. Missing,
 pending, unknown or mismatched identities remain blocked. The existing separate
 owned bootstrap and fresh hosted absent-Release certificate are still required
 before activating the successor checkpoint and ordinary patch metadata/tag flow.
+
+### Automatic same-task status closeout
+
+The runner can retain an original committed audit across a strict linear status
+closeout. It validates every original report, result/event ledger and clean
+snapshot against the original reviewed commit and tree. The candidate keeps its
+own SHA/tree and must pass all ordinary exact-ref publication and CI gates.
+
+Identity comes exclusively from consistent `Task N` references in the original
+audit task and accepted goal, plus one original numbered Backlog entry. Its unique
+`Detailed task and acceptance:` or `Plan and acceptance:` clause must link one
+canonical `docs/...md` assignment explicitly named in the accepted goal/scope.
+Other qualification links do not select the assignment. Duplicate, missing or
+candidate-only claims require ordinary exact-candidate review.
+
+Each intervening single-parent commit must perform at least one of these two
+finite monotonic moves, with all other bytes and regular-file modes unchanged:
+
+- The same Backlog row changes `[TODO]` or `[IN_PROGRESS]` to `[DONE]`.
+- The assignment status immediately following its heading and blank line changes
+  `Status: TODO; decisions complete, feature not implemented. Checked` to
+  `Status: IMPLEMENTED; locally and in Lab verified. Checked`.
+
+The assignment move is anchored to the recognized actual status span; matching
+text in headings or historical body examples remains immutable. Raw tree records
+must be complete, unique and canonically ordered using Git directory-slash
+comparison before any mapping. Dates, line endings, EOF, task titles and remaining
+prose are immutable. Adds,
+deletes, renames, type/mode changes, merges, empty commits, other paths and reverted
+unsafe intermediate changes refuse. Qualification refuses replacement refs, custom
+replacement namespaces, grafts and shallow history; raw object reads explicitly
+disable replacements and verify the original commit tree. Each move can happen
+once, so a valid chain
+has at most two commits. Raw object reads first check sizes: Markdown/tree objects
+are at most 1 MiB and commit headers/messages at most 16 KiB; unsupported shapes
+fall back to exact-candidate review. Tree comparison walks only changed allowed
+prefixes rather than capturing an unbounded repository-wide diff.
+
+Intent scope must equal the original reviewed scope union the actual status paths.
+Optional deterministic `status_closeout` provenance preserves original review
+identity separately from candidate identity and ordered commit/blob evidence.
+It is bound to coordinator identity, refreshed active context, rebind and the
+completion receipt. Cached completion compares the inline receipt with the
+existing private `receipt-<intent_digest>.json` authority written at completion;
+a missing or mismatching canonical receipt refuses. It does not consult the
+current audit, HEAD, branch or CI, so archived original audits do not break old
+completed replay. This guards coordinator/inline-proof drift, not an owner forging
+all trusted private records. Existing exact-SHA records without this field retain
+their prior digest.
+No audit is copied, rewritten or described as manually reviewing the candidate.

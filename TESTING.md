@@ -1165,3 +1165,13 @@ availability at desktop/narrow widths, preserve manual exclusion across edits
 and history, then confirm actual native Save/Apply and independently read outputs.
 Strict empty JSON remains invalid; intentional zero-byte creation uses supported
 YAML and the existing Include All Changes action.
+
+## Same-task status closeout review reuse
+
+Select `test_release_orchestrator.py -k status_closeout` with `native-files` and
+`node` prerequisites and the fresh primary-GID protected runner above. These real
+Git fixtures cover original task/assignment identity, extra qualification links,
+linear monotonic status moves, raw bytes/modes/history, old audit ledgers and
+coordinator/receipt provenance. Reuse unchanged product/Lab evidence. Include one
+existing actual complete/repeat or interruption fixture for the touched runner;
+the full suite remains a hosted exact-SHA publication gate.

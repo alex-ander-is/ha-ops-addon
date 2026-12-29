@@ -1893,3 +1893,296 @@ def test_structured_subject_uses_same_effective_extraction_and_keeps_other_polic
         module.validate_intent(dict(intent, notes='-* \n- Release-Type: invalid injected title'))
     with pytest.raises(module.Blocked, match='substantive English'):
         module.validate_intent(dict(intent, notes='- Кириллица remains forbidden by existing policy.'))
+
+
+def closeout_fixture(fixture, *, original_edit=None, two=False):
+    module, root, remote, intent, path, prior, old_tag, control = fixture
+    backlog = '- 83. [TODO] Preserve the exact title\n  - Plan and acceptance: [Assignment](docs/status-plan-4.2.md).\n  - Qualification: [Other](docs/qualification.md).\n'
+    assignment = '# Assignment\n\nStatus: TODO; decisions complete, feature not implemented. Checked December 29,\n2026. Preserve all remaining text.\n'
+    (root/'docs').mkdir(exist_ok=True)
+    files = {'Backlog.md':backlog,'docs/status-plan-4.2.md':assignment,'docs/qualification.md':'# Evidence\n'}
+    if original_edit: original_edit(files)
+    for name, value in files.items(): (root/name).write_text(value)
+    git(root,'add','.');git(root,'commit','-m','Original accepted task context')
+    original=git(root,'rev-parse','HEAD');audit_path=root/intent['review'];audit=json.loads(audit_path.read_text())
+    audit.update(task='Complete Task 83',intent=dict(goal='Implement task 83 using docs/status-plan-4.2.md and docs/qualification.md',scope=[]),commit=original,reviewed_tree=git(root,'rev-parse','HEAD^{tree}'),commit_snapshot=dict(head=original,status=[]),events=[dict(type='committed',commit=original)])
+    audit_path.write_text(json.dumps(audit))
+    (root/'Backlog.md').write_text(files['Backlog.md'].replace('[TODO]','[DONE]',1))
+    if two:git(root,'add','.');git(root,'commit','-m','Close task marker')
+    (root/'docs/status-plan-4.2.md').write_text(files['docs/status-plan-4.2.md'].replace('Status: TODO; decisions complete, feature not implemented. Checked','Status: IMPLEMENTED; locally and in Lab verified. Checked',1))
+    git(root,'add','.');git(root,'commit','-m','Close assignment status')
+    intent.update(implementation_sha=git(root,'rev-parse','HEAD'),scope=['Backlog.md','docs/status-plan-4.2.md','implementation.txt']);path.write_text(json.dumps(intent))
+    return original,audit_path
+
+
+@pytest.mark.parametrize('two',[False,True])
+def test_status_closeout_exact_linear_task_identity_and_proof(release_fixture,two):
+    m,root,_,intent,_,_,_,_=release_fixture;original,audit=closeout_fixture(release_fixture,two=two)
+    before=audit.read_bytes();runner=m.Runner(90,.01);rd,tree,proof=runner.review_details(intent)
+    assert proof['task']=='83' and proof['assignment']=='docs/status-plan-4.2.md' and len(proof['commits'])==(2 if two else 1)
+    assert tree==git(root,'rev-parse','HEAD^{tree}') and proof['reviewed_sha']==original
+    exact=dict(intent,implementation_sha=original,scope=['implementation.txt'])
+    assert runner.review(exact)==(rd,git(root,'rev-parse',original+'^{tree}'))
+    assert runner.review_details(intent)[2]==proof and audit.read_bytes()==before
+
+
+@pytest.mark.parametrize('bad',['scope-extra','scope-missing','replace','other-file','date','prose','title','newline','eof','mode','symlink','delete','rename','add','submodule','empty','merge','revert','version','backwards','task','goal','missing-label','duplicate-label','duplicate-row','fenced-backlog','candidate-label','qualification-label','fenced-status','ledger','report','active','snapshot','event'])
+def test_status_closeout_rejects_full_unsafe_class_before_effects(release_fixture,bad):
+    m,root,_,intent,path,_,_,control=release_fixture
+    def edit(files):
+        if bad=='missing-label':files['Backlog.md']=files['Backlog.md'].replace('Plan and acceptance:','Other:')
+        if bad=='duplicate-label':files['Backlog.md']+='  - Plan and acceptance: [Again](docs/status-plan-4.2.md).\n'
+        if bad=='duplicate-row':files['Backlog.md']+='- 83. [TODO] Duplicate\n'
+        if bad=='candidate-label':files['Backlog.md']=files['Backlog.md'].replace('Plan and acceptance:','Other:')
+        if bad=='qualification-label':files['Backlog.md']=files['Backlog.md'].replace('Qualification:','Plan and acceptance:')
+        if bad=='fenced-backlog':files['Backlog.md']='```\n'+files['Backlog.md']+'```\n'
+        if bad=='fenced-status':files['docs/status-plan-4.2.md']='# Assignment\n\n```\n'+files['docs/status-plan-4.2.md'].split('\n\n')[1]+'```\n'
+    original,audit_path=closeout_fixture(release_fixture,original_edit=edit)
+    good_candidate=intent['implementation_sha']
+    audit=json.loads(audit_path.read_text())
+    if bad=='scope-extra':intent['scope'].append('docs/qualification.md')
+    elif bad=='scope-missing':intent['scope'].remove('Backlog.md')
+    elif bad=='task':audit['task']='Task 84'
+    elif bad=='goal':audit['intent']['goal']='Task 83 without assignment claim'
+    elif bad=='ledger':audit['test_results']=[]
+    elif bad=='report':audit['round_reports']['tester-failure']['findings']=[{}]
+    elif bad=='active':audit['active_roles']={'developer':{}}
+    elif bad=='snapshot':audit['commit_snapshot']['status']=['dirty']
+    elif bad=='event':audit['events']=[]
+    elif bad not in ('missing-label','duplicate-label','duplicate-row','qualification-label','fenced-status','fenced-backlog'):
+        git(root,'reset','--hard',original)
+        plan=root/'docs/status-plan-4.2.md';backlog=root/'Backlog.md'
+        if bad in ('other-file','replace'):(root/'implementation.txt').write_text('unsafe\n')
+        elif bad=='date':plan.write_text(plan.read_text().replace('December 29','December 30'))
+        elif bad=='prose':plan.write_text(plan.read_text()+'Added prose\n')
+        elif bad=='title':backlog.write_text(backlog.read_text().replace('exact title','other title'))
+        elif bad=='newline':plan.write_bytes(plan.read_bytes().replace(b'\n',b'\r\n'))
+        elif bad=='eof':plan.write_bytes(plan.read_bytes().rstrip(b'\n'))
+        elif bad=='mode':plan.chmod(0o755)
+        elif bad=='symlink':plan.unlink();plan.symlink_to('qualification.md')
+        elif bad=='delete':plan.unlink()
+        elif bad=='rename':plan.rename(root/'docs/renamed.md')
+        elif bad=='add':(root/'docs/new.md').write_text('new')
+        elif bad=='submodule':git(root,'update-index','--add','--cacheinfo','160000',original,'extra-module')
+        elif bad=='version':backlog.write_text(backlog.read_text().replace('[TODO]','[DONE 9.0.0]'))
+        elif bad=='candidate-label':backlog.write_text(backlog.read_text().replace('Other:','Plan and acceptance:').replace('[TODO]','[DONE]'))
+        elif bad in ('revert','backwards'):
+            backlog.write_text(backlog.read_text().replace('[TODO]','[DONE]') if bad=='backwards' else 'unsafe\n');git(root,'add','.');git(root,'commit','-m','Unsafe intermediate');git(root,'checkout',original,'--','Backlog.md')
+        git(root,'add','.')
+        git(root,'commit','--allow-empty','-m','Unsupported closeout')
+        if bad=='replace':git(root,'replace',git(root,'rev-parse','HEAD'),good_candidate)
+        if bad=='merge':
+            tree=git(root,'rev-parse','HEAD^{tree}');sha=git(root,'commit-tree',tree,'-p',git(root,'rev-parse','HEAD'),'-p',original,'-m','Merge');git(root,'reset','--hard',sha)
+        intent['implementation_sha']=git(root,'rev-parse','HEAD')
+    audit_path.write_text(json.dumps(audit));path.write_text(json.dumps(intent));before=audit_path.read_bytes();refs=git(root,'show-ref');index=(root/'.git/index').read_bytes()
+    runner=m.Runner(90,.01)
+    with pytest.raises(m.Blocked):runner.review(intent)
+    assert audit_path.read_bytes()==before and git(root,'show-ref')==refs and (root/'.git/index').read_bytes()==index
+    assert not runner.path.exists() and control['pushes']==[]
+
+
+def test_status_closeout_complete_repeat_and_provenance_tampering(release_fixture):
+    m,root,_,intent,path,_,_,control=release_fixture;_,audit=closeout_fixture(release_fixture)
+    before=audit.read_bytes();receipt=m.Runner(90,.01).run(path)
+    assert receipt['complete'] and receipt['status_closeout']['candidate_sha']==intent['implementation_sha']
+    assert m.Runner(90,.01).run(path)==receipt and len(control['pushes'])==3 and audit.read_bytes()==before
+    git(root,'checkout','-b','later-after-closeout')
+    (root/'unrelated.txt').write_text('Later unrelated work\n');git(root,'add','.');git(root,'commit','-m','Later independent task')
+    assert m.Runner(90,.01).run(path)==receipt and len(control['pushes'])==3
+    journal=root/'.git/ha-ops-publication/coordinator.json';raw=journal.read_bytes();state=json.loads(raw)
+    for mutation in ('remove','extra','change','receipt','strip-redigest'):
+        changed=json.loads(raw)
+        if mutation=='remove':del changed['status_closeout']
+        elif mutation=='extra':changed['status_closeout']['extra']=True
+        elif mutation=='change':changed['status_closeout']['candidate_sha']='a'*40
+        elif mutation=='receipt':del changed['receipt']['status_closeout']
+        else:
+            del changed['status_closeout'];del changed['receipt']['status_closeout']
+            changed['intent_digest']=m.digest({k:changed[k] for k in ('intent','review_digest','origin','workflow')})
+            changed['receipt']['intent_digest']=changed['intent_digest']
+        journal.write_text(json.dumps(changed))
+        with pytest.raises(m.Blocked):m.Runner(90,.01).run(path)
+        assert len(control['pushes'])==3
+    journal.write_bytes(raw)
+
+
+@pytest.mark.parametrize('shape',['crlf','no-eof','in-progress'])
+def test_status_closeout_preserves_original_byte_style(release_fixture,shape):
+    m,root,_,intent,_,_,_,_=release_fixture
+    def edit(files):
+        if shape=='in-progress':files['Backlog.md']=files['Backlog.md'].replace('[TODO]','[IN_PROGRESS]')
+        for path in ('Backlog.md','docs/status-plan-4.2.md'):
+            if shape=='crlf':files[path]=files[path].replace('\n','\r\n')
+            if shape=='no-eof':files[path]=files[path].rstrip('\n')
+    closeout_fixture(release_fixture,original_edit=edit)
+    if shape=='in-progress':
+        p=root/'Backlog.md';p.write_bytes(p.read_bytes().replace(b'[IN_PROGRESS]',b'[DONE]'));git(root,'add','.');git(root,'commit','-m','Close in progress task');intent['implementation_sha']=git(root,'rev-parse','HEAD')
+    proof=m.Runner(90,.01).review_details(intent)[2]
+    assert proof['task']=='83'
+
+
+@pytest.mark.parametrize('change',['remove','mutate','extra'])
+def test_status_closeout_interrupted_resume_recomputes_proof(release_fixture,monkeypatch,change):
+    m,root,_,intent,path,_,_,control=release_fixture;closeout_fixture(release_fixture)
+    original=m.Runner.qualify
+    def stop(self):raise OSError('Interrupted before qualification')
+    monkeypatch.setattr(m.Runner,'qualify',stop)
+    with pytest.raises(OSError):m.Runner(90,.01).run(path)
+    runner=m.Runner(90,.01);raw=runner.path.read_bytes();state=json.loads(raw)
+    if change=='remove':del state['status_closeout']
+    elif change=='extra':state['status_closeout']['unexpected']=True
+    else:state['status_closeout']['candidate_tree']='a'*40
+    # Even a self-consistent rewritten digest must not replace fresh Git evidence.
+    identity={k:state[k] for k in ('intent','review_digest','origin','workflow')}
+    if 'status_closeout' in state:identity['status_closeout']=state['status_closeout']
+    state['intent_digest']=m.digest(identity);runner.path.write_text(json.dumps(state))
+    with pytest.raises(m.Blocked):m.Runner(90,.01).run(path)
+    assert not control['pushes']
+    runner.path.write_bytes(raw);monkeypatch.setattr(m.Runner,'qualify',original)
+    assert m.Runner(90,.01).run(path)['complete']
+    assert len(control['pushes'])==3
+
+
+def test_status_closeout_rebind_preserves_original_and_distinct_review_identity(release_fixture):
+    import hashlib, base64
+    m,root,remote,intent,path,_,_,_=release_fixture;original,audit=closeout_fixture(release_fixture)
+    runner=m.Runner(90,.01);old=dict(intent,implementation_sha=original,scope=['implementation.txt'])
+    rd,tree=runner.review(old);workflow=runner.workflow(original)
+    identity=m.digest(dict(intent=old,review_digest=rd,origin=str(remote),workflow=workflow))
+    runner.state=dict(schema=1,status='active',phase='admit',root=str(root),gitdir=str(runner.p.gitdir),origin=str(remote),intent=old,intent_digest=identity,review_digest=rd,implementation_tree=tree,workflow=workflow,created=m.timestamp())
+    runner.save();raw=runner.path.read_bytes();expected=hashlib.sha256(raw).hexdigest();before=audit.read_bytes()
+    assert runner.rebind(path,expected)['rebound']
+    state=json.loads(runner.path.read_text());assert state['status_closeout']['reviewed_sha']==original
+    assert state['implementation_tree']==git(root,'rev-parse','HEAD^{tree}')
+    archive=json.loads((runner.p.private/state['lineage']['file']).read_text())
+    assert base64.b64decode(archive['original'])==raw and audit.read_bytes()==before
+    assert runner.rebind(path,expected)['rebound']
+
+
+def test_status_closeout_rejects_tag_object_candidate_without_implicit_peeling(release_fixture):
+    m,root,_,intent,_,_,_,control=release_fixture;closeout_fixture(release_fixture)
+    git(root,'tag','-a','candidate-pointer','-m','Not a direct commit object')
+    intent['implementation_sha']=git(root,'rev-parse','candidate-pointer')
+    with pytest.raises(m.Blocked):m.Runner(90,.01).review(intent)
+    assert control['pushes']==[]
+
+
+def test_status_closeout_historical_exact_receipt_keeps_original_replay_semantics(release_fixture):
+    m,root,_,intent,path,_,_,control=release_fixture
+    receipt=m.Runner(90,.01).run(path);assert 'status_closeout' not in receipt
+    git(root,'checkout','-b','later-unrelated-work')
+    (root/'later.txt').write_text('Unrelated later branch\n');git(root,'add','.');git(root,'commit','-m','Later ordinary work')
+    assert m.Runner(90,.01).run(path)==receipt and len(control['pushes'])==3
+
+
+CLOSEOUT_OLD='Status: TODO; decisions complete, feature not implemented. Checked'
+CLOSEOUT_NEW='Status: IMPLEMENTED; locally and in Lab verified. Checked'
+
+def test_heading_prose_must_not_qualify_as_assignment_status(release_fixture):
+ m,root,_,intent,_,_,_,control=release_fixture
+ def edit(files):files['docs/status-plan-4.2.md']=files['docs/status-plan-4.2.md'].replace('# Assignment','# '+CLOSEOUT_OLD+' assignment title')
+ original,audit=closeout_fixture(release_fixture,original_edit=edit)
+ raw=(root/'docs/status-plan-4.2.md').read_text()
+ assert raw.startswith('# '+CLOSEOUT_NEW) and '\n\n'+CLOSEOUT_OLD in raw
+ with pytest.raises(m.Blocked):m.Runner(90,.01).review(intent)
+
+def raw_git(root,*args,raw=None):
+ return subprocess.run(['git','-C',str(root),*args],input=raw,capture_output=True,check=True).stdout
+
+def test_duplicate_tree_entry_cannot_hide_product_edit(release_fixture):
+ m,root,_,intent,_,_,_,control=release_fixture
+ original,audit=closeout_fixture(release_fixture)
+ good=intent['implementation_sha'];tree=git(root,'rev-parse',good+'^{tree}')
+ raw=raw_git(root,'cat-file','tree',tree)
+ malicious=raw_git(root,'hash-object','-w','--stdin',raw=b'UNREVIEWED PRODUCT BYTES\n').strip()
+ # Prefix a second implementation.txt entry; recognizer's dict silently overwrites it.
+ duplicate=b'100644 implementation.txt\0'+bytes.fromhex(malicious.decode())
+ forged=raw_git(root,'hash-object','--literally','-t','tree','-w','--stdin',raw=duplicate+raw).strip().decode()
+ commit=git(root,'commit-tree',forged,'-p',original,'-m','Status with hidden duplicate product entry')
+ intent['implementation_sha']=commit
+ assert raw_git(root,'ls-tree',forged).count(b'implementation.txt')==2
+ with pytest.raises(m.Blocked):m.Runner(90,.01).review(intent)
+
+def test_implemented_assignment_body_example_cannot_be_status_transition(release_fixture):
+ m,root,_,intent,_,_,_,control=release_fixture
+ def edit(files):files['docs/status-plan-4.2.md']=files['docs/status-plan-4.2.md'].replace(CLOSEOUT_OLD,CLOSEOUT_NEW)+'\nExample: '+CLOSEOUT_OLD+' for reference only.\n'
+ closeout_fixture(release_fixture,original_edit=edit)
+ raw=(root/'docs/status-plan-4.2.md').read_text()
+ assert '\n\n'+CLOSEOUT_NEW in raw and 'Example: '+CLOSEOUT_NEW in raw
+ with pytest.raises(m.Blocked):m.Runner(90,.01).review(intent)
+
+def test_complete_stripped_proof_and_mutated_audit_cannot_enter_legacy_return(release_fixture):
+ m,root,_,intent,path,_,_,control=release_fixture
+ original,audit_path=closeout_fixture(release_fixture)
+ receipt=m.Runner(90,.01).run(path)
+ assert receipt['complete'] and 'status_closeout' in receipt
+ journal=root/'.git/ha-ops-publication/coordinator.json';state=json.loads(journal.read_text())
+ del state['status_closeout'];del state['receipt']['status_closeout']
+ state['intent_digest']=m.digest({k:state[k] for k in ('intent','review_digest','origin','workflow')})
+ state['receipt']['intent_digest']=state['intent_digest'];journal.write_text(json.dumps(state))
+ # Invalid original ledger must still fail; changing this single identity field is not a new audit.
+ audit=json.loads(audit_path.read_text());audit['commit']=intent['implementation_sha'];audit_path.write_text(json.dumps(audit))
+ with pytest.raises(m.Blocked):m.Runner(90,.01).run(path)
+
+def test_legacy_exact_completed_receipt_does_not_newly_require_live_audit(release_fixture):
+ m,root,_,intent,path,_,_,control=release_fixture
+ receipt=m.Runner(90,.01).run(path)
+ assert receipt['complete'] and 'status_closeout' not in receipt
+ (root/intent['review']).unlink()
+ assert m.Runner(90,.01).run(path)==receipt
+
+
+def test_closeout_valid_tree_directory_slash_order(release_fixture):
+    m,root,_,intent,_,_,_,_=release_fixture
+    def edit(files):files.update({'docs.txt':'Before docs directory\n','docs0':'After docs directory\n'})
+    original,_=closeout_fixture(release_fixture,original_edit=edit)
+    names=git(root,'ls-tree','--name-only',original).splitlines()
+    assert names.index('docs.txt') < names.index('docs') < names.index('docs0')
+    assert m.Runner(90,.01).review_details(intent)[2]['mechanically_qualified']
+
+
+@pytest.mark.parametrize('bad',['adjacent-duplicate','order','truncated','empty-name','dot-name','slash-name','mode','zero-oid'])
+def test_closeout_malformed_raw_tree_records_refuse(release_fixture,bad):
+    m,root,_,intent,_,_,_,_=release_fixture;original,_=closeout_fixture(release_fixture)
+    raw=raw_git(root,'cat-file','tree',git(root,'rev-parse',intent['implementation_sha']+'^{tree}'))
+    records=[];offset=0
+    while offset<len(raw):
+        end=raw.index(b'\0',offset)+21;records.append(raw[offset:end]);offset=end
+    if bad=='adjacent-duplicate':records.insert(0,records[0])
+    elif bad=='order':records[0],records[1]=records[1],records[0]
+    elif bad=='truncated':records[-1]=records[-1][:-1]
+    elif bad=='zero-oid':records[0]=records[0][:-20]+b'\0'*20
+    else:
+        mode,name=records[0][:-21].split(b' ',1)
+        if bad=='mode':mode=b'040000'
+        elif bad=='empty-name':name=b''
+        elif bad=='dot-name':name=b'.'
+        else:name=b'slash/name'
+        records[0]=mode+b' '+name+b'\0'+records[0][-20:]
+    tree=raw_git(root,'hash-object','--literally','-t','tree','-w','--stdin',raw=b''.join(records)).strip().decode()
+    intent['implementation_sha']=git(root,'commit-tree',tree,'-p',original,'-m','Malformed unsupported tree')
+    with pytest.raises(m.Blocked):m.Runner(90,.01).review(intent)
+
+
+@pytest.mark.parametrize('actual_old',[False,True])
+def test_closeout_status_span_preserves_historical_heading_and_body(release_fixture,actual_old):
+    m,root,_,intent,_,_,_,_=release_fixture
+    def edit(files):
+        p='docs/status-plan-4.2.md'
+        files[p]=files[p].replace('# Assignment','# '+CLOSEOUT_OLD+' title')+'\nHistorical '+CLOSEOUT_OLD+' body\n'
+        if not actual_old:
+            offset=files[p].index('\n\n'+CLOSEOUT_OLD)+2
+            files[p]=files[p][:offset]+CLOSEOUT_NEW+files[p][offset+len(CLOSEOUT_OLD):]
+    original,_=closeout_fixture(release_fixture,original_edit=edit)
+    git(root,'reset','--hard',original)
+    plan=root/'docs/status-plan-4.2.md';before=plan.read_bytes()
+    if actual_old:
+        offset=before.index(b'\n\n'+CLOSEOUT_OLD.encode())+2
+        plan.write_bytes(before[:offset]+CLOSEOUT_NEW.encode()+before[offset+len(CLOSEOUT_OLD):])
+    else:intent['scope'].remove('docs/status-plan-4.2.md')
+    backlog=root/'Backlog.md';backlog.write_bytes(backlog.read_bytes().replace(b'[TODO]',b'[DONE]',1))
+    git(root,'add','.');git(root,'commit','-m','Only actual status spans')
+    intent['implementation_sha']=git(root,'rev-parse','HEAD')
+    assert m.Runner(90,.01).review_details(intent)[2]['mechanically_qualified']
+    assert plan.read_bytes().startswith(b'# '+CLOSEOUT_OLD.encode())
+    assert b'Historical '+CLOSEOUT_OLD.encode()+b' body' in plan.read_bytes()
