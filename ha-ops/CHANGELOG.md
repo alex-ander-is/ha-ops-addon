@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.3.1
+
+- Show contextual encryption Help and separate configuration cards.
+- Open Encryption Keys Help beside its message-question button in an accessible Vaadin Popover with structured on-demand guidance, Retry, keyboard dismissal, and bounded scrolling.
+- Separate Encryption Keys and Tracked Structure into equal-level cards while preserving key, editor, and selection behavior.
+
 ## 3.3.0
 
 - Validate encryption keys and protect unsaved encrypted Results.
