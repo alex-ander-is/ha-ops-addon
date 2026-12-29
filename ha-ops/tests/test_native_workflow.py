@@ -1000,3 +1000,22 @@ def test_proposed_cleanup_diff_missing_malformed_stale_and_bounds(tmp_path, monk
             r.proposed_deleted_devices_diff(tmp_path, expected)
     device.write_text(json.dumps({'data':{'devices':[],'deleted_devices':[]}}))
     assert r.proposed_deleted_devices_diff(tmp_path, actual(tmp_path)) == ''
+
+
+def test_preview_diagnostics_progress_is_finite_and_optional(workflow):
+    adapter, root, _ = workflow
+    adapter.prepare({})
+    adapter.confirm({'include': ['homeassistant'], 'exclude': []})
+    for direction in ('save', 'apply'):
+        stages = []
+        value = adapter.preview_summary({}, 1, 'fixture', direction, progress=stages.append)
+        assert stages == ['validate_source_scope', 'compare_files']
+        assert value['ticket'] in adapter.display_previews
+    stages = []
+    assert adapter.preview(progress=stages.append)['patches']
+    assert stages == ['validate_source_scope', 'compare_files']
+    def unavailable(stage):
+        raise RuntimeError('Optional observer failed')
+    value = adapter.preview_summary({}, 1, 'fixture', 'save', progress=unavailable)
+    assert value['ticket'] in adapter.display_previews
+    assert adapter.preview(progress=unavailable)['patches']

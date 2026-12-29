@@ -271,6 +271,85 @@ class StalePreviewDecision(RuntimeError):
     pass
 
 
+class _PreviewDiagnostics:
+    """Four bounded milestones, using only fixed labels and numeric counts."""
+    def __init__(self, ctx, command_id, generation, payload):
+        self.ctx, self.command_id, self.generation = ctx, command_id, generation
+        direction = payload.get('direction', 'save')
+        self.direction = direction if direction in ('save', 'apply') else 'invalid'
+        self.started = time.monotonic()
+        self.stage = 'start'
+        self.lines = []
+        self.seen = set()
+
+    def emit(self, stage, outcome='', status='running', ui_outcome=None):
+        try:
+            if stage not in {'start', 'validate_source_scope', 'compare_files', 'complete', 'error'} or stage in self.seen:
+                return
+            self.seen.add(stage)
+            self.stage = stage if stage not in {'complete', 'error'} else self.stage
+            elapsed = min(max(time.monotonic() - self.started, 0), 999999)
+            line = (f'Native Preview id={self.command_id} direction={self.direction} '
+                    f'stage={stage}{outcome} elapsed={elapsed:.2f}s')
+            label = {'save': 'HA to Git', 'apply': 'Git to HA', 'invalid': 'unknown direction'}[self.direction]
+            ui_line = ({'start': f'Preview {label} started. ID: {self.command_id}',
+                        'validate_source_scope': 'Validating source and scope.',
+                        'compare_files': 'Comparing files.'}.get(stage)
+                       or f'{ui_outcome} ({elapsed:.2f}s).')
+            self.lines.append(ui_line)
+            try:
+                self.ctx.log(line)
+            except Exception:
+                pass
+            # A late diagnostic cannot replace a newer operation's UI Log.
+            current = self.ctx.read_state()
+            record = (current.get('command_records') or {}).get(self.command_id) or {}
+            if current.get('operation_generation') == self.generation and record.get('command') == 'native_preview':
+                self.ctx.write_state(dict(last_action='native_preview', last_status=status,
+                    last_message=ui_line, last_details=list(self.lines)))
+        except Exception:
+            pass  # Diagnostics never change authority, response or settlement.
+
+    def complete(self, result):
+        try:
+            changes = len(result.get('patches', [])) if result.get('intent') else sum(
+                bool(row.get('changed', row.get('patch'))) or bool(
+                    row.get('metadata', {}).get('before') and row.get('metadata', {}).get('after')
+                    and row['metadata']['before'] != row['metadata']['after'])
+                for row in result.get('patches', []))
+            counts = {key: min(len(result.get(key, [])), 999999) for key in ('blocked', 'issues')}
+            counts['patches'] = min(changes, 999999)
+            warnings = counts['blocked'] + counts['issues']
+            outcome = (f" changes={counts['patches']} warnings={warnings}"
+                       f" blocked={counts['blocked']} issues={counts['issues']}"
+                       f" no_changes={'yes' if not counts['patches'] else 'no'}")
+            ui_outcome = ('Preview complete: ' + (f"{counts['patches']} change" + ('s' if counts['patches'] != 1 else '')
+                          if counts['patches'] else 'no changes'))
+            warnings_shown = ([f"{counts['blocked']} blocked"] if counts['blocked'] else [])
+            if counts['issues']:
+                warnings_shown.append(f"{counts['issues']} issue" + ('s' if counts['issues'] != 1 else ''))
+            if warnings_shown:
+                ui_outcome += '; ' + ', '.join(warnings_shown)
+        except Exception:
+            warnings, outcome, ui_outcome = 0, ' counts=unavailable', 'Preview complete; counts unavailable'
+        self.emit('complete', outcome, 'warning' if warnings else 'success', ui_outcome)
+
+    def fail(self, error):
+        # Exception messages may contain paths, credentials or command stderr.
+        from native_git import GitFailure
+        category = ('timeout' if isinstance(error, TimeoutError) else
+                    'permission' if isinstance(error, PermissionError) else
+                    'invalid_request' if isinstance(error, ValueError) else
+                    'io_error' if isinstance(error, OSError) else
+                    'preview_refused' if isinstance(error, GitFailure) else 'internal_error')
+        if self.stage == 'response':
+            category = 'response_limit'
+        stage_label = {'start': 'starting', 'validate_source_scope': 'validating source and scope',
+                       'compare_files': 'comparing files', 'response': 'checking response size'}[self.stage]
+        self.emit('error', f' category={category} last_stage={self.stage}', 'error',
+                  f"Preview failed: {category.replace('_', ' ')} while {stage_label}")
+
+
 def body_first(body, key, default=""):
     value = (body or {}).get(key, default)
     if isinstance(value, list):
@@ -758,11 +837,15 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, "command_id is required", status=400)
     if command.startswith("native_"):
         locked = False
+        preview_diagnostics = None
         try:
             ok, _state, locked = reserve_action_slot(ctx, command)
             if not ok:
                 raise RuntimeError("Another command is active or requires recovery")
             ctx.update_command(command_id, "running")
+            if command == 'native_preview':
+                preview_diagnostics = _PreviewDiagnostics(ctx, command_id, generation, envelope_payload)
+                preview_diagnostics.emit('start')
             workflow = ctx.native_workflow
             if command == "native_review_save":
                 if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates"}:
@@ -815,12 +898,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 if set(envelope_payload) != {"direction"}:
                     raise ValueError("Exact Preview direction required")
                 workflow.save.clear_review(); workflow.apply.clear_review()
-                result = workflow.preview_summary(ctx.load_options(), generation, ctx.addon_version(), envelope_payload["direction"])
+                result = workflow.preview_summary(ctx.load_options(), generation, ctx.addon_version(), envelope_payload["direction"], progress=preview_diagnostics.emit)
             else:
                 if envelope_payload:
                     raise ValueError("This native command accepts no payload options")
                 workflow.save.clear_review(); workflow.apply.clear_review()
-                result = workflow.prepare(ctx.load_options()) if command == "native_prepare" else workflow.preview(ctx.load_options())
+                result = (workflow.prepare(ctx.load_options()) if command == "native_prepare" else
+                          workflow.preview(ctx.load_options(), **({'progress': preview_diagnostics.emit} if preview_diagnostics else {})))
             settled = (ctx.read_state().get("command_records") or {}).get(command_id) or {}
             if not (command == "native_apply" and settled.get("status") == "terminal"):
                 ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",
@@ -830,25 +914,28 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             response = command_result(True, native_result=result, **_snapshot_payload(ctx))
             if command in {'native_preview', 'native_review_save', 'native_review_apply'}:
                 from native_git import PATCH_RESULT_LIMIT
+                if preview_diagnostics:
+                    preview_diagnostics.stage = 'response'
                 encoded = 0
                 for part in json.JSONEncoder().iterencode(response):
                     encoded += len(part.encode())
-                    if encoded > PATCH_RESULT_LIMIT:
+                    # The final two UI fields can add under 1 KiB to this
+                    # snapshot. Reserve it before emitting a success outcome.
+                    if encoded + (1024 if preview_diagnostics else 0) > PATCH_RESULT_LIMIT:
                         workflow.save.clear_review(); workflow.apply.clear_review()
                         if result.get('ticket'):
                             workflow.display_previews.pop(result['ticket'], None)
                         raise RuntimeError(f'Encoded display response exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
-            if command == 'native_preview':
+            if preview_diagnostics:
+                preview_diagnostics.complete(result)
                 try:
-                    source = result.get('source')
-                    direction = envelope_payload.get('direction', 'save')
-                    if isinstance(source, str) and re.fullmatch('[0-9a-f]{40}', source) and direction in {'save', 'apply'}:
-                        counts = [min(len(result.get(key, [])), 999999) for key in ('patches', 'policies', 'blocked', 'issues')]
-                        ctx.log(f'Native Preview source={source} direction={direction} patches={counts[0]} policies={counts[1]} blocked={counts[2]} issues={counts[3]}')
+                    response.update(_snapshot_payload(ctx))
                 except Exception:
-                    pass  # Diagnostics must not change response, ticket or command settlement.
+                    pass  # Optional refreshed diagnostics cannot fail Preview.
             return response
         except Exception as error:
+            if preview_diagnostics:
+                preview_diagnostics.fail(error)
             current = ctx.read_state()
             operation = current.get("active_operation") or {}
             lost_owner = command == "native_save" and operation.get("command") == "native_save" and (

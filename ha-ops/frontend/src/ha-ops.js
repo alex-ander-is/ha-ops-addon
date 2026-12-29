@@ -348,7 +348,7 @@ class HaOpsStatusBadge extends LitElement {
 customElements.define("ha-ops-status-badge", HaOpsStatusBadge);
 
 class HaOpsLog extends LitElement {
-  static properties = { lines: { type: Array }, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
+  static properties = { lines: { type: Array }, previewLog:{type:Boolean}, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
   static styles = css`
     :host { display: contents; }
     pre { box-sizing: border-box; min-height:160px; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; }
@@ -369,6 +369,17 @@ class HaOpsLog extends LitElement {
   }
 
   willUpdate() {
+    // Preview is a current-operation projection, never a growing history.
+    // Keep independent Apply phases and live-write warnings intact.
+    if (this.previewLog || this.previousPreviewLog) {
+      this.logEntries = this.logEntries.filter(entry => {
+        if (entry.preview || (this.previewLog && entry.plain)) {
+          this.seenEntries.delete(entry.key); return false;
+        }
+        return true;
+      });
+    }
+    this.previousPreviewLog = this.previewLog;
     const warnings = this.writeWarnings || [];
     if (!this.writeBaselineSeen && Array.isArray(this.writeWarnings)) {
       this.historicalWarnings = new Set(warnings.filter(row => !row.active).map(row => row.operation_id));
@@ -393,7 +404,7 @@ class HaOpsLog extends LitElement {
       key: JSON.stringify(['outcome', outcome.command_id, outcome.message]), text: outcome.message,
     });
     for (const [index, line] of this.lines.entries()) {
-      if (line) this.appendEntry({key: JSON.stringify(['plain', this.lineContext, index, line]), text: line});
+      if (line) this.appendEntry({key: JSON.stringify(['plain', this.lineContext, index, line]), text: line, plain:true, preview:!!this.previewLog});
     }
   }
 
@@ -2488,6 +2499,7 @@ class HaOpsApp extends LitElement {
           <section ?inert=${fixtureFilePreview} class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
             <ha-ops-log .writeWarnings=${this.view.native_live_write_warnings || []} .journal=${native?.apply_operation?.journal || native?.apply_status?.journal || []}
               .operation=${native?.apply_operation} .applyOutcome=${native?.apply_status} .connection=${this.connection} .csrf=${this.directCsrf}
+              .previewLog=${this.state.last_action === 'native_preview'}
               .lineContext=${JSON.stringify([this.state.last_action, this.state.last_run_at])} .lines=${[...(this.state.last_details || []),
                 ...((this.state.last_message && this.state.last_details?.at(-1) !== this.state.last_message)
                   ? [this.state.last_message] : [])]} .status=${this.state.last_status || "idle"}></ha-ops-log>

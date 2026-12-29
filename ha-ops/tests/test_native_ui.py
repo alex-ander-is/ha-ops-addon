@@ -1692,3 +1692,36 @@ def test_new_file_icons_remain_pinned_and_existence_only_review_is_fenced():
  assert(allTemplates(fileRow(n,path)).some(t=>t.values.includes('new-file')));
  n.result.patches=[{path,kind:'modified'}];assert(allTemplates(fileRow(n,path)).some(t=>t.values.includes('edit-file')));
  """)
+
+
+def test_preview_logging_replaces_plain_entries_without_growing_or_losing_apply_warnings():
+    source = SOURCE.read_text()
+    log = source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script = """
+const assert = require('node:assert/strict');class LitElement {}
+const css = () => '', html = () => '', nothing = null;
+""" + log + """
+const page = new HaOpsLog();page.writeWarnings=[];
+page.lines=['Previous operation'];page.willUpdate();
+page.writeWarnings=[{operation_id:'owned-apply',at:'2026-12-29T10:00:00Z',active:true}];
+page.journal=[{at:'2026-12-29T10:00:01Z',phase:'backup_ready'}];
+page.operation={operation_id:'owned-apply'};
+page.previewLog=true;
+for(let run=0;run<100;run++){
+  const lines=[`Preview id=${run} started.`,'Validating source and scope.','Comparing files.','Preview complete.'];
+  for(let stage=1;stage<=4;stage++){
+    page.lineContext=JSON.stringify(['native_preview',`${run}-${stage}`]);
+    page.lines=lines.slice(0,stage);page.willUpdate();page.willUpdate();
+    assert.deepEqual(page.logEntries.filter(row=>row.plain).map(row=>row.text),page.lines);
+    assert.equal(page.logEntries.length,stage+2);
+    assert.equal(page.seenEntries.size,stage+2);
+  }
+}
+assert.equal(page.logEntries.filter(row=>row.warning).length,1);
+page.previewLog=false;page.lines=['Next operation'];page.willUpdate();
+assert.deepEqual(page.logEntries.filter(row=>row.plain).map(row=>row.text),['Next operation']);
+assert.equal(page.seenEntries.size,3);
+"""
+    result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert ".previewLog=${this.state.last_action === 'native_preview'}" in source

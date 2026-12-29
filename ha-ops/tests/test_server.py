@@ -5336,40 +5336,108 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_native_preview_diagnostics_only_after_success_and_never_repeat(tmp_path):
-    """Use real native Preview/command settlement, without live HA or a listener."""
+def test_native_preview_diagnostics_bounded_both_directions_and_never_repeat(tmp_path):
+    """Real native Preview, state projection and settlement; no live HA/listener."""
     from test_native_workflow import workflow
     from test_native_save import save_fixture, command
+    import web
     ctx, native, root, remote = save_fixture.__wrapped__(workflow.__wrapped__(tmp_path), tmp_path)
     lines = []
     ctx.log = lines.append
     for direction in ('save', 'apply'):
-        command_id = str(uuid.uuid4())
+        command_id = str(uuid.uuid4()).upper()
+        start = len(lines)
         value = command(ctx, 'native_preview', {'direction': direction}, command_id)
         assert value['ok'], value
         result = value['native_result']
-        expected = f"Native Preview source={result['source']} direction={direction}" + ''.join(
-            f' {key}={len(result[key])}' for key in ('patches', 'policies', 'blocked', 'issues'))
-        assert lines[-1] == expected and len(lines[-1]) < 200
-        count = len(lines)
+        emitted = lines[start:]
+        assert len(emitted) == 4
+        assert all(f'id={command_id.lower()} direction={direction}' in line and len(line) < 300 for line in emitted)
+        assert [line.split('stage=')[1].split()[0] for line in emitted] == [
+            'start', 'validate_source_scope', 'compare_files', 'complete']
+        assert f"changes={len(result['patches'])}" in emitted[-1]
+        assert 'warnings=' in emitted[-1] and 'elapsed=' in emitted[-1]
+        state = ctx.read_state()
+        assert state['last_status'] == 'warning'  # fixture contains an ignored path
+        assert len(state['last_details']) == 4
+        assert state['last_details'] == value['state']['last_details']
+        assert state['last_details'][-1] == state['last_message']
+        assert 'ID:' not in state['last_details'][-1]
+        assert '=' not in state['last_details'][-1]
+        assert ('HA to Git' if direction == 'save' else 'Git to HA') in state['last_details'][0]
+        assert web.log_text_for_state(ctx, state, state['last_status'], False, None).splitlines() == state['last_details']
         replay = command(ctx, 'native_preview', {'direction': direction}, command_id)
-        assert replay['duplicate'] and len(lines) == count
+        assert replay['duplicate'] and len(lines) == start + 4
     assert command(ctx, 'native_preview')['ok']
-    assert 'direction=save' in lines[-1]  # Existing no-payload Preview uses Save orientation.
+    assert 'direction=save' in lines[-1]  # Legacy no-payload Preview.
+    # File count cannot increase event count or leak names/content.
+    for index in range(25):
+        (root / 'homeassistant' / f'private-{index}.yaml').write_text('secret-value\n')
     count = len(lines)
-    assert not command(ctx, 'native_preview', {'direction': 'private\ninvalid'})['ok']
-    assert len(lines) == count
-    with mock.patch('native_git.PATCH_RESULT_LIMIT', 1):
-        failed = command(ctx, 'native_preview', {'direction': 'save'})
-    assert not failed['ok'] and len(lines) == count
-    assert all('homeassistant' not in line and '<script>' not in line and 'diff --git' not in line for line in lines)
+    assert command(ctx, 'native_preview', {'direction': 'save'})['ok']
+    assert len(lines) == count + 4
+    assert all(not any(value in line for value in ('homeassistant', '<script>', 'diff --git', 'secret-value', 'private-')) for line in lines)
 
-    ctx.log = mock.Mock(side_effect=RuntimeError('Owned logger failure'))
+
+def test_native_preview_diagnostics_empty_failure_redaction_and_response_limit(tmp_path):
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture, command
+    from native_git import GitFailure
+    ctx, native, root, remote = save_fixture.__wrapped__(workflow.__wrapped__(tmp_path), tmp_path)
+    lines = []
+    ctx.log = lines.append
+    # An empty real selection still passes actual Preview validation/comparison.
+    native.confirm({'include': [], 'exclude': []})
+    for payload in ({'direction': 'save'}, {'direction': 'apply'}, {}):
+        value = command(ctx, 'native_preview', payload)
+        assert value['ok'], value
+        assert 'changes=0 warnings=0' in lines[-1] and 'no_changes=yes' in lines[-1]
+        assert ctx.read_state()['last_status'] == 'success'
+    native.confirm({'include': ['homeassistant'], 'exclude': []})
+    # Actual source failure occurs before comparison, and never prints raw cause.
+    prepared_bytes = native.prepared_path.read_bytes()
+    native.prepared_path.unlink()
+    count = len(lines)
     value = command(ctx, 'native_preview', {'direction': 'save'})
-    assert value['ok'] and value['native_result']['ticket'] in native.display_previews
-    ctx.log.assert_called_once()
-    assert ctx.read_state()['active_operation'] is None
+    assert not value['ok'] and len(lines) == count + 3
+    assert 'category=preview_refused last_stage=validate_source_scope' in lines[-1]
+    native.prepared_path.write_bytes(prepared_bytes)
+    secret = 'ssh://credential:secret@private.invalid/homeassistant/key\nRAW STDERR'
+    count = len(lines)
+    with mock.patch.object(native, '_tree', side_effect=PermissionError(secret)):
+        value = command(ctx, 'native_preview', {'direction': 'apply'})
+    assert not value['ok'] and len(lines) == count + 3
+    assert 'category=permission' in lines[-1]
+    assert secret not in '\n'.join(lines + ctx.read_state()['last_details'])
+    count = len(lines)
+    with mock.patch('native_workflow.NativePreview.read', side_effect=RuntimeError(secret)):
+        value = command(ctx, 'native_preview', {'direction': 'save'})
+    assert not value['ok'] and len(lines) == count + 4
+    assert 'category=internal_error last_stage=compare_files' in lines[-1]
+    assert secret not in '\n'.join(lines + ctx.read_state()['last_details'])
+    count = len(lines)
+    previous_tickets = set(native.display_previews)
+    with mock.patch('native_git.PATCH_RESULT_LIMIT', 1):
+        value = command(ctx, 'native_preview', {'direction': 'save'})
+    assert not value['ok'] and len(lines) == count + 4
+    assert 'category=response_limit last_stage=response' in lines[-1]
+    assert not any('stage=complete' in line for line in lines[count:])
+    assert set(native.display_previews) <= previous_tickets  # Oversized ticket is revoked.
+    assert ctx.read_state()['last_status'] == 'error'
+    assert not command(ctx, 'native_preview', {'direction': secret})['ok']
+    assert secret not in '\n'.join(lines + ctx.read_state()['last_details'])
 
+
+def test_native_preview_diagnostics_failures_never_change_authority(tmp_path):
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture, command
+    ctx, native, root, remote = save_fixture.__wrapped__(workflow.__wrapped__(tmp_path), tmp_path)
+    for logger in (mock.Mock(side_effect=RuntimeError('Owned logger failure')), None):
+        ctx.log = logger
+        value = command(ctx, 'native_preview', {'direction': 'save'})
+        assert value['ok'] and value['native_result']['ticket'] in native.display_previews
+        assert ctx.read_state()['active_operation'] is None
+        assert ctx.read_state()['last_status'] == 'warning'
     class DiagnosticFailure(dict):
         def get(self, *args, **kwargs):
             raise RuntimeError('Diagnostic-only formatting failure')
@@ -5378,9 +5446,12 @@ def test_native_preview_diagnostics_only_after_success_and_never_repeat(tmp_path
     with mock.patch.object(native, 'preview_summary', side_effect=lambda *a, **k: DiagnosticFailure(original(*a, **k))):
         value = command(ctx, 'native_preview', {'direction': 'save'})
     assert value['ok'] and value['native_result']['ticket'] in native.display_previews
-    ctx.log.assert_not_called()
-    ctx.log = None  # An unavailable optional logger also preserves successful authority.
-    assert command(ctx, 'native_preview', {'direction': 'apply'})['ok']
+    assert 'counts unavailable' in ctx.read_state()['last_details'][-1]
+    # Optional UI diagnostic writes can also fail independently.
+    original_write = ctx.write_state
+    ctx.write_state = lambda updates: (_ for _ in ()).throw(RuntimeError('UI unavailable')) if updates.get('last_action') == 'native_preview' else original_write(updates)
+    value = command(ctx, 'native_preview', {'direction': 'apply'})
+    assert value['ok'] and value['native_result']['ticket'] in native.display_previews
 
 
 def test_storage_recovery_direct_routes_keep_exact_envelopes_and_authentication():
@@ -5396,3 +5467,18 @@ def test_storage_recovery_direct_routes_keep_exact_envelopes_and_authentication(
             for payload in ({'operation_id':'owned'},{'operation_id':'owned','confirmed':True},{'operation_id':'owned','confirmed':True,'lifecycle_identity':'a'*64,'force':True}):
                 assert _recovery_handler_request(route,dict(envelope,payload=payload))[0]==403
             dispatch.assert_not_called()
+
+
+def test_native_preview_diagnostics_stale_generation_cannot_replace_ui(tmp_path):
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture
+    import web
+    ctx, native, root, remote = save_fixture.__wrapped__(workflow.__wrapped__(tmp_path), tmp_path)
+    generation = ctx.read_state()['operation_generation']
+    command_id = str(uuid.uuid4())
+    ctx.claim_command(command_id, 'native_preview', generation, {})
+    diagnostic = web._PreviewDiagnostics(ctx, command_id, generation, {})
+    ctx.write_state({'operation_generation': generation + 1, 'last_details': ['New operation']})
+    ctx.log = mock.Mock()
+    diagnostic.emit('compare_files')
+    assert ctx.read_state()['last_details'] == ['New operation']

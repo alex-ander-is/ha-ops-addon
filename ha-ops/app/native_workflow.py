@@ -28,6 +28,15 @@ PREVIEW_DIRECTIONS = {'save': 'Git source → current live bytes', 'apply': 'Cur
 STALE_PREVIEW = 'Preview is stale; run a fresh Preview.'
 
 
+def _preview_progress(progress, stage):
+    """Optional diagnostics have no authority over Preview results."""
+    if progress is not None:
+        try:
+            progress(stage)
+        except Exception:
+            pass
+
+
 class NativeWorkflow:
     def __init__(self, data_root='/data/native', worktree_root='/', local_remote=None, native_auth=None):
         self.auth = native_auth
@@ -284,12 +293,13 @@ class NativeWorkflow:
             self.encryption.session, self.encryption.generation,
         )
 
-    def preview_summary(self, options, generation, version, direction):
+    def preview_summary(self, options, generation, version, direction, *, progress=None):
+        _preview_progress(progress, 'validate_source_scope')
         if not isinstance(direction, str) or direction not in PREVIEW_DIRECTIONS:
             raise ValueError('Choose a Preview direction')
         binding = self.display_binding(options, generation, version)
         evidence = {}
-        payload = self.preview(options, direction=direction, evidence=evidence, summary=True)
+        payload = self.preview(options, direction=direction, evidence=evidence, summary=True, progress=progress)
         if self.display_binding(options, generation, version) != binding:
             raise GitFailure(STALE_PREVIEW)
         details = {}
@@ -571,7 +581,9 @@ class NativeWorkflow:
         except FileNotFoundError:
             return None, None
 
-    def preview(self, options=None, exact_paths=None, *, direction=None, evidence=None, summary=False):
+    def preview(self, options=None, exact_paths=None, *, direction=None, evidence=None, summary=False, progress=None):
+        if not summary:
+            _preview_progress(progress, 'validate_source_scope')
         selection = self.scope.load()
         if not (self.data / 'selection.json').is_file():
             raise GitFailure('Confirm folder selection first')
@@ -715,6 +727,7 @@ class NativeWorkflow:
                         parent_observations[path] = identity
                         current_by_path[path] = record
                 except (OSError, GitFailure, ValueError):continue
+        _preview_progress(progress, 'compare_files')
         reader = NativePreview(self.git, self)
         result = reader.read(source, exact, reverse=direction == 'apply', summary=summary)
         metadata = []
