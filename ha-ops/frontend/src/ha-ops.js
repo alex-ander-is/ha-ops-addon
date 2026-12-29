@@ -2,7 +2,7 @@ import "./button-theme.js";
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { live } from "lit/directives/live.js";
-import { mdiFileOutline, mdiFileLockOutline, mdiFileLockOpenOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline, mdiCommentQuestionOutline } from "@mdi/js";
+import { mdiFileOutline, mdiFileLockOutline, mdiFileLockOpenOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline, mdiMessageQuestion } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
 import "@vaadin/button";
@@ -12,6 +12,7 @@ import "@vaadin/details";
 import "@vaadin/grid/vaadin-grid.js";
 import "@vaadin/grid/vaadin-grid-column.js";
 import "@vaadin/progress-bar";
+import "@vaadin/popover";
 import "@vaadin/select";
 import "@vaadin/text-field";
 import "@vaadin/text-area";
@@ -832,6 +833,9 @@ class HaOpsNativePreview extends LitElement {
       --vaadin-background-color: var(--ha-card-bg, white); --vaadin-background-container: var(--ha-card-bg, white);
       --vaadin-border-color: var(--ha-border, #d7dce0); --vaadin-border-color-secondary: var(--ha-border, #d7dce0);
     }
+    :host([mode="structure"]) { padding:0; border:0; border-radius:0; background:transparent; }
+    .configuration-card { min-width:0; padding:20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); }
+    .configuration-card + .configuration-card { margin-top:16px; }
     h2 { margin-top:0; } code, pre { overflow-wrap:anywhere; } pre { white-space:pre-wrap; background:var(--ha-code-bg, #f4f6f8); color:var(--ha-text, #111827); padding:12px; overflow:auto; max-height:480px; }
     :host([mode="changes"]:not([shown])) { display:none; }
     .candidate-title{display:flex;align-items:baseline;gap:20px}.candidate-file{border-bottom:1px solid var(--ha-border,#d7dce0);min-width:0}.candidate-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;min-width:0}.candidate-identity{display:flex;align-items:center;gap:8px;min-height:44px;min-width:200px;flex:1}.candidate-heading svg{width:20px;height:20px;fill:currentColor;flex:none}.candidate-name{font:16px/24px system-ui;user-select:text;overflow-wrap:anywhere;min-width:80px;flex:1}.new-file-label{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.candidate-tools{margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;flex:none}.candidate-disclosure{width:24px;min-width:24px;height:32px;padding:0}.candidate-select::part(label){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -908,7 +912,7 @@ class HaOpsNativePreview extends LitElement {
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
     .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
 
-    .encryption-section { margin:12px 0; } .encryption-content { padding-inline-start:0; } .encryption-heading { display:flex;align-items:center;gap:8px; } .encryption-heading h3 { margin:0; } .encryption-help-icon { width:20px;height:20px;fill:currentColor; } .encryption-key-id { overflow-wrap:anywhere; } .encryption-help { white-space:pre-wrap; } .encryption-content vaadin-text-area { width:100%; }
+    .encryption-section { margin:0; } .encryption-content { padding-inline-start:0; } .encryption-heading { display:flex;align-items:center;gap:8px; } .encryption-heading h2 { margin:0; } .encryption-help-icon { width:20px;height:20px;fill:currentColor; } .encryption-key-id { overflow-wrap:anywhere; } .encryption-help-popover::part(overlay) { border:1px solid var(--ha-border, #d7dce0); border-radius:8px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); box-shadow:0 4px 18px #0003; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:hidden; } .encryption-help-popover::part(content) { display:flex; flex-direction:column; padding:0; overflow:hidden; } .encryption-help-panel { display:flex; flex-direction:column; flex:1; min-height:0; max-height:min(640px, calc(100dvh - 48px)); min-width:0; background:color-mix(in srgb, var(--ha-info, #039be5) 4%, var(--ha-card-bg, white)); } .encryption-help-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--ha-border, #d7dce0); flex:none; } .encryption-help-header h2 { font-size:1.1rem; margin:0; } .encryption-help-body { padding:0 16px 12px; overflow-y:auto; overscroll-behavior:contain; min-height:0; } .encryption-help-body h3 { font-size:1rem; margin-bottom:.4rem; } .encryption-help-body p { line-height:1.5; } .encryption-content vaadin-text-area { width:100%; }
     .storage-user-check { margin:16px 0;padding:16px;border:2px solid #c2410c;border-radius:8px;background:#ffedd5;color:#7c2d12; }
     .storage-user-check h3 { margin-top:0; }
 `;
@@ -2140,8 +2144,7 @@ class HaOpsNativePreview extends LitElement {
   }
   resetEncryptionContext(preserveInput=false) {
     this.encryptionEpoch++;for(const request of this.encryptionRequests || [])request.controller.abort();if(!preserveInput)this.clearEncryptionInput();this.encryptionStatus=null;this.encryptionLoad='idle';
-    this.encryptionError='';this.encryptionNotice='';this.encryptionHelpOpen=false;
-    this.encryptionHelpEpoch++;this.encryptionHelpText='';this.encryptionHelpState='idle';
+    this.encryptionError='';this.encryptionNotice='';this.closeEncryptionHelp(false);
   }
   beginEncryptionWork() {
     if(this.encryptionOwner)return null;
@@ -2198,9 +2201,39 @@ class HaOpsNativePreview extends LitElement {
     }catch {if(epoch===this.encryptionEpoch && input===this.encryptionInputEpoch && this.encryptionForm)this.encryptionValidation={state:'error',message:'Key validation unavailable. Retry validation.'};}
     finally {this.endEncryptionWork(owner);}
   }
-  async toggleEncryptionHelp() {
-    this.encryptionHelpOpen=!this.encryptionHelpOpen;const request=++this.encryptionHelpEpoch;
-    if(!this.encryptionHelpOpen){this.encryptionHelpText='';this.encryptionHelpState='idle';return;}
+  closeEncryptionHelp(restoreFocus=true) {
+    const target=this.encryptionHelpTarget,wasOpen=this.encryptionHelpOpen;
+    if(wasOpen || this.encryptionHelpState!=='idle')this.encryptionHelpEpoch++;
+    this.encryptionHelpOpen=false;this.encryptionHelpText='';this.encryptionHelpState='idle';
+    const popover=this.renderRoot?.querySelector?.('vaadin-popover.encryption-help-popover');
+    if(popover){if(!restoreFocus)popover.target=null;popover.opened=false;}
+    if(!restoreFocus)this.encryptionHelpTarget=null;
+    const epoch=this.encryptionHelpEpoch;
+    if(restoreFocus && wasOpen)queueMicrotask(()=>{
+      if(epoch===this.encryptionHelpEpoch && !this.encryptionHelpOpen && this.isConnected && target?.isConnected && this.encryptionHelpTarget===target)target.focus();
+    });
+  }
+  encryptionHelpContent() {
+    if(this.encryptionHelpState==='loading')return html`<p role="status">Loading Help…</p>`;
+    if(this.encryptionHelpState==='error')return html`<p role="alert">Help unavailable.</p><vaadin-button theme="secondary" @click=${()=>this.loadEncryptionHelp()}>Retry Help</vaadin-button>`;
+    const blocks=this.encryptionHelpText.trim().split(/\n\s*\n/),headings=new Set(['Encryption Keys','New Commits','Recovery Copies','Encrypted Files']);
+    return blocks.map(block=>headings.has(block)?html`<h3>${block}</h3>`:html`<p>${block}</p>`);
+  }
+  encryptionHelpTemplate() {
+    return html`<vaadin-popover id="encryption-help" class="encryption-help-popover" aria-label="Encryption Keys — Help" position="bottom-end" width="min(520px, calc(100vw - 24px))"
+      .target=${this.encryptionHelpTarget || null} .trigger=${[]} .opened=${this.encryptionHelpOpen} autofocus
+      @opened-changed=${event=>{if(event.target===event.currentTarget && !event.detail.value && this.encryptionHelpOpen)this.closeEncryptionHelp();}}>
+      ${this.encryptionHelpOpen?html`<div class="encryption-help-panel"><div class="encryption-help-header"><h2>Encryption Keys — Help</h2><vaadin-button theme="secondary" aria-label="Close Encryption Keys Help" @click=${()=>this.closeEncryptionHelp()}>Close</vaadin-button></div><div class="encryption-help-body">${this.encryptionHelpContent()}</div></div>`:nothing}
+    </vaadin-popover>`;
+  }
+  async toggleEncryptionHelp(event) {
+    if(this.encryptionHelpOpen){this.closeEncryptionHelp();return;}
+    if(event?.currentTarget)this.encryptionHelpTarget=event.currentTarget;
+    this.encryptionHelpOpen=true;return this.loadEncryptionHelp();
+  }
+  async loadEncryptionHelp() {
+    if(!this.encryptionHelpOpen)return;
+    const request=++this.encryptionHelpEpoch;
     const epoch=this.encryptionEpoch;this.encryptionHelpState='loading';
     try {const {response,value:text}=await this.encryptionRequest('assets/encryption-help.txt',{},'text');if(!response.ok)throw Error();
       if(epoch===this.encryptionEpoch && request===this.encryptionHelpEpoch && this.encryptionHelpOpen){this.encryptionHelpText=text;this.encryptionHelpState='loaded';}}
@@ -2284,9 +2317,9 @@ class HaOpsNativePreview extends LitElement {
   }
   encryptionTemplate(blocked) {
     const busy=blocked || this.encryptionKeyBusy || this.treeRefreshing || Boolean(this.treeRead),effectBlocked=busy || !['loaded','empty'].includes(this.encryptionLoad),validation=this.encryptionValidation;
-    return html`<section class="encryption-section" aria-labelledby="encryption-heading">
-      <div class="encryption-heading"><h3 id="encryption-heading">Encryption Keys</h3>
-        <vaadin-button theme="icon tertiary" aria-label="Help For Encryption Keys" aria-controls="encryption-help" aria-expanded=${String(this.encryptionHelpOpen)} @click=${()=>this.toggleEncryptionHelp()}><svg class="encryption-help-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${typeof mdiCommentQuestionOutline==='undefined'?'':mdiCommentQuestionOutline}></path></svg></vaadin-button></div>
+    return html`<section class="configuration-card encryption-section" aria-labelledby="encryption-heading">
+      <div class="encryption-heading"><h2 id="encryption-heading">Encryption Keys</h2>
+        <vaadin-button theme="icon tertiary" aria-label="Help For Encryption Keys" aria-controls="encryption-help" aria-expanded=${String(this.encryptionHelpOpen)} @click=${event=>this.toggleEncryptionHelp(event)}><svg class="encryption-help-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${typeof mdiMessageQuestion==='undefined'?'':mdiMessageQuestion}></path></svg></vaadin-button></div>
       <div class="encryption-content">
         <p>Stored keys remain available after closing this view, reload, and App restart.</p>
         <p>Changing the key protects future commits. It does not revoke access to older copies.</p>
@@ -2307,10 +2340,10 @@ class HaOpsNativePreview extends LitElement {
           <vaadin-button theme="secondary" ?disabled=${effectBlocked || validation?.state!=='valid'} @click=${()=>{if(this.encryptionValidation?.state==='valid')this.encryptionAction('import',{identity:this.encryptionImport,active:Boolean(this.encryptionValidation.can_select)});}}>${validation?.can_select?'Import And Use For New Commits':'Import Key'}</vaadin-button>
         </div>`:nothing}
         ${Object.entries(this.encryptionStatus?.keys || {}).map(([id,recipient])=>html`<div><code class="encryption-key-id">${id}</code><div class="actions">${this.encryptionStatus.active===id?html`<span>Used for New Commits</span>`:recipient.startsWith('age1pq1')?html`<vaadin-button theme="secondary" ?disabled=${effectBlocked} @click=${()=>this.encryptionAction('active',{key_id:id})}>Use For New Commits</vaadin-button>`:nothing}<vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.encryptionAction('export',{key_id:id},true)}>Download Recovery Key</vaadin-button></div></div>`)}
-        ${this.encryptionHelpOpen?html`<div id="encryption-help" aria-live="polite">${this.encryptionHelpState==='loading'?html`<p role="status">Loading Help…</p>`:this.encryptionHelpState==='error'?html`<p role="alert">Help unavailable.</p><vaadin-button theme="secondary" @click=${()=>{this.encryptionHelpOpen=false;this.toggleEncryptionHelp();}}>Retry Help</vaadin-button>`:html`<div class="encryption-help">${this.encryptionHelpText}</div>`}</div>`:nothing}
-      </div></section>
-    <p>Encrypting new versions does not remove plaintext from earlier commits.</p>
-    ${this.unencryptTemplate()}`;
+        ${this.encryptionHelpTemplate()}
+      </div>
+      <p>Encrypting new versions does not remove plaintext from earlier commits.</p>
+      ${this.unencryptTemplate()}</section>`;
   }
   treeIcon(row) {
     const folder = row.kind === 'directory';
@@ -2341,7 +2374,7 @@ class HaOpsNativePreview extends LitElement {
   }
   structureTemplate(blocked) {
     const rootError = this.treeErrors.get('');
-    return html`<h2>Tracked Structure</h2>${this.copyStatusTemplate()}${this.encryptionTemplate(blocked)}
+    return html`${this.encryptionTemplate(blocked)}<section class="configuration-card tracked-structure-section" aria-labelledby="tracked-structure-heading"><h2 id="tracked-structure-heading">Tracked Structure</h2>${this.copyStatusTemplate()}
       <div class="actions">
         <vaadin-button theme="secondary" data-testid="native-prepare" aria-describedby="native-source-policy-help" ?disabled=${blocked} @click=${() => this.act('native_prepare')}>Refresh Git Source</vaadin-button>
         <vaadin-button theme="secondary" data-testid="native-refresh-tree" ?disabled=${blocked || this.treeRefreshing} @click=${() => this.refreshTree()}>Refresh Tree</vaadin-button>
@@ -2371,7 +2404,7 @@ class HaOpsNativePreview extends LitElement {
       ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
       <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
         <div class="folder-selection-content" role="region" aria-label="Folder configuration paths" tabindex="0">${this.folderSelectionLists()}<p id="folder-selection-description">This stores folder configuration only.</p></div>
-      </vaadin-confirm-dialog>`;
+      </vaadin-confirm-dialog></section>`;
   }
   render() {
     const blocked = this.blocked || this.pending || this.scopeDirty;

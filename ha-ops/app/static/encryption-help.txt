@@ -12,4 +12,4 @@ Download a recovery key explicitly and keep it outside Home Assistant. You are r
 
 Encrypted Files
 
-A closed lock means that encrypted Git storage has not been decrypted in this view. An open lock means the view was decrypted successfully; Git storage is still encrypted. Closing an encrypted view clears its temporary decrypted content. Stored keys remain available.
+A closed lock means that encrypted Git storage has not been decrypted in this view. An open lock means the view was decrypted successfully; Git storage is still encrypted. Closing an encrypted view clears its temporary decrypted content. If you have edited a decrypted Result, you can cancel the discard confirmation or press Escape to keep the Result and its Undo/Redo history. Confirming discard clears the edited decrypted content before continuing. Authorization loss or a changed source clears temporary decrypted content immediately. Stored keys remain available.

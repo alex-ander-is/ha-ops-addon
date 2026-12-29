@@ -1253,3 +1253,15 @@ selectors use distinct host/currentTarget and native target surfaces, including
 checked/mixed tracking and both Encrypt enable/unencrypt branches. Validate
 frame-zero host property/reflected checkmark/native checked/model coherence in
 the real keyboard flow; a local dialog or later render must not heal the state.
+
+## Contextual Encryption Help
+
+Select `test_native_ui.py -k 'encryption_help_popover or encryption_cards'` for
+instance-owned Popover targeting, explicit-only lazy loading, close/retry epochs,
+stale success/error suppression, safe heading/paragraph rendering, teardown focus
+suppression, and sibling-card ownership. Retain the Encryption Keys UX and edited
+encrypted Result selectors above when changing this shared component. Rebuild the
+tracked production bundle after source changes. The normal-App Shared MCP proof
+must additionally cover all four close paths, focus return, light/dark desktop
+and narrow viewport containment, internal scrolling, local error/Retry, and stable
+underlying page positions. Method tests do not establish rendered behavior.

@@ -2081,3 +2081,44 @@ def test_encrypt_rollback_restores_distinct_host_for_enable_and_unencrypt():
  }
  """
     _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))
+
+
+def test_encryption_help_popover_close_retry_freshness_focus_and_safe_content():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.isConnected=true;
+ let focused=0;const target={isConnected:true,focus(){focused++;}},other={isConnected:true,focus(){throw Error('wrong instance focus');}};
+ const overlay={opened:true,target};n.renderRoot={querySelector:()=>overlay,querySelectorAll:()=>[]};
+ let requests=[];n.encryptionRequest=()=>new Promise((resolve,reject)=>requests.push({resolve,reject}));
+ assert.equal(requests.length,0);const opening=n.toggleEncryptionHelp({currentTarget:target});
+ assert.equal(n.encryptionHelpOpen,true);assert.equal(n.encryptionHelpState,'loading');assert.equal(n.encryptionHelpTarget,target);
+ let template=n.encryptionHelpTemplate();assert.equal(valueAfter(template,'.target'),target);assert.deepEqual(valueAfter(template,'.trigger'),[]);
+ const dismiss=eventHandler(template,'opened-changed');dismiss({target:other,currentTarget:overlay,detail:{value:false}});assert(n.encryptionHelpOpen);
+ dismiss({target:overlay,currentTarget:overlay,detail:{value:false}});await Promise.resolve();assert.equal(focused,1);assert.equal(overlay.opened,false);assert.equal(n.encryptionHelpOpen,false);
+ requests[0].resolve({response:{ok:true},value:'stale success'});await opening;assert.equal(n.encryptionHelpText,'');
+ const reopen=n.toggleEncryptionHelp({currentTarget:target});const retry=n.loadEncryptionHelp();
+ requests[1].reject(Error('stale failure'));await reopen;assert.equal(n.encryptionHelpState,'loading');
+ requests[2].resolve({response:{ok:true},value:'Encryption Keys\n\n<script>text only</script>\n\nNew Commits\n\nFuture versions.'});await retry;
+ const content=allTemplates(n.encryptionHelpContent());assert.equal(content.filter(t=>t.strings[0]==='<h3>').length,2);
+ assert(content.some(t=>t.strings[0]==='<p>' && t.values[0]==='<script>text only</script>'));
+ assert(!content.some(t=>t.strings.join('').includes('<script>')));
+ n.closeEncryptionHelp();n.resetEncryptionContext();await Promise.resolve();assert.equal(focused,1);assert.equal(overlay.target,null);assert.equal(n.encryptionHelpTarget,null);assert.equal(n.encryptionHelpText,'');
+ const final=n.toggleEncryptionHelp({currentTarget:target});n.resetEncryptionContext();requests[3].resolve({response:{ok:true},value:'removed context'});await final;assert.equal(n.encryptionHelpState,'idle');assert.equal(n.encryptionHelpText,'');
+ """)
+
+
+def test_encryption_cards_keep_equal_headings_and_operational_ownership():
+    _diff_row_js(r"""
+ global.columnBodyRenderer=()=>null;
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
+ const sections=n.structureTemplate(false),nested=allTemplates(sections);
+ const encryption=nested.find(t=>t.strings[0].includes('configuration-card encryption-section'));
+ assert(encryption);assert(sections.strings[1].includes('configuration-card tracked-structure-section'));
+ assert(sections.strings[1].includes('<h2 id="tracked-structure-heading">Tracked Structure</h2>'));
+ assert(encryption.strings[0].includes('<h2 id="encryption-heading">Encryption Keys</h2>'));
+ assert(encryption.strings.join('').includes('Encrypting new versions does not remove plaintext'));
+ assert(!encryption.strings.join('').includes('Refresh Git Source'));
+ assert(sections.strings.join('').includes('Refresh Git Source'));
+ const draft=n.draft,selected=n.selectedFiles;n.encryptionHelpOpen=true;n.encryptionHelpState='loaded';n.encryptionHelpText='New Commits\n\nGuidance';n.structureTemplate(false);
+ assert.equal(n.draft,draft);assert.equal(n.selectedFiles,selected);
+ """)
