@@ -21,6 +21,41 @@ import web  # noqa: E402
 import app_context  # noqa: E402
 
 
+HIDDEN_KEY_PICKER = '<input data-key-input type="file" hidden @change=${event=>this.readEncryptionFile(event)}>'
+VAADIN_KEY_PICKER_TRIGGER = """<vaadin-button theme="secondary" @click=${()=>this.renderRoot.querySelector('input[type=file]').click()}>Choose Key File</vaadin-button>"""
+LEGACY_CONTROL_START = re.compile(r'<(?:input|button|select|form|textarea)\b', re.IGNORECASE)
+LEGACY_DIAGNOSTIC_LIMIT = 5
+LEGACY_EXCERPT_LIMIT = 96
+
+
+def assert_vaadin_only_controls(source):
+    """Exempt one exact hidden adapter, never a containing tag/section range."""
+    picker_count = source.count(HIDDEN_KEY_PICKER)
+    trigger_count = source.count(VAADIN_KEY_PICKER_TRIGGER)
+    adjacent = re.findall(re.escape(HIDDEN_KEY_PICKER) + r'\s*'
+                          + re.escape('<div class="actions">' + VAADIN_KEY_PICKER_TRIGGER), source)
+    problems = []
+    if picker_count != 1:
+        problems.append(f'expected one exact hidden key picker; found {picker_count}')
+    if trigger_count != 1 or len(adjacent) != 1:
+        problems.append('expected one adjacent native Vaadin key picker trigger')
+    remainder = source
+    if not problems:
+        # Preserve offsets for bounded line diagnostics; JS => is not a tag boundary.
+        remainder = source.replace(HIDDEN_KEY_PICKER, ' ' * len(HIDDEN_KEY_PICKER), 1)
+    forbidden = list(LEGACY_CONTROL_START.finditer(remainder))
+    if forbidden:
+        problems.append(f'forbidden native controls: {len(forbidden)}')
+        for match in forbidden[:LEGACY_DIAGNOSTIC_LIMIT]:
+            line = source.count('\n', 0, match.start()) + 1
+            excerpt = ' '.join(source[match.start():match.start() + LEGACY_EXCERPT_LIMIT].split())
+            problems.append(f'line {line}: {excerpt!r}')
+        if len(forbidden) > LEGACY_DIAGNOSTIC_LIMIT:
+            problems.append(f'diagnostics truncated after {LEGACY_DIAGNOSTIC_LIMIT} controls; all input checked')
+    if problems:
+        raise AssertionError('Vaadin-only control contract failed: ' + '; '.join(problems))
+
+
 class ClientContractTests(unittest.TestCase):
 
 
@@ -43,7 +78,47 @@ class ClientContractTests(unittest.TestCase):
         self.assertIn("this.scheduleHttpPoll()", source)
         self.assertIn("<vaadin-text-field", source)
         self.assertIn('if (!largeDisplay && WS_COMMANDS.has(command) && socket && socket.readyState !== window.WebSocket?.CLOSED)', source)
-        self.assertNotRegex(source, re.compile(r"<(?:input|button|select|form|textarea)\b"))
+        assert_vaadin_only_controls(source)
+
+    def test_native_control_exception_is_exact_hidden_adapter_with_adjacent_vaadin_trigger(self):
+        approved = HIDDEN_KEY_PICKER + '\n<div class="actions">' + VAADIN_KEY_PICKER_TRIGGER + '</div>'
+        assert_vaadin_only_controls(approved)
+        variants = [
+            approved.replace(' hidden ', ' '),
+            approved.replace(' hidden ', ' hidden="false" '),
+            approved.replace(' hidden ', ' ?hidden=${false} '),
+            approved.replace('type="file"', 'type="text"'),
+            approved.replace('data-key-input', 'data-other-input'),
+            approved.replace('readEncryptionFile(event)', 'otherFileRead(event)'),
+            approved.replace("input[type=file]", "input[type=text]"),
+            approved.replace('.click()', '.focus()'),
+            approved.replace(VAADIN_KEY_PICKER_TRIGGER, ''),
+            approved.replace('vaadin-button', 'button'),
+            HIDDEN_KEY_PICKER + '<p>Unrelated area</p><div class="actions">' + VAADIN_KEY_PICKER_TRIGGER + '</div>',
+            approved + HIDDEN_KEY_PICKER,
+            approved + '<input data-key-input type="file" @change=${event=>this.readEncryptionFile(event)}>',
+            approved + '<input type="file" hidden>',
+        ]
+        variants.extend(approved + tag for tag in (
+            '<input type="text">', '<button>Legacy</button>', '<select></select>',
+            '<form></form>', '<textarea></textarea>', '<INPUT type="text">'))
+        for index, variant in enumerate(variants):
+            with self.subTest(case=index), self.assertRaisesRegex(AssertionError, 'Vaadin-only control contract failed'):
+                assert_vaadin_only_controls(variant)
+
+    def test_native_control_failure_diagnostics_are_bounded_but_scan_all_source(self):
+        approved = HIDDEN_KEY_PICKER + '\n<div class="actions">' + VAADIN_KEY_PICKER_TRIGGER + '</div>'
+        many = approved + '\n' + ('<input type="text" data-large="' + 'x' * 200 + '">\n') * 1000
+        with self.assertRaises(AssertionError) as failure:
+            assert_vaadin_only_controls(many)
+        message = str(failure.exception)
+        self.assertIn('forbidden native controls: 1000', message)
+        self.assertIn('diagnostics truncated after 5 controls; all input checked', message)
+        self.assertLess(len(message), 1200)
+        self.assertEqual(message.count('line '), LEGACY_DIAGNOSTIC_LIMIT)
+        with self.assertRaisesRegex(AssertionError, 'forbidden native controls: 1'):
+            assert_vaadin_only_controls(approved + ('<vaadin-button>Allowed</vaadin-button>\n' * 10000)
+                                        + '<textarea>Forbidden at the end</textarea>')
 
     def test_claim_is_durable_and_deduplicated_before_effect(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -104,7 +104,7 @@ const css = () => '', html = () => '', nothing = null;
     for token in ('--ha-card-bg', '--ha-text', '--ha-border', '--ha-code-bg', '--ha-muted'):
         assert token in component
     assert 'overflow-wrap:anywhere' in component
-    assert 'folderState(row.path).indeterminate' in component
+    _assert_tree_checkbox_bindings()
     assert 'native_apply' in source
     assert 'data-testid="native-review-apply"' in component
     assert 'data-testid="native-rollback-apply"' in component
@@ -932,8 +932,8 @@ const css=()=>'',html=()=>'',nothing=null,live=value=>value;
     assert 'file-ineligible-reason' in component and 'background:#e9ecef' in component
 
 
-def _diff_row_js(body):
-    source = SOURCE.read_text()
+def _diff_row_js(body, *, source=None):
+    source = SOURCE.read_text() if source is None else source
     component = source[source.index('class HaOpsNativePreview extends'):source.index("customElements.define('ha-ops-native-preview'")]
     setup = """
 const assert=require('node:assert/strict');class LitElement{}
@@ -949,6 +949,44 @@ const validFile=path=>({path,patch:'raw patch',metadata:{before:null,after:{uid:
 """
     result = subprocess.run(['node', '--input-type=commonjs', '-'], input=setup + component + '\n(async()=>{\n' + body + '\n})().catch(error=>{console.error(error);process.exitCode=1;});', capture_output=True, text=True, timeout=8)
     assert result.returncode == 0, result.stderr
+
+
+def _assert_tree_checkbox_bindings(source=None):
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.pending=false;
+ const folder={kind:'directory',path:'homeassistant',name:'homeassistant',eligible:true,selectable:true};
+ const check=(row,checked,indeterminate,disabled)=>{const rendered=n.treeCheckbox(row,false);
+  assert.equal(valueAfter(rendered,'.checked'),checked,'checked binding');
+  assert.equal(valueAfter(rendered,'.indeterminate'),indeterminate,'indeterminate binding');
+  assert.equal(valueAfter(rendered,'?disabled'),disabled,'read-only binding');return rendered;};
+ n.draft={include:['homeassistant'],exclude:['homeassistant/child']};check(folder,true,true,false);
+ n.draft={include:['homeassistant'],exclude:[]};const uniform=check(folder,true,false,false);
+ n.draft={include:[],exclude:[]};check(folder,false,false,false);
+ n.draft={include:['homeassistant'],exclude:['homeassistant/child']};
+ const file={kind:'file',path:'homeassistant/file.yaml',name:'file.yaml',eligible:true,selectable:false};check(file,true,false,true);
+ n.draft={include:[],exclude:[]};check(file,false,false,true);
+ // The handler must use current mixed state, rather than uniform render-time state.
+ n.draft={include:['homeassistant'],exclude:['homeassistant/child']};const before=n.draft;
+ const host={checked:false,indeterminate:false},input={checked:false,indeterminate:false};let requested;
+ n.guardDiscard=(descriptor)=>{requested=descriptor.checked;return false;};
+ eventHandler(uniform,'change')({target:input,currentTarget:host});
+ assert.equal(requested,true);assert.equal(n.draft,before);assert.equal(host.checked,true);assert.equal(input.checked,true);assert.equal(host.indeterminate,true);assert.equal(input.indeterminate,true);
+ n.guardDiscard=(_descriptor,perform)=>perform();host.checked=false;input.checked=false;
+ eventHandler(uniform,'change')({target:input,currentTarget:host});assert.deepEqual(n.draft,{include:['homeassistant'],exclude:[]});check(folder,true,false,false);
+ """, source=source)
+
+
+def test_tree_checkbox_binding_contract_rejects_missing_or_constant_mixed_state():
+    source=SOURCE.read_text()
+    binding='.indeterminate=${live(folder && state.indeterminate)}'
+    assert source.count(binding)==1
+    for replacement in ('.indeterminate=${false}', ''):
+        try:
+            _assert_tree_checkbox_bindings(source.replace(binding,replacement,1))
+        except AssertionError as error:
+            assert 'indeterminate binding' in str(error)
+        else:
+            raise AssertionError('A broken indeterminate binding passed the rendered contract')
 
 
 def test_native_diff_row_independent_disclosure_and_safe_region_identity():
