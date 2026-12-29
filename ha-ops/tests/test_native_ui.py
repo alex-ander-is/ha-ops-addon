@@ -1822,7 +1822,7 @@ def test_encryption_templates_full_ids_conditional_column_and_lazy_help():
     _diff_row_js(r"""
  global.columnBodyRenderer=()=>null;
  const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
- const id='a'.repeat(64);n.encryptionStatus={active:id,keys:{[id]:'age1pq1synthetic'}};n.encryptionLoad='loaded';
+ const id='a'.repeat(64);n.encryptionStatus={active:id,keys:{[id]:'age1pq1'+'q'.repeat(100)}};n.encryptionLoad='loaded';
  const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
  let template=n.encryptionTemplate(false),rendered=text(template);
  assert(rendered.includes(id));assert(rendered.includes('Used for New Commits'));assert(!rendered.includes('Historical decryption key'));assert(!rendered.includes('Load encryption keys'));assert(!rendered.includes('>Lock<'));
@@ -1918,3 +1918,128 @@ def test_unknown_key_effect_requires_successful_status_after_failed_retries():
  global.fetch=async(url,options={})=>{if(options.method==='POST'){posts++;return jsonResponse({ok:false,message:'Another operation is active or requires recovery'},409);}return jsonResponse({ok:true,active:'new',keys:{new:'age1pq1synthetic'}});};await n.encryptionAction('status');assert.equal(n.encryptionLoad,'loaded');await n.encryptionAction('create',{});assert.equal(posts,2);assert.equal(n.encryptionLoad,'loaded');assert.equal(n.encryptionStatus.active,'new');assert(!n.encryptionNotice.includes('unknown'));n.clearEncryptionInput();
  n.result={patches:[{path:'homeassistant/plain.yaml'}]};const result=n.result,status=n.encryptionStatus;await n.encryptionAction('active',{key_id:'new'});assert.equal(n.result,result);assert.equal(n.encryptionStatus,status);assert.equal(n.encryptionLoad,'loaded');assert(n.encryptionError.includes('Another operation'));
  """)
+
+
+def test_dirty_encrypted_voluntary_discard_preserves_real_cm6_history_and_selection():
+    body=r"""
+ const {ProposedSession}=await import(__PROPOSED__);
+ const {serialize,undo,redo,undoDepth,redoDepth}=await import(__SESSION__);
+ const A='homeassistant/encrypted-A.yaml',B='homeassistant/ordinary-B.yaml';
+ const s=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,case:'universal',H:'value: live\n',G:'value: git\n'},'ha-to-git');
+ s.update(s.state.update({changes:{from:s.state.doc.length,insert:'manual: KEEP\n'},userEvent:'input.type'}));
+ const n=new HaOpsNativePreview();n.connection='http';n.result={ticket:'one',intent:'save',source:'source',patches:[{path:A,encrypted:true,kind:'modified'},{path:B,kind:'modified'}]};n.config={source:'source',selection:{include:['homeassistant'],exclude:[]},prepared:true,confirmed:true};n.selectedFiles=new Set([A,B]);n.openFiles=new Set([A]);
+ let nodes=[],reads=0,removed=0;const actor={snapshot:{path:A,identity:'A1'},session:s,remove(){removed++;nodes=[];},suspend(){throw Error('encrypted plaintext must not be cached');}};nodes=[actor];n.renderRoot={querySelectorAll:()=>nodes};n.fileDetails.set(A,{snapshot:actor.snapshot});n.loadFile=()=>reads++;
+ const state=s.state,exact=serialize(state),depth=undoDepth(state),selection=n.selectedFiles,open=n.openFiles,draft=n.draft;
+ let waiting=n.expandFile(B,true),context=n.discardConfirmation;assert(context);assert.equal(reads,0);assert.equal(removed,0);assert.equal(n.selectedFiles,selection);assert.equal(n.openFiles,open);assert.equal(n.draft,draft);
+ n.cancelDiscardConfirmation(context);assert.equal(await waiting,false);assert.equal(s.state,state);assert.equal(serialize(s.state),exact);assert.equal(undoDepth(s.state),depth);assert.equal(n.selectedFiles,selection);assert.equal(n.openFiles,open);
+ const target={get state(){return s.state;},dispatch(tr){s.update(tr);}};assert(undo(target));assert(!serialize(s.state).includes('KEEP'));assert.equal(redoDepth(s.state),1);assert(redo(target));assert.equal(serialize(s.state),exact);
+ waiting=n.expandAllFiles(false);context=n.discardConfirmation;assert(context);n.cancelDiscardConfirmation(context);await waiting;assert.equal(n.openFiles,open);assert.equal(n.selectedFiles,selection);assert.equal(removed,0);
+ waiting=n.expandFile(B,true);context=n.discardConfirmation;n.confirmDiscardTransition(context);await waiting;assert.equal(reads,1);assert.equal(removed,1);assert(!n.selectedFiles.has(A));assert(n.selectedFiles.has(B));assert(!n.fileDetails.has(A));assert(!n.nativeDrafts.has(n.nativeDraftKey(A)));assert(n.openFiles.has(B));assert(!n.openFiles.has(A));n.confirmDiscardTransition(context);assert.equal(reads,1);
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())).replace('__SESSION__',json.dumps((SOURCE.parent/'cm6-session.js').as_uri())))
+
+
+def test_discard_context_stale_edits_security_and_cross_panel_origins():
+    body=r"""
+ const {ProposedSession}=await import(__PROPOSED__);
+ const A='homeassistant/encrypted-A.yaml';
+ function fixture(){const n=new HaOpsNativePreview();n.connection='http';n.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true,kind:'modified'}]};n.config={source:'one',prepared:true,confirmed:true};n.openFiles=new Set([A]);n.selectedFiles=new Set([A]);const s=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'value: live\n',G:'value: git\n'},'ha-to-git');s.update(s.state.update({changes:{from:0,insert:'# edit\n'},userEvent:'input.type'}));let nodes=[];const actor={snapshot:{path:A,identity:'A1'},session:s,remove:()=>nodes=[],suspend(){throw Error('no cache');}};nodes=[actor];n.renderRoot={querySelectorAll:()=>nodes};n.fileDetails.set(A,{snapshot:actor.snapshot});return{n,s,actor};}
+ for(const boundary of ['revision','latest','selection','source','auth']){const{n,s}=fixture();let effects=0;const waiting=n.requestVoluntaryDiscard({kind:'probe'},null,()=>effects++);const old=n.discardConfirmation;if(boundary==='revision')s.update(s.state.update({changes:{from:0,insert:'# newer\n'},userEvent:'input.type'}));if(boundary==='latest')s.latestSnapshot={...s.latestSnapshot,identity:'new'};if(boundary==='selection')n.selectedFiles=new Set();if(boundary==='source')n.config={...n.config,source:'new'};if(boundary==='auth')n.invalidateEncryptedViews();n.confirmDiscardTransition(old);await waiting;assert.equal(effects,0,boundary);if(boundary==='auth'){assert.equal(n.result,null);assert.equal(n.fileDetails.size,0);}else assert(n.result);}
+ const{n}=fixture();n.config={source:'same',prepared:true,confirmed:true};let issued=0;let waiting=n.requestVoluntaryDiscard({kind:'same-meaning'},null,()=>issued++);const old=n.discardConfirmation;n.config={source:'same',prepared:true,confirmed:true};assert(n.discardConfirmationCurrent(old));n.cancelDiscardConfirmation(old);await waiting;
+ const structure=new HaOpsNativePreview();structure.connection='http';structure.config={source:'same'};structure.guardDiscard=(descriptor,perform,valid)=>n.requestVoluntaryDiscard(descriptor,null,perform,valid);let commands=0;structure.runCommand=async()=>{commands++;return{};};const draft=structure.draft;waiting=structure.toggleFolder('homeassistant',true);assert(n.discardConfirmation);assert.equal(structure.draft,draft);assert.equal(structure.pending,false);n.cancelDiscardConfirmation();await waiting;assert.equal(structure.draft,draft);assert.equal(commands,0);
+ waiting=structure.act('native_prepare');assert(n.discardConfirmation);assert.equal(commands,0);assert.equal(structure.pending,false);n.cancelDiscardConfirmation();await waiting;assert.equal(commands,0);
+ const oldContext=n.discardConfirmation;waiting=n.requestVoluntaryDiscard({kind:'next'},null,()=>issued++);const next=n.discardConfirmation;n.cancelDiscardConfirmation(old);assert.equal(n.discardConfirmation,next);n.cancelDiscardConfirmation(next);await waiting;assert.equal(issued,0);
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))
+
+
+def test_encrypt_capability_requires_verified_usable_active_key():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.connection='http';const recipient='age1pq1'+'q'.repeat(100),id='a'.repeat(64);const ready={active:id,keys:{[id]:recipient}};
+ for(const status of [null,{active:null,keys:{}},{active:null,keys:{classic:'age1classic'}},{active:'missing',keys:{}},{active:id,keys:{[id]:'age1classic'}},{active:id,keys:{[id]:'age1pq1bad'}}]){n.encryptionLoad='loaded';n.encryptionStatus=status;assert(!n.usableEncryptionKey());}
+ n.encryptionStatus=ready;for(const state of ['loaded','loading']){n.encryptionLoad=state;assert(n.usableEncryptionKey());n.blocked=true;n.pending=true;n.encryptionKeyBusy=true;assert(n.usableEncryptionKey());}
+ for(const state of ['idle','empty','error','uncertain']){n.encryptionLoad=state;assert(!n.usableEncryptionKey());}
+ n.encryptionLoad='loaded';n.directMode=true;assert(!n.usableEncryptionKey());n.directMode=false;n.connection='disconnected';assert(!n.usableEncryptionKey());n.connection='http';assert(n.usableEncryptionKey());
+ """)
+
+
+def test_delayed_file_read_and_module_cannot_close_new_real_dirty_editor():
+    body=r"""
+ const {ProposedSession}=await import(__PROPOSED__);
+ const A='homeassistant/encrypted-A.yaml',B='homeassistant/encrypted-B.yaml';
+ for(const boundary of ['response','module','fallback']){
+  const n=new HaOpsNativePreview();n.connection='http';n.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true,kind:'modified'},{path:B,encrypted:true,kind:'modified'}]};n.openFiles=new Set([A,B]);let nodes=[],removed=0,finish;
+  n.renderRoot={querySelectorAll:()=>nodes};const value={ticket:'one',intent:'save',file:validFile(B),snapshot:{capability:'cm6-native-v1',path:B,identity:'B1',H:'b: live\n',G:'b: git\n'}};if(boundary==='fallback')delete value.snapshot;
+  n.readNativeJson=()=>boundary==='module'?Promise.resolve(value):new Promise(resolve=>finish=resolve);
+  n.nativeFileModule=()=>boundary==='module'?new Promise(resolve=>finish=()=>resolve({validateNativeSnapshot(){}})):Promise.resolve({validateNativeSnapshot(){}});
+  n.validateFileResponse=v=>v.file;n.loadFile(B);await new Promise(resolve=>setImmediate(resolve));
+  const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# new dirty\n'},userEvent:'input.type'}));const actor={snapshot:{path:A,identity:'A1'},session,remove(){removed++;nodes=[];}};nodes=[actor];n.fileDetails.set(A,{snapshot:actor.snapshot,file:validFile(A)});
+  finish(value);await n.detailQueue;assert.equal(removed,0,boundary);assert.equal(n.nativeEditor(A),actor);assert(session.dirty);assert(n.fileDetails.get(B).error.includes('edited encrypted Result'));assert(n.fileDetails.get(A).snapshot);
+ }
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))
+
+
+def test_key_origin_discard_guard_before_busy_with_noop_and_input_fences():
+    body=r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const {ProposedSession}=await import(__PROPOSED__);const A='homeassistant/encrypted-A.yaml';
+ const changes=new HaOpsNativePreview();changes.connection='http';changes.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true}]};changes.openFiles=new Set([A]);changes.selectedFiles=new Set([A]);const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# dirty\n'},userEvent:'input.type'}));let nodes=[{snapshot:{path:A,identity:'A1'},session,remove(){nodes=[];}}];changes.renderRoot={querySelectorAll:()=>nodes};
+ const structure=new HaOpsNativePreview();structure.connection='http';structure.blocked=false;structure.dispatchEvent=()=>{};structure.renderRoot={querySelectorAll:()=>[]};structure.guardDiscard=(descriptor,perform,valid)=>changes.requestVoluntaryDiscard(descriptor,null,perform,valid);structure.encryptionLoad='loaded';structure.encryptionStatus={active:'A',keys:{A:'age1pq1'+'q'.repeat(100)}};let requests=0;global.fetch=async()=>{requests++;return jsonResponse({ok:true,selection_changed:false,active:'A',keys:{A:'age1pq1'+'q'.repeat(100)}});};
+ await structure.encryptionAction('active',{key_id:'A'});assert.equal(requests,2);assert.equal(changes.discardConfirmation,null);assert(changes.nativeEditor(A));
+ structure.encryptionForm=true;structure.encryptionImport='same';structure.encryptionValidation={state:'valid',key_id:'A',can_select:true};await structure.encryptionAction('import',{identity:'same',active:true});assert.equal(requests,4);assert.equal(changes.discardConfirmation,null);
+ structure.encryptionForm=true;structure.encryptionImport='classic';await structure.encryptionAction('import',{identity:'classic',active:false});assert.equal(requests,6);assert(changes.nativeEditor(A));
+ for(const action of ['create','active','intention']){const before=requests;const waiting=structure.encryptionAction(action,action==='active'?{key_id:'B'}:action==='intention'?{path:A,enabled:true,confirmed:false}:{});assert(changes.discardConfirmation);assert.equal(requests,before);assert.equal(structure.encryptionOwner,null);assert.equal(structure.encryptionKeyBusy,false);changes.cancelDiscardConfirmation();await waiting;assert.equal(requests,before);}
+ structure.encryptionForm=true;structure.encryptionImport='new-private';structure.encryptionValidation={state:'valid',key_id:'B',can_select:true};const waiting=structure.encryptionAction('import',{identity:'new-private',active:true}),context=changes.discardConfirmation;assert(context);structure.editEncryptionInput('newer-private');changes.confirmDiscardTransition(context);await waiting;assert.equal(requests,6);assert(changes.nativeEditor(A));assert(changes.selectedFiles.has(A));structure.clearEncryptionInput();
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))
+
+
+def test_tracking_and_unencrypt_checkbox_rollback_precedes_discard_decision():
+    body=r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const {ProposedSession}=await import(__PROPOSED__);const A='homeassistant/encrypted-A.yaml',recipient='age1pq1'+'q'.repeat(100);
+ const changes=new HaOpsNativePreview();changes.connection='http';changes.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true}]};changes.openFiles=new Set([A]);changes.selectedFiles=new Set([A]);const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# dirty\n'},userEvent:'input.type'}));let nodes=[{snapshot:{path:A,identity:'A1'},session,remove(){nodes=[];}}];changes.renderRoot={querySelectorAll:()=>nodes};
+ const structure=new HaOpsNativePreview();structure.connection='http';structure.blocked=false;structure.dispatchEvent=()=>{};structure.renderRoot={querySelectorAll:()=>[]};structure.guardDiscard=(descriptor,perform,valid)=>changes.requestVoluntaryDiscard(descriptor,null,perform,valid);structure.encryptionLoad='loaded';structure.encryptionStatus={active:'A',keys:{A:recipient}};let sends=0;global.fetch=async()=>{sends++;return jsonResponse({ok:true,active:'A',keys:{A:recipient}});};structure.refreshTree=async()=>{};
+ const draft=structure.draft,folder={kind:'directory',path:'homeassistant',name:'homeassistant',eligible:true,selectable:true};const tracking=eventHandler(structure.treeCheckbox(folder,false),'change'),trackInput={checked:true,indeterminate:false};tracking({target:trackInput});assert.equal(trackInput.checked,false);assert.equal(structure.draft,draft);assert(changes.discardConfirmation);changes.cancelDiscardConfirmation();await new Promise(resolve=>setImmediate(resolve));assert.equal(structure.draft,draft);assert.equal(sends,0);
+ const row={kind:'file',path:A,name:'A',eligible:true,intended_encrypt:true},toggle=eventHandler(structure.encryptionCheckbox(row,false),'change'),input={checked:false};toggle({target:input});assert.equal(input.checked,true);const first=structure.encryptionConfirm;assert(first);const cancelled=structure.confirmUnencrypt(first);assert.equal(structure.encryptionConfirm,null);assert(changes.discardConfirmation);assert.equal(sends,0);changes.cancelDiscardConfirmation();await cancelled;assert(changes.nativeEditor(A));assert(changes.selectedFiles.has(A));
+ input.checked=false;toggle({target:input});const second=structure.encryptionConfirm;structure.cancelUnencrypt(first);assert.equal(structure.encryptionConfirm,second);const confirmed=structure.confirmUnencrypt(second);changes.confirmDiscardTransition(changes.discardConfirmation);await confirmed;assert.equal(sends,2);assert(!changes.selectedFiles.has(A));assert(!changes.nativeEditor(A));structure.confirmUnencrypt(second);assert.equal(sends,2);
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))
+
+
+def test_failed_status_retry_does_not_restore_stale_encrypt_capability():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.dispatchEvent=()=>{};n.renderRoot={querySelectorAll:()=>[]};const active='a'.repeat(64),keys={[active]:'age1pq1'+'q'.repeat(100)};n.encryptionLoad='loaded';n.encryptionStatus={active,keys};assert(n.usableEncryptionKey());
+ let finish;global.fetch=()=>new Promise(resolve=>finish=resolve);const first=n.encryptionAction('status');assert(n.usableEncryptionKey());assert(n.encryptionKeyBusy);finish(jsonResponse({ok:false,message:'unavailable'},503));await first;assert.equal(n.encryptionStatus,null);assert(!n.usableEncryptionKey());
+ const retry=n.encryptionAction('status');assert.equal(n.encryptionLoad,'loading');assert(!n.usableEncryptionKey());finish(jsonResponse({ok:true,active,keys}));await retry;assert(n.usableEncryptionKey());
+ """)
+
+
+def test_tracking_rollback_restores_distinct_vaadin_host_and_native_input():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.connection='http';n.draft={include:['homeassistant'],exclude:[]};let intent,effects=0;n.guardDiscard=(descriptor,perform)=>{intent=descriptor.checked;return false;};n.draftChanged=()=>effects++;
+ const row={kind:'directory',path:'homeassistant',name:'homeassistant',eligible:true,selectable:true};const attrs=new Set(),host={indeterminate:false,set checked(value){this.value=value;if(value)attrs.add('checked');else attrs.delete('checked');},get checked(){return this.value;}};host.checked=false;const input={checked:false,indeterminate:false},draft=n.draft;
+ eventHandler(n.treeCheckbox(row,false),'change')({target:input,currentTarget:host});assert.equal(intent,false);assert.equal(host.checked,true);assert(attrs.has('checked'));assert.equal(input.checked,true);assert.equal(host.indeterminate,false);assert.equal(input.indeterminate,false);assert.equal(n.draft,draft);assert.equal(effects,0);
+ n.draft={include:['homeassistant'],exclude:['homeassistant/sub']};host.checked=false;host.indeterminate=false;input.checked=false;input.indeterminate=false;
+ eventHandler(n.treeCheckbox(row,false),'change')({target:input,currentTarget:host});assert.equal(intent,true);assert.equal(host.checked,true);assert.equal(input.checked,true);assert.equal(host.indeterminate,true);assert.equal(input.indeterminate,true);assert.equal(effects,0);
+ """)
+
+
+def test_encrypt_rollback_restores_distinct_host_for_enable_and_unencrypt():
+    body=r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const {ProposedSession}=await import(__PROPOSED__);const A='homeassistant/encrypted-A.yaml',P='homeassistant/configuration.yaml',recipient='age1pq1'+'q'.repeat(100);
+ for(const initial of [false,true]){
+  const changes=new HaOpsNativePreview();changes.connection='http';changes.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true}]};changes.openFiles=new Set([A]);changes.selectedFiles=new Set([A]);const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# dirty\n'},userEvent:'input.type'}));let nodes=[{snapshot:{path:A,identity:'A1'},session,remove(){nodes=[];}}];changes.renderRoot={querySelectorAll:()=>nodes};
+  const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.dispatchEvent=()=>{};n.renderRoot={querySelectorAll:()=>[]};n.guardDiscard=(descriptor,perform,valid)=>changes.requestVoluntaryDiscard(descriptor,null,perform,valid);n.encryptionLoad='loaded';n.encryptionStatus={active:'A',keys:{A:recipient}};n.refreshTree=async()=>{};let effects=[];global.fetch=async(url,options={})=>{if(options.method==='POST')effects.push(JSON.parse(options.body));return jsonResponse({ok:true,active:'A',keys:{A:recipient}});};
+  const attrs=new Set(),host={indeterminate:false,set checked(value){this.value=value;if(value)attrs.add('checked');else attrs.delete('checked');},get checked(){return this.value;}},input={checked:!initial,indeterminate:false};host.checked=!initial;
+  const row={kind:'file',path:P,name:'configuration.yaml',eligible:true,intended_encrypt:initial},handler=eventHandler(n.encryptionCheckbox(row,false),'change');
+  handler({target:input,currentTarget:host});assert.equal(host.checked,initial);assert.equal(attrs.has('checked'),initial);assert.equal(input.checked,initial);assert.equal(row.intended_encrypt,initial);assert.equal(effects.length,0);
+  if(initial){n.cancelUnencrypt(n.encryptionConfirm);assert.equal(changes.discardConfirmation,null);input.checked=false;host.checked=false;handler({target:input,currentTarget:host});n.confirmUnencrypt(n.encryptionConfirm);}
+  assert(changes.discardConfirmation);changes.cancelDiscardConfirmation();await new Promise(resolve=>setImmediate(resolve));assert.equal(host.checked,initial);assert.equal(input.checked,initial);assert.equal(effects.length,0);assert(changes.nativeEditor(A));
+  input.checked=!initial;host.checked=!initial;handler({target:input,currentTarget:host});const unencrypt=n.encryptionConfirm;if(initial)n.confirmUnencrypt(unencrypt);const context=changes.discardConfirmation;assert(context);changes.confirmDiscardTransition(context);await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(effects.length,1);assert.deepEqual(effects[0],{path:P,enabled:!initial,confirmed:initial});changes.confirmDiscardTransition(context);if(initial)n.confirmUnencrypt(unencrypt);assert.equal(effects.length,1);
+ }
+ """
+    _diff_row_js(body.replace('__PROPOSED__',json.dumps((SOURCE.parent/'cm6-proposed.js').as_uri())))

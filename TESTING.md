@@ -1224,3 +1224,32 @@ authority seam must remain outside production; record any Darwin generation seam
 separately from unchanged Linux generation qualification. No full local suite is
 required for this bounded UX contour; retain focused readiness and publication
 gates.
+
+## Edited Encrypted Result Navigation
+
+The first Encryption Keys delivery proved unconditional encrypted-view cleanup,
+but missed voluntary navigation with a genuinely edited CM6 Result. The regression
+is covered by `test_native_ui.py -k 'dirty_encrypted_voluntary or discard_context
+or encrypt_capability'`: actual ProposedSession state and native Undo/Redo must
+survive Cancel/Escape without a new read, removed editor, state clone, changed
+file/tracking selection, or suspended encrypted draft. Confirm explicitly purges
+and unselects affected files before its captured action. Mandatory auth/source/
+version/disconnect cleanup remains immediate and makes old confirmations inert.
+
+Select adjacent file-read/draft/candidate/lifecycle/History tests when the guard
+or delayed publication changes. Include cross-panel Preview, Refresh Git Source,
+tracking and key-intention/selection origins before busy/pending transitions;
+read/status/Help/export/same-key no-op/inactive-classic import remain unprompted.
+Delayed network and module publication may not close a newly dirty editor.
+Use the normal App with two genuinely encrypted synthetic files for actual native
+Vaadin Cancel/Escape/Confirm, editing and Undo/Redo; plain dirty-boolean doubles
+are insufficient. Measure Encryption Keys heading/body/error/button/Help left
+edges at desktop/narrow in light/dark, and verify actual empty versus active-key
+Encrypt visibility. Provider/storage/Linux generation qualification is unchanged.
+
+Approval-gated tracking and Encrypt changes share one synchronous owning-Vaadin/
+native-input rollback invariant. The `tracking_rollback` and `encrypt_rollback`
+selectors use distinct host/currentTarget and native target surfaces, including
+checked/mixed tracking and both Encrypt enable/unencrypt branches. Validate
+frame-zero host property/reflected checkmark/native checked/model coherence in
+the real keyboard flow; a local dialog or later render must not heal the state.
