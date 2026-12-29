@@ -659,6 +659,27 @@ class Encryption:
         self.workflow.display_previews.clear()
         return dict(path=path, encrypt=enabled, pending=True)
 
+    def management(self, commit, tree=None):
+        """Complete bounded authenticated policy projection, independent of tree pages."""
+        self.require()
+        tree = self.workflow._tree(commit) if tree is None else tree
+        current = self.policy(commit, tree)
+        paths = sorted(set(current.files) | set(self.pending.get(self.session, {})))
+        if len(paths) > 2000:
+            raise EncryptionFailure('Encryption management path limit exceeded')
+        catalog = self.store.public()
+        active, pending = catalog['active'], self.pending.get(self.session, {})
+        rows = []
+        for path in paths:
+            entry = current.files.get(path)
+            desired = pending.get(path) if path in pending else (dict(format='age-v1', recipient=catalog['keys'][active], key_id=active) if entry is not None and active is not None and active != entry['key_id'] else entry)
+            oid = tree.get(path_bytes(path), (None, None))[1]
+            rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=desired is not None,
+                             encryption_pending=entry != desired,
+                             decrypted=(self.session, commit, path, oid, self.generation) in self.decrypted))
+        self.require()
+        return rows
+
     def recovery_policy(self, commit, paths, tree=None):
         """Retain the last existing version's protection across a deletion."""
         tree = self.workflow._tree(commit) if tree is None else tree
@@ -697,14 +718,14 @@ class Encryption:
             self.require()
         return result
 
-    def materialize(self, commit, path, raw, tree):
+    def materialize(self, commit, path, raw, tree, *, management=False):
         """Return final Git bytes before the first object or index write."""
-        desired = self.intended(commit, path, tree)
+        desired = self.intended(commit, path, tree) if management else self.policy(commit, tree).files.get(path)
         previous = self.policy(commit, tree).files.get(path)
         if desired is None:
             if previous is not None or path == 'homeassistant/.storage/core.config_entries':
                 self.require()
-                if path not in self.pending.get(self.session, {}):
+                if not management or path not in self.pending.get(self.session, {}):
                     raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit')
             return raw
         self.require()
@@ -723,11 +744,11 @@ class Encryption:
     def changed(self, commit, path, tree=None):
         return self.intended(commit, path, tree) != self.policy(commit, tree).files.get(os.fsdecode(path))
 
-    def control(self, commit, selected, exclusions, tree):
+    def control(self, commit, selected, exclusions, tree, *, management=False):
         current = self.policy(commit, tree)
         files = dict(current.files)
         for path in selected:
-            desired = self.intended(commit, path, tree)
+            desired = self.intended(commit, path, tree) if management else current.files.get(path)
             if desired is None:
                 files.pop(path, None)
             else:

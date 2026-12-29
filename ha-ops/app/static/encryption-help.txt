@@ -1,15 +1,31 @@
 Encryption Keys
 
-Stored keys persist across closing a view, reloading, and App restarts. A private key is never loaded into the custom-key form from storage. Choose a file or paste one supported native private key; validation does not store or select it.
+Stored keys persist across closing a view, reloading, and App restarts. Private keys are never loaded back into the custom-key form. [Create Key] stores and selects a new key. [Use Custom Key] accepts one supported native private key through [Choose Key File] or paste; validation alone does not store or select it. [Import And Select Key] stores an eligible key and selects it. [Import Key] stores a historical decryption key without selecting it. [Close Custom Key] clears the form.
 
 New Commits
 
-Exactly one eligible stored key can be used for new encrypted versions. You can select a previously stored eligible key again. Changing the key protects future commits. It does not revoke access to older copies. Key setup does not select files, commit, apply, or rewrite history.
+Exactly one eligible key is the Selected Encryption Key. [Select Encryption Key] selects a stored eligible key again. Selection prepares encryption changes in Tracked Structure; it does not rewrite files or change the protection of an ordinary [Commit]. Existing encrypted files keep their persisted key until a reviewed [Apply Encryption] publication changes it. Selecting a key cannot revoke access to older copies.
+
+Apply Encryption
+
+Use the Encrypt column in Tracked Structure to choose file protection. The Encrypted list includes persisted encrypted files and pending changes even when their tree branches are collapsed. [Apply Encryption] opens one review dialog for all pending encryption, plaintext-storage, and selected-key changes. Review each file's action, source, key, required exact file tracking, and parent properties. [Apply Encryption] in that dialog commits and pushes only the reviewed changes. [Cancel] or Escape leaves publication unapproved. No live Home Assistant files or services are changed.
+
+Existing Git Files
+
+For files already present in Git, [Apply Encryption] transforms the existing Git content and preserves its mode and recorded permissions. Different or absent live Home Assistant content is never substituted. Ordinary [Commit] saves reviewed content under the persisted encryption policy; it does not apply pending encryption management. [Apply] likewise uses the persisted Git content and protection.
+
+New Files
+
+For a file absent from Git, [Apply Encryption] captures and reviews its exact live Home Assistant snapshot, encrypts it before writing Git objects, and adds only that file's necessary tracking and parent metadata. A changed file, parent, policy, source, or authority requires a fresh review. Complete this publication before using ordinary [Commit] for a new file with pending encryption. Unrelated tracking drafts and files remain unchanged.
 
 Recovery Copies
 
-Download a recovery key explicitly and keep it outside Home Assistant. You are responsible for confirming that your external copy is available. Without the matching key, encrypted content cannot be recovered. Restoring an older version may require signing in again to some integrations.
+Use [Download Recovery Key] explicitly and keep the copy outside Home Assistant. Downloading does not prove that your external copy is available. Without the matching key, encrypted content cannot be recovered. Restoring an older version may require signing in again to some integrations. Encrypting new versions does not remove plaintext from earlier commits.
 
 Encrypted Files
 
-A closed lock means that encrypted Git storage has not been decrypted in this view. An open lock means the view was decrypted successfully; Git storage is still encrypted. Closing an encrypted view clears its temporary decrypted content. If you have edited a decrypted Result, you can cancel the discard confirmation or press Escape to keep the Result and its Undo/Redo history. Confirming discard clears the edited decrypted content before continuing. Authorization loss or a changed source clears temporary decrypted content immediately. Stored keys remain available.
+A closed lock means that encrypted Git storage has not been decrypted in this view. An open lock means the view was decrypted successfully; Git storage remains encrypted. Closing an encrypted view clears its temporary decrypted content. If you have edited a decrypted Result, [Cancel] or Escape in the discard confirmation keeps the Result and its Undo/Redo history. Confirming discard clears it before continuing. Authorization loss or a changed source clears temporary decrypted content immediately. Stored keys remain available.
+
+Publication Recovery
+
+Storing a file unencrypted requires an explicit plaintext warning before its intention changes, followed by the publication review. Existing ciphertext remains in Git history. When publication outcome is uncertain, use [Inspect Save publication]; inspection checks the owned operation and never retries a push automatically. Refresh a stale Preview before another content operation.

@@ -215,7 +215,7 @@ class NativePreview:
         if self.workflow is not None:
             encryption = self.workflow.encryption
             policy = encryption.policy(full_commit)
-            protected = [path for path in paths if path.decode() in policy.files or encryption.changed(full_commit, path)]
+            protected = [path for path in paths if path.decode() in policy.files]
             if protected:
                 from native_encryption import logical_patch, EncryptionFailure
                 ordinary = [path for path in paths if path not in protected]
@@ -228,7 +228,7 @@ class NativePreview:
                     try:
                         logical = encryption.read(full_commit, path)
                         live = self.workflow._read_bounded_file(self.git.root, path, True, FILE_CONTENT_LIMIT)
-                        changed = logical != live or encryption.changed(full_commit, path)
+                        changed = logical != live
                         patch = b'' if summary else logical_patch(self.workflow, path, live if reverse else logical, logical if reverse else live)
                         patches.append(PreviewPatch(path, patch, None, changed, True, ''))
                     except EncryptionFailure as error:

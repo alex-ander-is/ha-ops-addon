@@ -14,7 +14,7 @@ from native_encryption import (Age, EncryptionFailure, EncryptionPolicy, KeyStor
                                public_key_id, request_scope)
 from native_paths import refusal
 from test_native_workflow import workflow, git
-from test_native_save import save_fixture, command, review, save, tip
+from test_native_save import save_fixture, command, review as ordinary_review, save, tip
 
 
 @pytest.fixture
@@ -26,6 +26,15 @@ def age():
         result = subprocess.run([str(root / name), '--version'], capture_output=True, check=True, timeout=5)
         assert result.stdout.strip() == b'v1.4.0'
     return Age(str(root / 'age'), str(root / 'age-keygen'))
+
+
+def review(ctx, paths):
+    """Existing fixtures explicitly route management changes through their new purpose."""
+    w = ctx.native_workflow
+    source = w._prepared()['source']
+    if any(w.encryption.changed(source, path) for path in paths):
+        return encryption_review(ctx, paths)
+    return ordinary_review(ctx, paths)
 
 
 def new_key(store, age, directory):
@@ -196,7 +205,7 @@ def test_encrypted_native_apply_and_explicit_recovery_keep_git_preimages_encrypt
         workflow.encryption.store = KeyStore(workflow.data.parent, age)
         new_key(workflow.encryption.store, age, workflow.data.parent)
         path = 'homeassistant/configuration.yaml'
-        desired = b'name: encrypted-target-SYNTHETIC-TARGET-17\n'
+        desired = git(remote, 'show', tip(remote) + ':' + path)
         (root / path).write_bytes(desired)
         workflow.encryption.intention(tip(remote), path, True)
         committed = save(ctx, review(ctx, [path]))
@@ -314,10 +323,16 @@ def test_storage_format_only_pending_warning_cancel_and_unchanged_object_reuse(s
         assert first['ok'], first
         commit = tip(remote)
         ciphertext = git(remote, 'show', commit + ':' + path)
+        (root / path).write_bytes(workflow.encryption.read(commit, path))
         repeated = save(ctx, review(ctx, [path]))
         assert repeated['ok'], repeated
-        assert tip(remote) == commit
+        # Ordinary Save may publish its independent scope/metadata controls,
+        # but unchanged logical encrypted bytes reuse the existing ciphertext.
+        commit = tip(remote)
         assert git(remote, 'show', commit + ':' + path) == ciphertext
+        unchanged = save(ctx, ordinary_review(ctx, [path]))
+        assert unchanged['ok'] and unchanged['native_result']['published'] is False
+        assert tip(remote) == commit
         with pytest.raises(EncryptionFailure, match='Confirm'):
             workflow.encryption.intention(commit, path, False)
         assert workflow.encryption.intended(commit, path) is not None
@@ -434,7 +449,7 @@ def test_issued_apply_retains_only_operation_authority_after_session_loss(apply_
         workflow.encryption.store = KeyStore(workflow.data.parent, age)
         new_key(workflow.encryption.store, age, workflow.data.parent)
         path = 'homeassistant/configuration.yaml'
-        desired = b'name: synthetic-issued-target\n'
+        desired = git(remote, 'show', tip(remote) + ':' + path)
         (root / path).write_bytes(desired)
         workflow.encryption.intention(tip(remote), path, True)
         assert save(ctx, review(ctx, [path]))['ok']
@@ -719,3 +734,286 @@ def test_validation_retains_request_authorization_and_origin_boundary(save_fixtu
         release.assert_called_once_with(ctx,True)
     assert output[0][0]==403 and output[0][1]['ok'] is False
     assert not workflow.encryption.store.directory.exists()
+
+
+def encryption_review(ctx, paths):
+    result = command(ctx, 'native_review_save', dict(selected=paths, subject='Apply reviewed encryption', purpose='encryption'))
+    assert result['ok'], result
+    return result['native_result']
+
+
+def test_management_mixed_git_bytes_and_new_snapshot_dispatcher(save_fixture, age):
+    with request_scope('management-mixed', lambda: None):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        key = new_key(w.encryption.store, age, w.data.parent)
+        existing, new = 'homeassistant/configuration.yaml', 'homeassistant/new.yaml'
+        original = tip(remote)
+        git_bytes = git(remote, 'show', original + ':' + existing)
+        live_bytes = (root / existing).read_bytes()
+        new_bytes = b'name: MANAGEMENT-NEW-SENTINEL\n'
+        (root / new).write_bytes(new_bytes)
+        w.encryption.intention(original, existing, True)
+        w.encryption.intention(original, new, True)
+        result = encryption_review(ctx, [existing, new])
+        assert [row['encryption_source'] for row in result['files']] == ['Git', 'Reviewed Home Assistant Snapshot']
+        outcome = save(ctx, result)
+        assert outcome['ok'], outcome
+        commit = tip(remote)
+        with w.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(git(remote, 'show', commit + ':' + existing), identity) == git_bytes
+        with w.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(git(remote, 'show', commit + ':' + new), identity) == new_bytes
+        assert (root / existing).read_bytes() == live_bytes
+        assert (root / new).read_bytes() == new_bytes
+        assert git(remote, 'show', commit + ':README.md') == b'repository only\n'
+        assert b'MANAGEMENT-NEW-SENTINEL' not in all_objects(w.git.git_dir)
+        assert b'MANAGEMENT-NEW-SENTINEL' not in all_objects(remote)
+        assert ctx.read_state()['active_operation'] is None
+        assert not w.encryption.pending['management-mixed']
+        assert w.save._active_encryption_record is None
+
+
+@pytest.mark.parametrize('point', ['review', 'remote-wait', 'staged'])
+def test_management_new_snapshot_staleness_refuses(save_fixture, age, point):
+    with request_scope('management-stale', lambda: None):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        path = 'homeassistant/new.yaml'; original = tip(remote)
+        w.encryption.intention(original, path, True)
+        result = encryption_review(ctx, [path])
+        if point == 'review':
+            (root / path).write_text('name: changed after review\n')
+            outcome = save(ctx, result)
+        elif point == 'staged':
+            w.save.checkpoint = lambda phase: (root / path).write_text('name: changed while staging\n') if phase == 'staged' else None
+            outcome = save(ctx, result)
+        else:
+            actual = w.git.remote_tip
+            def delayed(*args, **kwargs):
+                value = actual(*args, **kwargs)
+                (root / path).write_text('name: changed during remote wait\n')
+                return value
+            with mock.patch.object(w.git, 'remote_tip', side_effect=delayed):
+                outcome = save(ctx, result)
+        assert not outcome['ok'], outcome
+        assert tip(remote) == original
+
+
+def test_management_bootstraps_absent_selection_with_exact_tracking(save_fixture, age):
+    with request_scope('management-bootstrap', lambda: None):
+        ctx, w, root, remote = save_fixture
+        (w.data / 'selection.json').unlink()
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        existing, new = 'homeassistant/configuration.yaml', 'homeassistant/new.yaml'
+        original = tip(remote)
+        w.encryption.intention(original, existing, True)
+        w.encryption.intention(original, new, True)
+        result = encryption_review(ctx, [existing, new])
+        assert not (w.data / 'selection.json').exists()
+        outcome = save(ctx, result)
+        assert outcome['ok'], outcome
+        assert w.scope.load().include == (new,)
+        assert w.scope.load().exclude == ()
+        assert json.loads(git(remote, 'show', tip(remote) + ':.ha-ops/selection.json'))['include'] == [new]
+
+
+def test_management_ordinary_save_preserves_persisted_key_and_new_pending_refuses(save_fixture, age):
+    with request_scope('management-ordinary', lambda: None):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        first = new_key(w.encryption.store, age, w.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        w.encryption.intention(tip(remote), path, True)
+        assert save(ctx, encryption_review(ctx, [path]))['ok']
+        second = new_key(w.encryption.store, age, w.data.parent)
+        w.encryption.generation += 1
+        w.encryption.intention(tip(remote), path, False, confirmed=True)
+        raw = b'name: ordinary-content-with-persisted-key\n'
+        (root / path).write_bytes(raw)
+        result = ordinary_review(ctx, [path])
+        assert save(ctx, result)['ok']
+        commit = tip(remote)
+        policy = json.loads(git(remote, 'show', commit + ':.ha-ops/encryption.json'))
+        assert policy['files'][path]['key_id'] == first['key_id']
+        with w.encryption.store.identity(first['key_id']) as identity:
+            assert age.decrypt(git(remote, 'show', commit + ':' + path), identity) == raw
+        assert w.encryption.pending['management-ordinary'][path] is None
+        new = 'homeassistant/new.yaml'
+        private = b'name: NO-PLAINTEXT-NEW-PENDING-41928\n'
+        (root / new).write_bytes(private)
+        w.encryption.intention(commit, new, True)
+        refusal = command(ctx, 'native_review_save', dict(selected=[new], subject='Ordinary cannot bypass encryption review'))
+        assert not refusal['ok'] and '[Apply Encryption]' in refusal['message']
+        assert tip(remote) == commit
+        assert private not in all_objects(w.git.git_dir)
+        assert private not in all_objects(remote)
+        assert w.encryption.pending['management-ordinary'][new]['key_id'] == second['key_id']
+        assert w.encryption.status(commit, path)['encryption_pending']
+
+
+def test_management_absent_live_existing_git_and_exact_excluded_file_tracking(save_fixture, age):
+    from native_scope import Selection
+    with request_scope('management-minimal', lambda: None):
+        ctx, w, root, remote = save_fixture
+        existing, new = 'homeassistant/configuration.yaml', 'homeassistant/new.yaml'
+        (root / existing).unlink()
+        w.scope.confirm(Selection(('homeassistant',), ('homeassistant/new.yaml', 'homeassistant/nested')))
+        original_local = w.scope.load()
+        w.encryption.store = KeyStore(w.data.parent, age)
+        key = new_key(w.encryption.store, age, w.data.parent)
+        original = tip(remote)
+        w.encryption.intention(original, existing, True)
+        w.encryption.intention(original, new, True)
+        result = encryption_review(ctx, [existing, new])
+        assert result['exclusions'] == []
+        assert save(ctx, result)['ok']
+        assert not (root / existing).exists()
+        assert w.scope.load().include == original_local.include + (new,)
+        assert w.scope.load().exclude == ('homeassistant/nested',)
+        assert git(remote, 'show', tip(remote) + ':homeassistant/nested/deleted.yaml')
+        with w.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(git(remote, 'show', tip(remote) + ':' + existing), identity) == git(remote, 'show', original + ':' + existing)
+
+
+@pytest.mark.parametrize('point', ['published', 'before-local-scope'])
+def test_management_recovery_finalizes_tracking_without_republication(save_fixture, age, point):
+    with request_scope('management-recovery', lambda: None):
+        ctx, w, root, remote = save_fixture
+        (w.data / 'selection.json').unlink()
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        path = 'homeassistant/new.yaml'
+        w.encryption.intention(tip(remote), path, True)
+        result = encryption_review(ctx, [path])
+        if point == 'published':
+            w.save.checkpoint = lambda phase: (_ for _ in ()).throw(RuntimeError('Lost publication response')) if phase == 'published' else None
+            outcome = save(ctx, result)
+        else:
+            with mock.patch.object(w.scope, 'confirm', side_effect=RuntimeError('Interrupted local control finalization')):
+                outcome = save(ctx, result)
+        assert not outcome['ok'], outcome
+        operation = ctx.read_state()['active_operation']; assert operation
+        committed = tip(remote)
+        ctx.repair_startup_state()
+        with mock.patch.object(w.git, 'publish_child', side_effect=AssertionError('Inspection cannot push')):
+            inspected = command(ctx, 'native_inspect_save', dict(operation_id=operation['command_id']))
+        assert inspected['ok'], inspected
+        assert tip(remote) == committed
+        assert w.scope.load().include == (path,)
+        assert ctx.read_state()['active_operation'] is None
+
+
+@pytest.mark.parametrize('point', ['staging', 'policy', 'parent', 'authority', 'scope', 'index'])
+def test_management_adverse_prepublication_changes_preserve_remote(save_fixture, age, point):
+    from native_scope import Selection
+    permitted = [True]
+    def guard():
+        if not permitted[0]: raise EncryptionFailure('Fixture authority revoked')
+    with request_scope('management-adverse', guard):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        path = 'homeassistant/new.yaml'; source = tip(remote)
+        w.encryption.intention(source, path, True)
+        result = encryption_review(ctx, [path])
+        def change(phase):
+            if phase != ('staging' if point == 'staging' else 'staged'): return
+            if point == 'staging': (root / path).write_text('name: changed before object write\n')
+            elif point == 'policy': (root / '.gitignore').write_text('*.yaml\n')
+            elif point == 'parent': (root / 'homeassistant').chmod(0o700)
+            elif point == 'authority': permitted[0] = False
+            elif point == 'scope': w.scope.confirm(Selection(('homeassistant',), ('homeassistant/nested',)))
+            else:
+                oid = w.git._raw(('hash-object', '-w', '--stdin'), input_bytes=b'foreign synthetic index').strip().decode()
+                w.git._raw(('update-index', '--add', '--cacheinfo', '100644,' + oid + ',foreign.txt'))
+        w.save.checkpoint = change
+        outcome = save(ctx, result)
+        assert not outcome['ok'], outcome
+        assert tip(remote) == source
+        if point == 'index': assert b'foreign.txt' in w.git._raw(('ls-files', '-z'))
+
+
+def test_management_projection_and_ordinary_preview_ignore_pending_rotation(save_fixture, age):
+    with request_scope('management-projection', lambda: None):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        first = new_key(w.encryption.store, age, w.data.parent)
+        path = 'homeassistant/configuration.yaml'
+        w.encryption.intention(tip(remote), path, True)
+        assert save(ctx, encryption_review(ctx, [path]))['ok']
+        current = tip(remote)
+        (root / path).write_bytes(w.encryption.read(current, path))
+        second = new_key(w.encryption.store, age, w.data.parent)
+        rows = w.encryption.management(current)
+        assert len(rows) == 1 and rows[0]['encrypted'] and rows[0]['encryption_pending']
+        preview = w.preview(ctx.load_options())
+        assert not next(row for row in preview['patches'] if row['path'] == path)['patch']
+        assert json.loads(w.encryption.control(current, [path], [], w._tree(current)))['files'][path]['key_id'] == first['key_id']
+        assert w.encryption.intended(current, path)['key_id'] == second['key_id']
+
+
+@pytest.mark.parametrize('payload', [
+    dict(purpose='encryption', selected=[], subject='No pending changes'),
+    dict(purpose=True, selected=[], subject='Invalid purpose'),
+    dict(purpose='encryption', selected=['homeassistant/new.yaml'], subject='Not intended'),
+])
+def test_management_review_rejects_empty_unintended_and_unknown_purpose(save_fixture, age, payload):
+    with request_scope('management-schema', lambda: None):
+        ctx, w, root, remote = save_fixture
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        original = tip(remote)
+        outcome = command(ctx, 'native_review_save', payload)
+        assert not outcome['ok'], outcome
+        assert tip(remote) == original
+        assert ctx.read_state()['active_operation'] is None
+
+
+@pytest.mark.parametrize('initial', ['absent', 'excluded-parent'])
+def test_management_exact_file_scope_survives_inventory_preview_and_reconfirmation(save_fixture, age, initial):
+    from native_scope import Selection
+    with request_scope('management-scope-consumers', lambda: None):
+        ctx, w, root, remote = save_fixture
+        new = 'homeassistant/encryption-only/new.yaml'
+        (root / new).parent.mkdir()
+        (root / new).write_text('name: exact file tracking\n')
+        sibling = 'homeassistant/not-selected.yaml'
+        (root / sibling).write_text('name: excluded sibling\n')
+        if initial == 'absent':
+            (w.data / 'selection.json').unlink()
+        else:
+            w.scope.confirm(Selection((), ('homeassistant',)))
+        w.encryption.store = KeyStore(w.data.parent, age)
+        new_key(w.encryption.store, age, w.data.parent)
+        w.encryption.intention(tip(remote), new, True)
+        assert save(ctx, encryption_review(ctx, [new]))['ok']
+        selection = w.scope.load()
+        assert selection.include == (new,)
+        assert not selection.selected(sibling)
+        inventory = w.scope.inventory(selection)
+        assert inventory.complete and inventory.paths == (new,)
+        preview = w.preview(ctx.load_options())
+        assert not preview['issues']
+        assert new in [row['path'] for row in preview['patches']]
+        (root / 'homeassistant' / 'another').mkdir()
+        (root / 'homeassistant' / 'another' / 'included.yaml').write_text('name: included\n')
+        payload = dict(include=list(selection.include) + ['homeassistant/another'], exclude=list(selection.exclude))
+        confirmed = command(ctx, 'native_confirm_selection', payload)
+        assert confirmed['ok'], confirmed
+        assert w.scope.load().selected(new) and not w.scope.load().selected(sibling)
+        assert w.scope.inventory(w.scope.load()).complete
+        # A tracked leaf can disappear without making its retained rule invalid.
+        (root / new).unlink()
+        (root / new).parent.rmdir()
+        assert command(ctx, 'native_confirm_selection', payload)['ok']
+        deletion = w.preview(ctx.load_options())
+        assert not deletion['issues']
+        assert next(row for row in deletion['patches'] if row['path'] == new)['metadata']['deleted']
+        # Arbitrary missing folders/files and no-follow violations remain refused.
+        assert not command(ctx, 'native_confirm_selection', dict(include=[new, 'homeassistant/missing'], exclude=[]))['ok']
+        (root / new).parent.mkdir()
+        (root / new).symlink_to(root / sibling)
+        assert not command(ctx, 'native_confirm_selection', payload)['ok']

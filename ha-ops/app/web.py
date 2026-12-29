@@ -848,7 +848,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 preview_diagnostics.emit('start')
             workflow = ctx.native_workflow
             if command == "native_review_save":
-                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates"}:
+                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates", "purpose"}:
                     raise ValueError("Selected files and commit subject required")
                 if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 workflow.apply.clear_review()
@@ -857,7 +857,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 display = ({"display": workflow.display_preview(options, generation, version,
                             envelope_payload["preview_ticket"], "save")} if "preview_ticket" in envelope_payload else {})
                 result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
-                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), **display)
+                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), purpose=envelope_payload.get("purpose", "save"), **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
@@ -1448,7 +1448,7 @@ def create_handler(ctx):
                     if route.startswith('/native-'):
                         command = route[1:].replace('-', '_')
                         required = {'selected', 'subject'} if command == 'native_review_save' else {'selected'}
-                        allowed = required | {'preview_ticket', 'selected_directories', 'candidates'}
+                        allowed = required | {'preview_ticket', 'selected_directories', 'candidates'} | ({'purpose'} if command == 'native_review_save' else set())
                         if (not isinstance(body, dict) or body.get('command') != command
                                 or not body.get('command_id') or not isinstance(body.get('payload'), dict)
                                 or not required <= body['payload'].keys() <= allowed):

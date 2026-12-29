@@ -1265,3 +1265,27 @@ tracked production bundle after source changes. The normal-App Shared MCP proof
 must additionally cover all four close paths, focus return, light/dark desktop
 and narrow viewport containment, internal scrolling, local error/Retry, and stable
 underlying page positions. Method tests do not establish rendered behavior.
+
+## Reviewed Encryption Management
+
+Use the existing pinned real age fixture (`HAOPS_TEST_AGE_DIR`) and fresh owned
+primary-GID protected-runner scratch. Select `test_native_encryption.py -k
+'management or storage_format_only'` for mixed Git/live provenance, absent live
+Git files, exact new-file tracking, absent initial scope, persisted-only ordinary
+Save, pending-new plaintext refusal, identity/policy/authority/index drift,
+inspection/finalization without replay, and real no-op ciphertext reuse. Existing
+native Save ownership, candidate, scope, index, transport and recovery tests are
+reused for the shared execution engine; select affected ones when that engine
+changes. Existing encryption provider, Apply recovery and containment tests retain
+their separate qualification boundary.
+
+Select `test_native_ui.py -k 'management or encryption or dirty_encrypted or
+rollback_restores'` plus the strict client native-control contour for immediate
+retained-row projection, status-only reconciliation, complete Encrypted lists,
+unknown-outcome recovery, explicit review purpose, lazy Help, and real CM6 discard
+preservation. Normal-App Shared MCP proof must use actual command HTTP and a
+local disposable Git remote/provider, inspect committed decrypted bytes, and
+cover slow/error checkbox geometry, review/Cancel/ack/final confirmation,
+light/dark desktop/narrow, aligned keys, and factual locks without Changes
+management notices. Fixture authentication stays outside production. No broad
+product-local suite or live HA operation is required by this contour.

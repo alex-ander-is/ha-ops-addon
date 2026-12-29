@@ -204,11 +204,12 @@ def test_recursive_future_reinclude_prefix_and_unsafe_entries(scope):
         'homeassistant/a/secrets.yaml', 'homeassistant/a/link', 'homeassistant/a/pipe'}
 
 
-def test_missing_configured_folder_and_file_are_incomplete(scope):
+def test_missing_configured_path_is_incomplete_but_exact_regular_file_is_valid(scope):
     result = scope.inventory(Selection(include=('homeassistant/missing', 'homeassistant/a/config.yaml')))
-    assert not result.complete and not result.paths
-    assert {i.path for i in result.issues} == {
-        'homeassistant/missing', 'homeassistant/a/config.yaml'}
+    assert not result.complete and result.paths == ('homeassistant/a/config.yaml',)
+    assert {i.path for i in result.issues} == {'homeassistant/missing'}
+    exact = scope.inventory(Selection(include=('homeassistant/a/config.yaml',)))
+    assert exact.complete and exact.paths == ('homeassistant/a/config.yaml',)
 
 
 @pytest.mark.parametrize('error', [PermissionError('denied'), FileNotFoundError('vanished')])

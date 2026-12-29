@@ -202,7 +202,7 @@ for HA Ops rendering under the global verification policy.
 
 For every future new or touched HA Ops section needing more than one short line
 of explanation, include section Help in its feature intent and acceptance criteria.
-Use an accessible header control with the bundled `mdi:comment-question-outline`
+Use an accessible header control with the bundled `mdi:message-question`
 icon, a meaningful accessible name, keyboard operation and expanded-state feedback.
 Fetch that section's same-App documentation only when Help is explicitly expanded;
 never embed long Help content in the initial bundle, page or hidden DOM. Provide
@@ -210,7 +210,11 @@ accessible loading feedback, a local error and Retry. Documentation contains no
 keys or private data; this does not imply a public documentation site.
 Indent expanded content consistently with the section text and use Title Case
 headings. Essential one-line status, safety warnings and destructive confirmation
-text stay visible without expanding Help. This rule governs future feature work;
+text stay visible without expanding Help. Write every Help reference to a button
+name in square brackets, using its current exact visible label (for example
+`[Apply Encryption]` or `[Create Key]`). Keep explanations concise and deduplicated;
+button descriptions belong in lazy Help rather than repeated section paragraphs.
+This rule governs future feature work;
 it does not itself implement Help or retrofit existing sections.
 
 ## App-wide button appearance

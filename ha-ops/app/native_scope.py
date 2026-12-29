@@ -194,16 +194,18 @@ class NativeScope:
         except OSError as error:
             raise InvalidSelection('Unable to confirm selection safely') from error
 
-    def inventory(self, selection, max_entries=10000):
+    def inventory(self, selection, max_entries=10000, *, known_files=()):
         """Enumerate live metadata only; never open file contents or invoke Git."""
         if not isinstance(selection, Selection):
             raise InvalidSelection('Selection required')
         if not selection.include:
             return LiveCandidates(())
         includes = tuple(os.fsencode(p) for p in selection.include)
-        rules = set(includes + tuple(os.fsencode(p) for p in selection.exclude))
+        # The caller may supply immutable Git regular-file identities for
+        # deleted exact rules. Inventory itself still performs no Git/content I/O.
+        known_files = {path_bytes(path) for path in known_files}
         pending = sorted(set(p.split(b'/')[0] for p in includes), reverse=True)
-        paths, issues, seen_folders = [], [], set()
+        paths, issues, seen_paths = [], [], set()
         observed_entries = 0
 
         def relevant(path):
@@ -216,7 +218,7 @@ class NativeScope:
             path = pending.pop()
             try:
                 with directory_at(self.worktree_root, path) as fd:
-                    seen_folders.add(path)
+                    seen_paths.add(path)
                     names = os.listdir(fd)
                     observed_entries += len(names)
                     if observed_entries > max_entries:
@@ -242,9 +244,8 @@ class NativeScope:
                             if stat.S_ISDIR(info.st_mode):
                                 pending.append(child)
                             elif stat.S_ISREG(info.st_mode):
-                                if child in rules:
-                                    issue(child, 'Configured folder is not a directory')
-                                elif selection.selected(child):
+                                seen_paths.add(child)
+                                if selection.selected(child):
                                     paths.append(child)
                             else:
                                 issue(child, 'Unsupported symlink or special entry')
@@ -253,7 +254,7 @@ class NativeScope:
             except OSError as error:
                 issue(path, 'Unavailable or unsafe directory: ' + str(error))
         for path in includes:
-            if path not in seen_folders and not any(os.fsencode(i.path) == path for i in issues):
-                issue(path, 'Configured folder unavailable')
+            if path not in seen_paths and path not in known_files and not any(os.fsencode(i.path) == path for i in issues):
+                issue(path, 'Configured path unavailable')
         return LiveCandidates(tuple(os.fsdecode(p) for p in sorted(paths)),
                               tuple(sorted(issues, key=lambda i: (os.fsencode(i.path), i.reason))))

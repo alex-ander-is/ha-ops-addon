@@ -422,9 +422,32 @@ class NativeWorkflow:
         if set(payload) != {'include', 'exclude'}:
             raise ValueError('Only include and exclude folder lists are accepted')
         selection = Selection(payload['include'], payload['exclude'])
+        missing = []
         for path in selection.include + selection.exclude:
-            if self.paths.validate_live_path(path).kind != 'directory':
-                raise InvalidPath('Select actual directories')
+            try:
+                entry = self.paths.validate_live_path(path, allow_missing_leaf=True)
+            except InvalidPath:
+                # A missing parent can be a legitimate tracked deletion; a
+                # symlink or special ancestor must still fail closed.
+                if _observe(self.git.root, path_bytes(path))[1]:
+                    raise
+                entry = None
+            if entry is not None and entry.kind == 'directory':
+                continue
+            minimum = 2 if path.startswith('homeassistant/') else 3
+            if len(path.split('/')) < minimum:
+                raise InvalidPath('Select actual managed directories or regular files')
+            if entry is not None and entry.kind == 'file':
+                continue
+            missing.append(path_bytes(path))
+        if missing:
+            prepared = self._prepared()
+            if not prepared or self.git.remote_commit(prepared['branch']) != prepared['source']:
+                raise InvalidPath('Missing paths require a prepared tracked regular Git file')
+            self._verify_index(prepared)
+            tree = self._tree(prepared['source'])
+            if any(tree.get(path, (None,))[0] not in (b'100644', b'100755') for path in missing):
+                raise InvalidPath('Missing paths require a tracked regular Git file')
         self.scope.confirm(selection)
         return self.snapshot()
 
@@ -604,7 +627,8 @@ class NativeWorkflow:
             raise GitFailure('Legacy addons layout is incompatible for selected addon_configs; resolve actual mount mapping explicitly')
         exact_filter = None if exact_paths is None else {path_bytes(path) for path in exact_paths}
         if exact_filter is None:
-            inventory = self.scope.inventory(selection, max_entries=10000)
+            inventory = self.scope.inventory(selection, max_entries=10000,
+                known_files=[path for path in selection.include if tree.get(path_bytes(path), (None,))[0] in (b'100644', b'100755')])
         else:
             candidates, issues = [], []
             for path in sorted(exact_filter):

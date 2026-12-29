@@ -1863,7 +1863,7 @@ def test_encryption_templates_full_ids_conditional_column_and_lazy_help():
  const id='a'.repeat(64);n.encryptionStatus={active:id,keys:{[id]:'age1pq1'+'q'.repeat(100)}};n.encryptionLoad='loaded';
  const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
  let template=n.encryptionTemplate(false),rendered=text(template);
- assert(rendered.includes(id));assert(rendered.includes('Used for New Commits'));assert(!rendered.includes('Historical decryption key'));assert(!rendered.includes('Load encryption keys'));assert(!rendered.includes('>Lock<'));
+ assert(rendered.includes(id));assert(rendered.includes('Selected Encryption Key'));assert(!rendered.includes('Historical decryption key'));assert(!rendered.includes('Load encryption keys'));assert(!rendered.includes('>Lock<'));
  assert(!rendered.includes('Lazy Documentation Canary'));assert.equal(n.encryptionHelpState,'idle');
  n.encryptionHelpOpen=true;n.encryptionHelpState='loading';assert(text(n.encryptionTemplate(false)).includes('Loading Help'));
  n.encryptionHelpState='error';assert(text(n.encryptionTemplate(false)).includes('Retry Help'));
@@ -2116,9 +2116,61 @@ def test_encryption_cards_keep_equal_headings_and_operational_ownership():
  assert(encryption);assert(sections.strings[1].includes('configuration-card tracked-structure-section'));
  assert(sections.strings[1].includes('<h2 id="tracked-structure-heading">Tracked Structure</h2>'));
  assert(encryption.strings[0].includes('<h2 id="encryption-heading">Encryption Keys</h2>'));
- assert(encryption.strings.join('').includes('Encrypting new versions does not remove plaintext'));
+ assert(encryption.strings.join('').includes('Encrypt and decrypt selected files.'));
  assert(!encryption.strings.join('').includes('Refresh Git Source'));
  assert(sections.strings.join('').includes('Refresh Git Source'));
  const draft=n.draft,selected=n.selectedFiles;n.encryptionHelpOpen=true;n.encryptionHelpState='loaded';n.encryptionHelpText='New Commits\n\nGuidance';n.structureTemplate(false);
  assert.equal(n.draft,draft);assert.equal(n.selectedFiles,selected);
+ """)
+
+
+def test_management_checkbox_keeps_rows_projects_immediately_and_recovers_locally():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});
+ n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';
+ const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:false};
+ n.treeBranches=new Map([['',{items:[{path:'homeassistant',kind:'directory'}],pages:1,size:1}],['homeassistant',{items:[row],pages:1,size:1}]]);n.treeExpanded=new Set(['homeassistant']);
+ n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]};n.refreshTree=()=>{throw Error('Management must never refresh topology');};
+ const paths=()=>n.visibleTreeRows().map(row=>row.path);const originalPaths=paths(),expanded=n.treeExpanded;
+ let finish;const requests=[];n.encryptionRequest=(path)=>{requests.push(path);return path.endsWith('intention')?new Promise(resolve=>finish=resolve):Promise.resolve({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[{path:row.path,encrypted:false,intended_encrypt:true,encryption_pending:true}]}});};
+ const action=n.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.deepEqual(paths(),originalPaths);assert.equal(n.treeExpanded,expanded);
+ finish({response:{ok:true},value:{ok:true,path:row.path,pending:true}});await action;
+ assert.deepEqual(paths(),originalPaths);assert.equal(n.treeExpanded,expanded);assert.equal(n.encryptionStatus.files.length,1);assert.equal(n.encryptionOwner,null);
+ n.encryptionRequest=async()=>{throw Error('lost response');};await n.encryptionAction('intention',{path:row.path,enabled:false,confirmed:true});
+ assert.deepEqual(paths(),originalPaths);assert.equal(n.encryptionLoad,'loaded');assert(n.encryptionStatus.keys.key);assert.equal(n.encryptionIntentUncertain,true);assert(n.encryptionManagementError);assert.equal(n.encryptionError,'');
+ const prior=requests.length;n.encryptionRequest=async()=>{throw Error('must not replay effects');};await n.encryptionAction('intention',{path:row.path,enabled:false,confirmed:true});assert.equal(requests.length,prior);
+ n.encryptionRequest=async()=>({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]}});await n.encryptionAction('status');assert.equal(n.encryptionIntentUncertain,false);assert.equal(n.encryptionManagementError,'');assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);
+ """)
+
+
+def test_management_review_uses_explicit_purpose_and_complete_status_projection():
+    _diff_row_js(r"""
+ global.mdiFileLockOutline='closed';global.mdiFileLockOpenOutline='open';
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ n.encryptionStatus={source:'fixed',files:[{path:'homeassistant/collapsed.yaml',encrypted:true,intended_encrypt:true,encryption_pending:false},{path:'homeassistant/new.yaml',encrypted:false,intended_encrypt:true,encryption_pending:true}]};
+ let call;n.runCommand=async(command,payload)=>{call={command,payload};return {native_result:{purpose:'encryption',review_id:'owned',source:'fixed',files:[],subject:'Apply reviewed encryption'}};};
+ n.guardDiscard=(_descriptor,perform)=>perform();await n.reviewEncryption();assert.equal(call.command,'native_review_save');assert.equal(call.payload.purpose,'encryption');assert.deepEqual(call.payload.selected,['homeassistant/new.yaml']);assert.equal(n.saveReview.review_id,'owned');assert(n.saveReady());
+ const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
+ n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;global.columnBodyRenderer=()=>null;assert(text(n.structureTemplate(false)).includes('homeassistant/collapsed.yaml'));
+ for(const direction of ['apply','save']){
+  const patch={path:'homeassistant/a.yaml',encrypted:true,encryption_pending:true,intended_encrypt:false,kind:'modified',eligible:true,patch:'',metadata:{before:null,after:null}};
+  n.result={intent:direction,patches:[patch]};const rendered=text(n.fileRows());assert(!rendered.includes('Encryption change pending'));assert(!n.treeDetails(patch).includes('Encryption change pending'));
+ }
+ """)
+
+
+def test_management_single_dialog_parent_ack_and_context_guard():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ n.encryptionStatus={source:'fixed',files:[{path:'homeassistant/new.yaml',encryption_pending:true,intended_encrypt:true}]};n.guardDiscard=(_descriptor,perform)=>perform();
+ const review={purpose:'encryption',review_id:'owned',source:'fixed',branch:'main',subject:'Apply reviewed encryption',scope_changed:true,parent_required:true,parent_changes:[{path:'homeassistant',before:null,after:{uid:1,gid:1,mode:'0755'}}],files:[{path:'homeassistant/new.yaml',action:'Encrypt',key_id:'key',encryption_source:'Reviewed Home Assistant Snapshot',tracking_added:true}]};
+ let posts=0;n.runCommand=async(command)=>{if(command==='native_save')posts++;return {native_result:review};};
+ await n.reviewEncryption();assert(n.saveConfirmOpen);let context=n.saveConfirmation;assert(n.currentSaveConfirmation(context));
+ let templates=allTemplates(n.saveTemplate(false));let final=templates.find(t=>t.strings.some(part=>part.includes('slot="confirm-button"')));assert(final);assert.equal(valueAfter(final,'?disabled'),true);assert(!templates.some(t=>t.strings.join('').includes('Confirm Encryption Publication')));
+ await n.confirmSave(context,{type:'confirm'});assert.equal(posts,0);
+ n.openSaveConfirmation();n.setSaveAcknowledgement('parents',true);context=n.saveConfirmation;assert(n.currentSaveConfirmation(context));
+ templates=allTemplates(n.saveTemplate(false));final=templates.find(t=>t.strings.some(part=>part.includes('slot="confirm-button"')));assert.equal(valueAfter(final,'?disabled'),false);
+ review.files[0].key_id='other';assert.equal(n.currentSaveConfirmation(context),false);await n.confirmSave(context,{type:'confirm'});assert.equal(posts,0);
  """)
