@@ -1,5 +1,11 @@
 # 2026-12-29
 
+- 21. [TODO] Add contextual encryption Help and separate configuration cards for 3.3.1
+  - Approved addition to task 19: native Vaadin Popover anchored to the Encryption Keys Help button, distinct framed surface, structured lazy documentation, responsive reading, keyboard/focus behavior and all explicit close paths.
+  - Separate Encryption Keys and Tracked Structure into sibling cards with equal-level headings, their own controls and a visible gap; keep source/tree selection behavior and encryption safety/state unchanged.
+  - Plan and acceptance: [Planned 3.3.1 encryption Help and layout](docs/planned-3.3.1-encryption-help-layout.md), including accepted decisions, the bounded Popover dependency addition, state invariants, normal-App proof and a self-contained handoff.
+  - Boundary: approved product contract and planning handoff only. Implementation has not started; this entry creates no version/tag/release or live installation. The user selected target 3.3.1; broad dependency/toolchain task 18 remains deferred, and History task 20 stays separate.
+
 - 20. [TODO] Redesign Git History and historical Restore for a future version
   - Keep History browsing and Restore initiation hidden until this separate redesign is implemented, reviewed and user-accepted; retain existing Changes/direct operation recovery. Version number is TBD.
   - Plan and acceptance: [Git History redesign](docs/planned-git-history-redesign.md), including fresh-result viewport handling, native hierarchical file preview, distinct Commit Changes and current-HA Restore intention, dedicated reviewed Restore Commit and explicit open questions.
