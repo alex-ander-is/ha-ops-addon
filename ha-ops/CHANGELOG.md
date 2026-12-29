@@ -2,6 +2,12 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.2.1
+
+- Show concise Preview milestones in the UI and App logs.
+- Cover both HA to Git and Git to HA with result, elapsed time and a safe error category, without file contents, keys or raw command output.
+- Keep only the current Preview in the UI and emit at most four short system records per Preview, independent of file count. Reuse existing system logging without another log file.
+
 ## 3.2.0
 
 - Encrypt selected native files in Git with native age 1.4.0.
