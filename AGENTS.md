@@ -6,6 +6,57 @@ HA Ops-specific commands and product constraints.
 
 HA Ops task backlog: `./Backlog.md`.
 
+## Dependency and toolchain updates before task intent
+
+Standing user instruction: every new HA Ops feature, ticket, fix or maintenance
+task that may result in a commit starts with dependency and toolchain currency
+and security checks **before presenting its implementation intent**. This also
+applies to tests, release tooling and agent instructions. Do not treat a working
+local executable, an existing pin or green historical CI as evidence that its
+version is still supported or free of relevant known vulnerabilities.
+
+- Inventory all versioned inputs used by HA Ops: production and development
+  runtimes, Node and Python, direct and transitive npm/pip/APK dependencies,
+  container base images and digests, bundled executables, test/build tools,
+  GitHub Actions and the local virtualization/container toolchain. Distinguish
+  installed, declared, locked and CI versions. Check official supported-release
+  policies, current stable/LTS releases, relevant advisories and compatibility
+  requirements; record source URLs, check time and unavailable evidence in the
+  existing task evidence. Prefer an appropriate supported release over the
+  numerically highest release; EOL versions need explicit resolution.
+- The user authorizes routine compatible updates in the isolated HA Ops project
+  environment as task preparation, subject to managed tool approvals. Update
+  declarations and resolved locks/digests together, verify affected behavior on
+  the target platforms, and deliver this preparation separately before proposing
+  the feature intent. Account for all inventoried versions: updated, already
+  current/supported, or explicitly deferred. Never silently omit transitive,
+  development or CI dependencies merely because the App starts.
+- An update that needs code adaptation, dependency replacement, a changed
+  support/security contract, substantial platform requalification, downtime,
+  destructive migration, or a change to shared host tooling is a blocker for
+  dependent feature work. The architect first prepares an upgrade plan covering
+  required changes and order, compatibility, verification and rollback, effort,
+  and the concrete risks/mitigations of postponing it. Explain why resolving the
+  upgrade first is recommended. The user chooses upgrade now or defer; do not
+  install first, infer deferral from silence, or bury the decision in the feature
+  intent. Record a deferral's exact versions/scope, accepted risks and revisit
+  condition before continuing the dependent task.
+- Keep project tools isolated and make local and CI version selection explicit.
+  Do not upgrade the Mac's shared Homebrew environment or unrelated projects
+  automatically. A Node check must cover the selected supported major and real
+  Linux where platform behavior matters, rather than only testing that whatever
+  `node` happens to be on PATH can execute JavaScript.
+- This preparation does not authorize an App version bump, release/tag, live HA
+  update, restart, installation or Apply. HA compatibility preflight and its
+  separate live-system approval boundaries still apply. Preserve the existing
+  provider/format and platform qualification contracts until an approved
+  upgrade deliberately changes them.
+- Run this gate at task intake, not recursively for each commit or audit stage
+  within already accepted work. Reuse its recorded evidence while applicable;
+  recheck affected decisions when dependency inputs, support status or relevant
+  security evidence changes. No feature intent is ready while a required update
+  decision or verification remains unresolved.
+
 ## Approved 2.6.4 to 3.0.0 transition
 
 The user approved this transition contract on November 22, 2026. It supersedes
