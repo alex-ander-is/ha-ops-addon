@@ -2,6 +2,16 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.3.0
+
+- Validate encryption keys and protect unsaved encrypted Results.
+- Validate encryption keys before saving them, with Create and Custom flows, paste or file input, precise errors, and automatic key-store status.
+- Show full key identities and one persistent selection for new commits. Keep permissions and pending work when the effective key does not change, and provide accessible Encryption Keys Help.
+- Ask before discarding edited decrypted Results when closing or switching files. Cancel and Escape preserve the current text, selection, and native Undo/Redo; confirmed discard clears the affected plaintext.
+- Hide Encrypt controls until a usable key is available, retain encrypted-storage icons, and align Encryption Keys content and actions.
+- Temporarily hide Git History while its separate UX redesign is pending.
+- Keep existing dependency and runtime versions; the separately planned dependency maintenance remains deferred.
+
 ## 3.2.1
 
 - Show concise Preview milestones in the UI and App logs.
