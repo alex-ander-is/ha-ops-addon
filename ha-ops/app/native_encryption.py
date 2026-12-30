@@ -522,6 +522,7 @@ class Encryption:
         self.store = store or KeyStore(workflow.data.parent)
         self.generation = 0
         self.pending = {}
+        self.plaintext_ack = {}
         self.session_epochs = {}
         self.probes = {}
         self.validated_recipients = set()
@@ -630,6 +631,7 @@ class Encryption:
     def expire_view(self, session):
         self.session_epochs[session] = self.session_epochs.get(session, 0) + 1
         self.pending.pop(session, None)
+        self.plaintext_ack.pop(session,None)
         self.decrypted = {marker for marker in self.decrypted if marker[0] != session}
         self.workflow.display_previews.clear()
         self.workflow.save.clear_review()
@@ -650,14 +652,26 @@ class Encryption:
                 return dict(format='age-v1', recipient=catalog['keys'][active], key_id=active)
         return current
 
+    def plaintext_allowed(self, commit, path):
+        if path!='homeassistant/.storage/core.config_entries': return False
+        self.fresh()
+        marker=(commit,path,self.generation,self.session_epochs.get(self.session,0),self.workflow.scope.load().encode())
+        return self.plaintext_ack.get(self.session)==marker and self.workflow.scope.load().selected(path)
+
     def intention(self, commit, path, enabled, confirmed=False):
         self.require()
         path = encryptable_path(path).decode('utf8', 'strict')
         if type(enabled) is not bool or type(confirmed) is not bool:
             raise EncryptionFailure('Exact file encryption intention required')
         current = self.policy(commit).files.get(path)
-        if enabled:
+        if enabled or path=='homeassistant/.storage/core.config_entries':
             self.workflow.require_encryption_eligible(commit, [path])
+        if not enabled and current is None and path=='homeassistant/.storage/core.config_entries':
+            if not confirmed: raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit')
+            self.fresh()
+            self.plaintext_ack[self.session]=(commit,path,self.generation,self.session_epochs.get(self.session,0),self.workflow.scope.load().encode())
+        elif enabled:
+            self.plaintext_ack.pop(self.session,None)
         if not enabled and current is not None and not confirmed:
             raise EncryptionFailure('Confirm storing this file without encryption')
         entry = None
@@ -676,7 +690,7 @@ class Encryption:
         self.workflow.save.clear_review()
         self.workflow.apply.clear_review()
         self.workflow.display_previews.clear()
-        return dict(path=path, encrypt=enabled, pending=path in pending)
+        return dict(path=path, encrypt=enabled, pending=path in pending,plaintext_acknowledged=not enabled and current is None and path=='homeassistant/.storage/core.config_entries')
 
     def management(self, commit, tree=None):
         """Complete bounded authenticated policy projection, independent of tree pages."""
@@ -693,8 +707,9 @@ class Encryption:
             entry = current.files.get(path)
             desired = pending.get(path) if path in pending else (dict(format='age-v1', recipient=catalog['keys'][active], key_id=active) if entry is not None and active is not None and active != entry['key_id'] else entry)
             oid = tree.get(path_bytes(path), (None, None))[1]
-            rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=desired is not None,
-                             encryption_pending=entry != desired,
+            selected=self.workflow.scope.load().selected(path)
+            rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=selected and desired is not None,
+                             encryption_pending=selected and entry != desired,
                              decrypted=(self.session, commit, path, oid, self.generation) in self.decrypted))
         eligibility = self.workflow.encryption_eligibility(commit, paths, tree)
         for row in rows:
@@ -745,6 +760,7 @@ class Encryption:
         desired = self.intended(commit, path, tree) if management else self.policy(commit, tree).files.get(path)
         previous = self.policy(commit, tree).files.get(path)
         if desired is None:
+            if previous is None and path=='homeassistant/.storage/core.config_entries' and not management and self.plaintext_allowed(commit,path): return raw
             if previous is not None or path == 'homeassistant/.storage/core.config_entries':
                 self.require()
                 if not management or path not in self.pending.get(self.session, {}):

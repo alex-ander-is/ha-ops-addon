@@ -226,7 +226,7 @@ Use `test_native_workflow.py -k 'tree or folder_reads_observe_startup_fence'` fo
 ordinary index/source separation, protected metadata without live-content opens,
 literal UTF-8/pathspec names, unavailable versus valid empty index, immutable
 index/live readback and one root-refresh Supervisor inventory. `test_native_ui.py`
-checks folder-only rules, read-only actual-index file boxes, explicit continuation,
+checks folder bulk rules, exact file overrides and separate actual-index details, explicit continuation,
 page shape/retry/deduplication, obsolete reads, multi-branch refresh, retained
 loaded extent/draft, focus restoration through Vaadin shadow roots, and exact
 App slug/name collisions. These synthetic/production-method checks do not qualify

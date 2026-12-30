@@ -54,10 +54,10 @@ async (page) => {
     check(/^[0-9.]+ (?:B|KB|MB|GB)$/.test(await size('homeassistant/.storage/core.config').innerText()), 'Ordinary file size renders with chosen units');
     const eligible = track('homeassistant/.storage/core.config');
     const protectedBox = track('homeassistant/.storage/auth');
-    check(await eligible.evaluate(el => el.checked && !el.indeterminate && el.disabled), 'Indexed file reports actual tracking and stays read-only');
-    check(await protectedBox.evaluate(el => el.checked && el.disabled), 'Protected indexed file reports actual tracking');
+    check(await eligible.evaluate(el => el.checked && !el.indeterminate && !el.disabled), 'Eligible file follows selected folder and allows exact exceptions');
+    check(await protectedBox.evaluate(el => !el.checked && el.disabled), 'Protected file cannot enter desired tracking even when indexed');
     await track('homeassistant').locator('input').press('Space');
-    check(await eligible.evaluate(el => el.checked) && await protectedBox.evaluate(el => el.checked), 'Folder selection leaves file tracking unchanged');
+    check(await eligible.evaluate(el => !el.checked) && await protectedBox.evaluate(el => !el.checked), 'Folder bulk updates eligible desired tracking while protected file remains excluded');
     await track('homeassistant').locator('input').press('Space');
     check((await details('homeassistant/.storage/auth').innerText()).includes('Excluded by policy · Known storage credentials'), 'Storage policy explanation');
     check((await details('homeassistant/.storage/auth').innerText()).includes('In Git index'), 'Actual index diagnostic remains separate from policy');

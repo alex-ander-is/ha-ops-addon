@@ -2058,6 +2058,7 @@ def test_tracking_and_unencrypt_checkbox_rollback_precedes_discard_decision():
  const changes=new HaOpsNativePreview();changes.connection='http';changes.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true}]};changes.openFiles=new Set([A]);changes.selectedFiles=new Set([A]);const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# dirty\n'},userEvent:'input.type'}));let nodes=[{snapshot:{path:A,identity:'A1'},session,remove(){nodes=[];}}];changes.renderRoot={querySelectorAll:()=>nodes};
  const structure=new HaOpsNativePreview();structure.connection='http';structure.blocked=false;structure.dispatchEvent=()=>{};structure.renderRoot={querySelectorAll:()=>[]};structure.guardDiscard=(descriptor,perform,valid)=>changes.requestVoluntaryDiscard(descriptor,null,perform,valid);structure.encryptionLoad='loaded';structure.encryptionStatus={active:'A',keys:{A:recipient}};let sends=0;global.fetch=async()=>{sends++;return jsonResponse({ok:true,active:'A',keys:{A:recipient}});};structure.refreshTree=async()=>{};
  const draft=structure.draft,folder={kind:'directory',path:'homeassistant',name:'homeassistant',eligible:true,selectable:true};const tracking=eventHandler(structure.treeCheckbox(folder,false),'change'),trackInput={checked:true,indeterminate:false};tracking({target:trackInput});assert.equal(trackInput.checked,false);assert.equal(structure.draft,draft);assert(changes.discardConfirmation);changes.cancelDiscardConfirmation();await new Promise(resolve=>setImmediate(resolve));assert.equal(structure.draft,draft);assert.equal(sends,0);
+ structure.config={confirmed:true,selection:{include:['homeassistant'],exclude:[]}};structure.draft={include:['homeassistant'],exclude:[]};
  const row={kind:'file',path:A,name:'A',eligible:true,intended_encrypt:true},toggle=eventHandler(structure.encryptionCheckbox(row,false),'change'),input={checked:false};toggle({target:input});assert.equal(input.checked,true);const first=structure.encryptionConfirm;assert(first);const cancelled=structure.confirmUnencrypt(first);assert.equal(structure.encryptionConfirm,null);assert(changes.discardConfirmation);assert.equal(sends,0);changes.cancelDiscardConfirmation();await cancelled;assert(changes.nativeEditor(A));assert(changes.selectedFiles.has(A));
  input.checked=false;toggle({target:input});const second=structure.encryptionConfirm;structure.cancelUnencrypt(first);assert.equal(structure.encryptionConfirm,second);const confirmed=structure.confirmUnencrypt(second);changes.confirmDiscardTransition(changes.discardConfirmation);await confirmed;assert.equal(sends,2);assert(!changes.selectedFiles.has(A));assert(!changes.nativeEditor(A));structure.confirmUnencrypt(second);assert.equal(sends,2);
  """
@@ -2091,6 +2092,7 @@ def test_encrypt_rollback_restores_distinct_host_for_enable_and_unencrypt():
   const changes=new HaOpsNativePreview();changes.connection='http';changes.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true}]};changes.openFiles=new Set([A]);changes.selectedFiles=new Set([A]);const session=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'a: live\n',G:'a: git\n'},'ha-to-git');session.update(session.state.update({changes:{from:0,insert:'# dirty\n'},userEvent:'input.type'}));let nodes=[{snapshot:{path:A,identity:'A1'},session,remove(){nodes=[];}}];changes.renderRoot={querySelectorAll:()=>nodes};
   const n=new HaOpsNativePreview();n.connection='http';n.blocked=false;n.dispatchEvent=()=>{};n.renderRoot={querySelectorAll:()=>[]};n.guardDiscard=(descriptor,perform,valid)=>changes.requestVoluntaryDiscard(descriptor,null,perform,valid);n.encryptionLoad='loaded';n.encryptionStatus={active:'A',keys:{A:recipient}};n.refreshTree=async()=>{};let effects=[];global.fetch=async(url,options={})=>{if(options.method==='POST')effects.push(JSON.parse(options.body));return jsonResponse({ok:true,active:'A',keys:{A:recipient}});};
   const attrs=new Set(),host={indeterminate:false,set checked(value){this.value=value;if(value)attrs.add('checked');else attrs.delete('checked');},get checked(){return this.value;}},input={checked:!initial,indeterminate:false};host.checked=!initial;
+  n.config={confirmed:true,selection:{include:['homeassistant'],exclude:[]}};n.draft={include:['homeassistant'],exclude:[]};
   const row={kind:'file',path:P,name:'configuration.yaml',eligible:true,intended_encrypt:initial},handler=eventHandler(n.encryptionCheckbox(row,false),'change');
   handler({target:input,currentTarget:host});assert.equal(host.checked,initial);assert.equal(attrs.has('checked'),initial);assert.equal(input.checked,initial);assert.equal(row.intended_encrypt,initial);assert.equal(effects.length,0);
   if(initial){n.cancelUnencrypt(n.encryptionConfirm);assert.equal(changes.discardConfirmation,null);input.checked=false;host.checked=false;handler({target:input,currentTarget:host});n.confirmUnencrypt(n.encryptionConfirm);}
@@ -2219,6 +2221,7 @@ def test_policy_encrypt_disabled_reason_is_separate_and_warning_is_owned():
  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
  n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},files:[{path:'homeassistant/a.yaml',encryption_pending:true,intended_encrypt:true,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'}]};
  const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,selectable:false,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'};
+ n.config={...n.config,confirmed:true,selection:{include:['homeassistant'],exclude:[]}};
  const rendered=n.encryptionCheckbox(row,false);assert.equal(valueAfter(rendered,'?disabled'),true);assert.equal(valueAfter(rendered,'tabindex'),'0');assert(rendered.values.includes('Ignored by .gitignore'));assert(n.treeDetails(row).includes('Ignored by .gitignore'));
  assert.equal(row.eligible,true);assert.equal(row.selectable,false);
  n.guardDiscard=(_d,perform)=>perform();let reject;n.runCommand=()=>new Promise((_r,fail)=>reject=fail);const pending=n.reviewEncryption();
@@ -2344,4 +2347,70 @@ def test_typed_ignored_refusal_retains_exact_verified_origin_and_combined_copy()
  n.applyEncryptionRefusal({phase:'pre_effect',code:'ignored',path:old.path,reason:'PRIVATE arbitrary .gitignore suffix',ignore_source:'gitignore'});
  const row=n.treeBranches.get('homeassistant').items[0];assert.equal(row.ignored,false);assert.equal(row.ignore_source,null);
  assert(!n.treeDetails(row).includes('disabled by .gitignore'));
+ """)
+
+
+def test_actionable_exact_tracking_folder_bulk_exceptions_capability_and_encrypt_subset():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,config:{exact_file_selection:true,confirmed:true,selection:{include:[],exclude:[]}},draft:{include:[],exclude:[]}});
+ n.guardDiscard=(_d,perform)=>perform();
+ const file={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,tracking_eligible:true,tracked:false};
+ let box=n.treeCheckbox(file,false);assert.equal(valueAfter(box,'.checked'),false);assert.equal(valueAfter(box,'?disabled'),false);
+ const input={checked:true,indeterminate:false};eventHandler(box,'change')({target:input,currentTarget:input});assert.equal(input.checked,false);
+ assert.deepEqual(n.draft.file_include,[file.path]);assert.equal(n.fileSelected(file.path),true);assert.equal(n.confirmedTrack(file.path),false);
+ n.toggleFolder('homeassistant',true);assert.deepEqual(n.draft.file_include,[]);assert.deepEqual(n.draft.file_exclude,[]);
+ n.toggleTrackingFile(file.path,false);assert.deepEqual(n.draft.file_exclude,[file.path]);assert(n.folderState('homeassistant').indeterminate);
+ n.toggleTrackingFile('homeassistant/unloaded/only.yaml',true);assert(n.fileSelected('homeassistant/unloaded/only.yaml'));
+ n.toggleFolder('homeassistant',false);assert.deepEqual(n.draft.file_exclude,[]);assert(!n.fileSelected('homeassistant/unloaded/only.yaml'));
+ const ignored={...file,tracking_eligible:false,encryption_eligible:false,encryption_code:'ignored'};assert.equal(valueAfter(n.treeCheckbox(ignored,false),'?disabled'),true);
+ n.draft={include:['homeassistant'],exclude:[]};assert.equal(valueAfter(n.treeCheckbox(ignored,false),'.checked'),false);
+ assert.equal(valueAfter(n.treeCheckbox({...file,eligible:false,tracked:true},false),'?disabled'),true);
+ n.config={confirmed:true,selection:{include:[],exclude:[]}};assert.equal(valueAfter(n.treeCheckbox(file,false),'?disabled'),true);
+ n.config={exact_file_selection:true,confirmed:true,selection:{include:[],exclude:[],file_include:[file.path],file_exclude:[]}};n.draft=structuredClone(n.config.selection);n.dirty=false;
+ n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)}};
+ assert.equal(valueAfter(n.encryptionCheckbox(file,false),'?disabled'),false);
+ n.draft={include:[],exclude:[],file_include:[],file_exclude:[]};n.dirty=true;
+ assert.equal(valueAfter(n.encryptionCheckbox(file,false),'?disabled'),true);
+ """)
+
+
+def test_ignored_tracking_stays_blocked_after_bulk_and_fresh_encryption_status():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,config:{source:'fixed',exact_file_selection:true,confirmed:true,selection:{include:[],exclude:[]}},draft:{include:[],exclude:[]}});
+ n.guardDiscard=(_d,perform)=>perform();
+ const ignored={path:'homeassistant/a.tmp',name:'a.tmp',kind:'file',eligible:true,tracking_eligible:true,tracked:false};
+ n.treeBranches=new Map([['homeassistant',{items:[ignored]}]]);
+ n.syncEncryptionRows([{path:ignored.path,encryption_eligible:false,encryption_code:'ignored',encryption_reason:'Ignored by .gitignore',ignored:true,ignore_source:'gitignore'}],'fixed');
+ n.toggleFolder('homeassistant',true);n.toggleTrackingFile('homeassistant/another.yaml',false);
+ const row=n.treeBranches.get('homeassistant').items[0],box=n.treeCheckbox(row,false);
+ assert.equal(row.tracking_eligible,false);assert.equal(valueAfter(box,'.checked'),false);assert.equal(valueAfter(box,'?disabled'),true);
+ assert(!n.treeDetails(row).includes('Pending addition'));
+ assert.equal(valueAfter(n.treeCheckbox({...row,tracked:true,tracking_eligible:true},false),'?disabled'),false);
+ """)
+
+
+def test_failed_tree_refresh_revokes_enable_but_preserves_desired_track_off():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,config:{source:'fixed',exact_file_selection:true,confirmed:true},draft:{include:[],exclude:[]}});
+ n.guardDiscard=(_d,perform)=>perform();
+ const fresh={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,tracking_eligible:true,tracked:false,encryption_eligible:true,encryption_code:''};
+ const check=(row,checked,disabled)=>{const box=n.treeCheckbox(row,false);assert.equal(valueAfter(box,'.checked'),checked);assert.equal(valueAfter(box,'?disabled'),disabled);return box;};
+ const stale=n.staleTreeRow(fresh);assert.equal(stale.tracking_eligible,false);assert.equal(stale.tracked,null);check(stale,false,true);
+ let event={checked:true,indeterminate:false};eventHandler(check(stale,false,true),'change')({target:event,currentTarget:event});assert.equal(event.checked,false);assert(!n.fileSelected(fresh.path));
+ n.draft={include:['homeassistant'],exclude:[]};n.config.selection=structuredClone(n.draft);n.dirty=false;
+ check(stale,true,false);
+ event={checked:false,indeterminate:false};eventHandler(check(stale,true,false),'change')({target:event,currentTarget:event});assert.equal(event.checked,true);assert.equal(n.fileSelected(fresh.path),false);assert.deepEqual(n.draft.file_exclude,[fresh.path]);
+ for(const code of ['unavailable','source_changed','policy_changed','policy_missing','budget','malformed','policy_race','policy_unreadable','git_failed']){
+   n.draft={include:['homeassistant'],exclude:[]};check({...fresh,tracked:null,tracking_eligible:false,encryption_eligible:false,encryption_code:code},true,false);
+ }
+ n.draft={include:['homeassistant'],exclude:[]};
+ const ignored={...fresh,tracked:false,tracking_eligible:false,encryption_eligible:false,encryption_code:'ignored'};
+ check(ignored,false,true);check(n.staleTreeRow(ignored),false,true);
+ check({...ignored,tracked:true},false,true); // Ordinary staging is never ignore admission.
+ check({...fresh,eligible:false,tracking_eligible:false,tracked:true,encryption_code:'unsafe'},false,true);
+ n.treeBranches=new Map([['homeassistant',{items:[n.staleTreeRow(fresh)]}]]);
+ n.syncEncryptionRows([{path:fresh.path,encryption_eligible:false,encryption_code:'ignored',encryption_reason:'Ignored by .gitignore'}],'fixed');
+ check(n.treeBranches.get('homeassistant').items[0],false,true);
+ n.syncEncryptionRows([{path:fresh.path,encryption_eligible:true,encryption_code:'',encryption_reason:''}],'fixed');
+ check(n.treeBranches.get('homeassistant').items[0],true,false);
  """)

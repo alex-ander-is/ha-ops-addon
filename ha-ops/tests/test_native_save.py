@@ -1332,3 +1332,37 @@ def test_mixed_no_create_save_omits_file_parent_and_manifest(save_fixture):
     manifest = Manifest.parse(git(remote, 'show', tip(remote) + ':.ha-ops/permissions.json'))
     assert all(not row.path.startswith(b'homeassistant/.vscode') for row in manifest.entries)
     assert (root / skipped).read_text() == '{"do_not_copy": true}\n'
+
+
+def test_exact_file_track_plaintext_checkpoint_and_folder_exception(save_fixture):
+    from native_scope import NativeScope, Selection
+    ctx,w,root,remote=save_fixture
+    path='homeassistant/new.yaml';before=fingerprint(root);index=w._index();old=tip(remote)
+    w.confirm(dict(include=[],exclude=[],file_include=[path],file_exclude=[]))
+    assert w._index()==index and tip(remote)==old and fingerprint(root)==before
+    preview=w.preview(ctx.load_options())
+    assert [row['path'] for row in preview['patches']]==[path]
+    result=review(ctx,[path]);assert save(ctx,result)['ok']
+    commit=tip(remote)
+    assert git(remote,'show',commit+':'+path)==b'added\n'
+    assert NativeScope(w.data,root).load().file_include==(path,)
+    assert Selection.parse(git(remote,'show',commit+':.ha-ops/selection.json')).file_include==(path,)
+    assert fingerprint(root)==before
+    w.confirm(dict(include=['homeassistant'],exclude=['homeassistant/nested'],file_include=['homeassistant/nested/keep.tmp'],file_exclude=[path]))
+    scope=w.scope.load()
+    assert not scope.selected(path) and scope.selected('homeassistant/configuration.yaml')
+    assert scope.selected('homeassistant/nested/keep.tmp') and not scope.selected('homeassistant/nested/other.yaml')
+    result=review(ctx,['homeassistant/configuration.yaml','homeassistant/nested/keep.tmp']);assert path in result['exclusions'];assert save(ctx,result)['ok']
+    commit=tip(remote)
+    assert path.encode() not in git(remote,'ls-tree','-r','--name-only',commit).splitlines()
+    assert git(remote,'show',commit+':homeassistant/nested/keep.tmp')==(root/'homeassistant/nested/keep.tmp').read_bytes()
+    assert fingerprint(root)==before
+
+
+def test_exact_exclusion_owns_existing_source_file_without_legacy_scope(save_fixture):
+    ctx,w,root,remote=save_fixture
+    path='homeassistant/configuration.yaml';before=fingerprint(root)
+    w.confirm(dict(include=[],exclude=[],file_include=[],file_exclude=[path]))
+    result=review(ctx,[]);assert path in result['exclusions'];assert save(ctx,result)['ok']
+    assert path.encode() not in git(remote,'ls-tree','-r','--name-only',tip(remote)).splitlines()
+    assert fingerprint(root)==before

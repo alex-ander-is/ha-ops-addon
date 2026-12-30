@@ -262,3 +262,16 @@ def test_noncanonical_live_name_is_refused_without_scope_failure(scope, separato
     else:
         assert result.complete
         assert not result.issues
+
+
+def test_exact_file_v2_roundtrip_and_nonrecursive_inventory(scope):
+    selected=Selection(file_include=('homeassistant/a/config.yaml',),file_exclude=('homeassistant/a/other.yaml',))
+    assert Selection.parse(selected.encode())==selected
+    assert json.loads(selected.encode())['version']==2
+    assert scope.inventory(selected).paths==('homeassistant/a/config.yaml',)
+    assert not selected.selected('homeassistant/a/config.yaml/descendant')
+    path=Path(scope.worktree_root)/'homeassistant/a/config.yaml';path.unlink();path.mkdir();(path/'child').write_text('must not capture')
+    result=scope.inventory(selected)
+    assert not result.paths and result.issues[0].reason=='Exact file rule requires a regular file'
+    with pytest.raises(InvalidSelection):Selection(file_include=('homeassistant/a/config.yaml',)*2)
+    with pytest.raises(InvalidSelection):Selection(file_include=('homeassistant/a/config.yaml',),file_exclude=('homeassistant/a/config.yaml',))

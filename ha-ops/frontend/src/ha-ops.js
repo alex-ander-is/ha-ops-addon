@@ -987,7 +987,7 @@ class HaOpsNativePreview extends LitElement {
         const state=states.get(row.path) || (complete && row.kind==='file'?{}:null);
         if(!state)return row;
         return {...row,encrypted:Boolean(state.encrypted),decrypted:Boolean(state.decrypted),
-          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(Object.hasOwn(state,'encryption_eligible')?{encryption_eligible:state.encryption_eligible,encryption_reason:state.encryption_reason,encryption_code:state.encryption_code,ignored:state.ignored===true,ignore_source:state.ignored===true?state.ignore_source:null,ignore_code:state.ignore_code,ignore_reason:state.ignore_reason}:{})};
+          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(Object.hasOwn(state,'encryption_eligible')?{encryption_eligible:state.encryption_eligible,encryption_reason:state.encryption_reason,encryption_code:state.encryption_code,tracking_eligible:state.encryption_eligible,tracking_reason:state.encryption_reason,tracking_refused:['ignored','unsafe','kind'].includes(state.encryption_code),ignored:state.ignored===true,ignore_source:state.ignored===true?state.ignore_source:null,ignore_code:state.ignore_code,ignore_reason:state.ignore_reason}:{})};
       }),
     }]));
   }
@@ -1725,7 +1725,7 @@ class HaOpsNativePreview extends LitElement {
     return {...item, size_info:{bytes:null,status:'unavailable',reason:'Refresh required; previous size is stale'}};
   }
   staleTreeRow(item) {
-    return {...this.staleSizeRow(item), index:'Git index unavailable',tracked:null,ignored:null,ignore_source:null,ignore_code:null,ignore_reason:null,encryption_eligible:false,encryption_code:'unavailable',encryption_reason:'Refresh required; previous encryption eligibility is stale'};
+    return {...this.staleSizeRow(item), tracking_eligible:false,tracking_reason:'Refresh required; previous tracking eligibility is stale',tracking_refused:Boolean(item.tracking_refused || ['ignored','unsafe','kind'].includes(item.encryption_code)), index:'Git index unavailable',tracked:null,ignored:null,ignore_source:null,ignore_code:null,ignore_reason:null,encryption_eligible:false,encryption_code:'unavailable',encryption_reason:'Refresh required; previous encryption eligibility is stale'};
   }
   treeSize(row) {
     if (row.kind === 'continuation') return '';
@@ -1743,6 +1743,11 @@ class HaOpsNativePreview extends LitElement {
   treeDetails(row) {
     if (row.kind === 'continuation') return row.error || '';
     const details = [row.reason, row.index];
+    if(row.kind==='file' && this.config?.exact_file_selection && row.eligible){
+      const wanted=this.fileTrackSelected(row);
+      if(wanted && row.tracked===false)details.push('Pending addition to Git');
+      if(!wanted && row.tracked===true && (row.tracking_managed || (this.draft.file_exclude || []).includes(row.path)) && (this.dirty || this.config?.confirmed))details.push('Pending removal from Git after reviewed Commit');
+    }
     const ignored = row.ignored===true;
     const trackingDisabled = ignored && row.tracked===false;
     const encryptionDisabled = row.encryption_eligible===false && row.encryption_code==='ignored';
@@ -1779,16 +1784,36 @@ class HaOpsNativePreview extends LitElement {
     }
     return selected;
   }
+  fileSelected(path,draft=this.draft) {
+    if((draft.file_include || []).includes(path))return true;
+    if((draft.file_exclude || []).includes(path))return false;
+    return this.folderSelected(path,draft);
+  }
+  fileTrackSelected(row) {
+    if(!row.eligible || !this.fileSelected(row.path))return false;
+    if((this.draft.file_include || []).includes(row.path))return true;
+    // Unknown observation cannot erase desired selection or block Track-off.
+    // A definite refusal never becomes selected merely through folder bulk.
+    return !row.tracking_refused && !['ignored','unsafe','kind'].includes(row.encryption_code);
+  }
+  confirmedTrack(path) { return !this.dirty && this.config?.confirmed===true && this.fileSelected(path,this.config.selection || {include:[],exclude:[]}); }
+  toggleTrackingFile(path,checked,approved=false) {
+    if(!this.config?.exact_file_selection)return;
+    if(!approved){const state=this.discardStateIdentity();return this.guardVoluntaryAction({kind:'tracking',path,checked},()=>this.toggleTrackingFile(path,checked,true),()=>!this.pending && !this.blocked && state===this.discardStateIdentity());}
+    const draft={...this.draft,file_include:(this.draft.file_include || []).filter(rule=>rule!==path),file_exclude:(this.draft.file_exclude || []).filter(rule=>rule!==path)};
+    if(this.folderSelected(path,draft)!==checked)draft[checked?'file_include':'file_exclude'].push(path);
+    draft.file_include.sort();draft.file_exclude.sort();this.draft=draft;this.setDraftDirty(true);this.invalidateResult();
+  }
   folderState(path) {
     const checked = this.folderSelected(path);
-    const indeterminate = [...this.draft.include, ...this.draft.exclude]
-      .some(rule => rule.startsWith(path + '/') && this.folderSelected(rule) !== checked);
+    const indeterminate = [...this.draft.include, ...this.draft.exclude,...(this.draft.file_include || []),...(this.draft.file_exclude || [])]
+      .some(rule => rule.startsWith(path + '/') && this.fileSelected(rule) !== checked);
     return { checked, indeterminate };
   }
   toggleFolder(path, checked, approved=false) {
     if(!approved){const state=this.discardStateIdentity();return this.guardVoluntaryAction({kind:'tracking',path,checked},()=>this.toggleFolder(path,checked,true),()=>!this.pending && !this.blocked && state===this.discardStateIdentity());}
     const outside = rule => rule !== path && !rule.startsWith(path + '/');
-    const draft = {include:this.draft.include.filter(outside), exclude:this.draft.exclude.filter(outside)};
+    const draft = {include:this.draft.include.filter(outside), exclude:this.draft.exclude.filter(outside),...(this.config?.exact_file_selection?{file_include:(this.draft.file_include || []).filter(outside),file_exclude:(this.draft.file_exclude || []).filter(outside)}:{})};
     if (this.folderSelected(path, draft) !== checked) draft[checked ? 'include' : 'exclude'].push(path);
     draft.include.sort(); draft.exclude.sort();
     this.draft = draft; this.setDraftDirty(true); this.invalidateResult();
@@ -1799,7 +1824,7 @@ class HaOpsNativePreview extends LitElement {
     this.pending = true; this.invalidateResult(); this.error = ''; this.confirmOpen = false;
     const displayEpoch = this.displayEpoch;
     try {
-      const value = await this.runCommand(command, command === 'native_confirm_selection' ? {include:this.draft.include,exclude:this.draft.exclude} : payload);
+      const value = await this.runCommand(command, command === 'native_confirm_selection' ? {include:this.draft.include,exclude:this.draft.exclude,...(this.config?.exact_file_selection?{file_include:this.draft.file_include || [],file_exclude:this.draft.file_exclude || []}:{})} : payload);
       if (value?.native_result && command === 'native_preview' && displayEpoch === this.displayEpoch && ['connected','http'].includes(this.connection)) this.result = value.native_result;
       if (command === 'native_confirm_selection') this.setDraftDirty(false);
     } catch (error) { this.error = error.message; }
@@ -2365,16 +2390,17 @@ class HaOpsNativePreview extends LitElement {
   encryptionCheckbox(row, blocked) {
     if (row.kind!=='file') return nothing;
     const busy=blocked || this.blocked || this.pending || this.encryptionKeyBusy || this.treeRefreshing || Boolean(this.treeRead) || this.encryptionIntentUncertain;
-    const reason=row.encryption_eligible===false?row.encryption_reason || 'Encryption unavailable':!row.eligible?'File unavailable':!this.usableEncryptionKey()?'Select an eligible Encryption Key.':this.encryptionIntentUncertain?'Reload encryption status before continuing.':busy?'Another operation is in progress.':'';
+    const reason=!this.confirmedTrack(row.path)?'Select Track and Confirm Selection first.':row.encryption_eligible===false?row.encryption_reason || 'Encryption unavailable':!row.eligible?'File unavailable':!this.usableEncryptionKey()?'Select an eligible Encryption Key.':this.encryptionIntentUncertain?'Reload encryption status before continuing.':busy?'Another operation is in progress.':'';
     this.encryptionReasonIds ||= new Map();if(!this.encryptionReasonIds.has(row.path))this.encryptionReasonIds.set(row.path,`${this.diffRegionPrefix}-encryption-${this.encryptionReasonIds.size}`);
     const reasonId=this.encryptionReasonIds.get(row.path);
-    return html`<span class="encryption-checkbox-reason" role="group" tabindex=${reason && !busy?'0':'-1'} aria-label=${`Encrypt file ${row.name}${reason?': '+reason:''}`} aria-describedby=${reason?reasonId:nothing}
+    const plainChoice=row.path==='homeassistant/.storage/core.config_entries' && this.config?.credential_plaintext_available && this.confirmedTrack(row.path) && !row.encrypted;
+    return html`${plainChoice?html`<vaadin-button theme="secondary small" data-testid="credential-plaintext" ?disabled=${busy} @click=${()=>{this.encryptionConfirm={path:row.path,source:this.config?.source,auth:this.encryptionEpoch,status:JSON.stringify(this.encryptionStatus),plaintextOnly:true};}}>Allow Plaintext Commit</vaadin-button>`:nothing}<span class="encryption-checkbox-reason" role="group" tabindex=${reason && !busy?'0':'-1'} aria-label=${`Encrypt file ${row.name}${reason?': '+reason:''}`} aria-describedby=${reason?reasonId:nothing}
       ${typeof ref==='undefined'?nothing:ref(node=>{const popover=node?.querySelector('vaadin-popover');if(popover)popover.target=node;})}>
       <vaadin-checkbox aria-label=${`Encrypt file ${row.name}`} data-encrypt-path=${row.path}
-      .checked=${live(Boolean(row.intended_encrypt))} ?disabled=${Boolean(reason)} aria-describedby=${reason?reasonId:nothing}
+      .checked=${live(Boolean(row.intended_encrypt && this.fileSelected(row.path)))} ?disabled=${Boolean(reason)} aria-describedby=${reason?reasonId:nothing}
       @change=${event=>{
-        const current=Boolean(row.intended_encrypt),requested=this.rollbackApprovalCheckbox(event,{checked:current,indeterminate:false});
-        if(busy || row.encryption_eligible===false || !row.eligible || !this.usableEncryptionKey() || requested===current)return;
+        const current=Boolean(row.intended_encrypt && this.fileSelected(row.path)),requested=this.rollbackApprovalCheckbox(event,{checked:current,indeterminate:false});
+        if(busy || !this.confirmedTrack(row.path) || row.encryption_eligible===false || !row.eligible || !this.usableEncryptionKey() || requested===current)return;
         if(!requested)this.encryptionConfirm={path:row.path,source:this.config?.source,auth:this.encryptionEpoch,status:JSON.stringify(this.encryptionStatus)};
         else this.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});
       }}></vaadin-checkbox><vaadin-popover role="tooltip" class="encryption-reason-popover" position="top" .trigger=${reason?['hover','focus']:[]} .hoverDelay=${0} .focusDelay=${0} .autofocus=${false} .modal=${false}><span id=${reasonId}>${reason}</span></vaadin-popover></span>`;
@@ -2383,7 +2409,7 @@ class HaOpsNativePreview extends LitElement {
   confirmUnencrypt(context) {
     if(!context || context!==this.encryptionConfirm)return;
     this.encryptionConfirm=null;
-    if(context.source!==this.config?.source || context.auth!==this.encryptionEpoch || context.status!==JSON.stringify(this.encryptionStatus) || !this.usableEncryptionKey())return;
+    if(context.source!==this.config?.source || context.auth!==this.encryptionEpoch || context.status!==JSON.stringify(this.encryptionStatus) || (!context.plaintextOnly && !this.usableEncryptionKey()) || !this.confirmedTrack(context.path))return;
     return this.encryptionAction('intention',{path:context.path,enabled:false,confirmed:true});
   }
   unencryptTemplate() {
@@ -2391,7 +2417,7 @@ class HaOpsNativePreview extends LitElement {
     return repeat([context],value=>value,value=>html`<vaadin-confirm-dialog header="Store This File Without Encryption?" .opened=${true}
       confirm-theme="warning" cancel-theme="secondary" reject-theme="secondary" confirm-text="Store Unencrypted" cancel-button-visible
       @cancel=${()=>this.cancelUnencrypt(value)} @closed=${()=>this.cancelUnencrypt(value)} @confirm=${()=>this.confirmUnencrypt(value)}>
-      [Apply Encryption] will store this file without encryption. Anyone with access to the repository will be able to read it, and its content will remain in Git history.
+      WARNING: ${value.plaintextOnly?'[Commit]':'[Apply Encryption]'} will store this file without encryption. Anyone with access to the repository will be able to read it, and its content will remain in Git history.
     </vaadin-confirm-dialog>`);
   }
   encryptionTemplate(blocked) {
@@ -2429,20 +2455,22 @@ class HaOpsNativePreview extends LitElement {
   treeCheckbox(row, blocked) {
     if (row.kind === 'continuation') return nothing;
     const folder = row.kind === 'directory';
-    const fileState = () => ({checked:row.tracked===true, indeterminate:typeof row.tracked!=='boolean'});
+    const supported=this.config?.exact_file_selection===true;
+    const fileState = () => supported ? {checked:this.fileTrackSelected(row),indeterminate:false} : {checked:row.tracked===true,indeterminate:typeof row.tracked!=='boolean'};
+    const fileBlocked=!supported || !row.eligible || (!fileState().checked && row.tracking_eligible!==true);
     const state = folder ? (row.eligible ? this.folderState(row.path) : {checked:false, indeterminate:false}) : fileState();
     return html`<vaadin-checkbox aria-label=${`Track ${folder ? 'folder' : 'file'} ${row.name}`} data-track-path=${row.path}
       data-tree-focus-path=${row.path} data-tree-focus="checkbox"
-      .checked=${live(state.checked)} .indeterminate=${live(state.indeterminate)} ?disabled=${blocked || !folder || !row.selectable}
+      .checked=${live(state.checked)} .indeterminate=${live(state.indeterminate)} ?disabled=${blocked || (folder ? !row.selectable : fileBlocked)}
       @change=${event => {
         const current=folder ? this.folderState(row.path) : fileState(),requested=this.rollbackApprovalCheckbox(event,current);
-        if (this.blocked || this.pending || !folder || !row.selectable) return;
-        this.toggleFolder(row.path,current.indeterminate || requested);
+        if (this.blocked || this.pending || (folder ? !row.selectable : fileBlocked)) return;
+        if(folder)this.toggleFolder(row.path,current.indeterminate || requested);else this.toggleTrackingFile(row.path,requested);
       }}></vaadin-checkbox>`;
   }
   folderSelectionLists() {
     return html`<div class="folder-selection-lists">
-      ${[['Include', this.draft.include], ['Exclude', this.draft.exclude]].map(([heading, paths]) => html`<section>
+      ${[['Include', this.draft.include], ['Exclude', this.draft.exclude],...(this.config?.exact_file_selection?[['Exact Files Included',this.draft.file_include || []],['Exact Files Excluded',this.draft.file_exclude || []]]:[])].map(([heading, paths]) => html`<section>
         <h3>${heading}</h3>${paths.length ? paths.map(path => html`<code class="folder-path">${path}</code>`) : html`<p>(none)</p>`}
       </section>`)}
     </div>`;
@@ -2467,10 +2495,10 @@ class HaOpsNativePreview extends LitElement {
         <vaadin-grid-column header="Size" flex-grow="0" width="90px"
           ${columnBodyRenderer(row => row.kind === 'continuation' ? nothing : html`<span class="tree-reason" data-size-path=${row.path}
             title=${this.treeSizeReason(row)} aria-label=${`${this.treeSize(row)}${this.treeSizeReason(row) ? ' · ' + this.treeSizeReason(row) : ''}`}>${this.treeSize(row)}</span>`, [])}></vaadin-grid-column>
-        ${this.usableEncryptionKey()?html`<vaadin-grid-column header="Encrypt" flex-grow="0" width="85px"
-          ${columnBodyRenderer(row => this.encryptionCheckbox(row, blocked), [blocked, this.encryptionStatus, this.encryptionLoad, this.encryptionKeyBusy])}></vaadin-grid-column>`:nothing}
+        ${this.usableEncryptionKey() || this.config?.credential_plaintext_available?html`<vaadin-grid-column header="Encrypt" flex-grow="0" width="85px"
+          ${columnBodyRenderer(row => this.encryptionCheckbox(row, blocked), [blocked, this.encryptionStatus, this.encryptionLoad, this.encryptionKeyBusy,this.draft,this.dirty,this.config])}></vaadin-grid-column>`:nothing}
         <vaadin-grid-column header="Track" flex-grow="0" width="75px"
-          ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
+          ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft,this.config])}></vaadin-grid-column>
       </vaadin-grid>
       <section class="encrypted-files" aria-labelledby="encrypted-files-heading">
         ${this.encryptionFeedback?html`<p role=${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?'alert':'status'} data-testid="encryption-publication-feedback">${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?html`<ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge>`:nothing} ${this.encryptionFeedback.message}</p>`:nothing}
@@ -2485,8 +2513,8 @@ class HaOpsNativePreview extends LitElement {
         @click=${() => {this.confirmOpen = true;}}>Confirm Selection</vaadin-button></div>
       <p role="status">${this.pending ? 'Working…' : this.dirty ? 'Confirm the updated selection.' : this.config?.confirmed ? 'Folder configuration confirmed.' : 'Select and confirm the folders to track.'}</p>
       ${this.error || this.config?.error ? html`<p role="alert" class="error">${this.error || this.config.error}</p>` : nothing}
-      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm folder configuration" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
-        <div class="folder-selection-content" role="region" aria-label="Folder configuration paths" tabindex="0">${this.folderSelectionLists()}<p id="folder-selection-description">This stores folder configuration only.</p></div>
+      <vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm Tracking Selection" confirm-text="Confirm Selection" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
+        <div class="folder-selection-content" role="region" aria-label="Tracking selection paths" tabindex="0">${this.folderSelectionLists()}<p id="folder-selection-description">This stores tracking selection only. Git additions and removals require a reviewed [Commit]; live files are preserved.</p></div>
       </vaadin-confirm-dialog></section>`;
   }
   render() {

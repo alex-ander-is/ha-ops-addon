@@ -20,7 +20,7 @@ class InvalidSelection(ValueError):
     pass
 
 
-def _folders(values):
+def _folders(values, exact=False):
     if not isinstance(values, (list, tuple)):
         raise InvalidSelection('Folder list required')
     result = set()
@@ -32,7 +32,7 @@ def _folders(values):
         except (InvalidPath, UnicodeError) as error:
             raise InvalidSelection('Canonical folder path required') from error
         reason = refusal(path)
-        if reason:
+        if reason and not (exact and path==b'homeassistant/.storage/core.config_entries'):
             raise InvalidSelection(reason)
         result.add(path)
     return tuple(os.fsdecode(path) for path in sorted(result))
@@ -46,15 +46,26 @@ def _beneath(path, ancestor):
 class Selection:
     include: tuple = ()
     exclude: tuple = ()
+    file_include: tuple = ()
+    file_exclude: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, 'include', _folders(self.include))
         object.__setattr__(self, 'exclude', _folders(self.exclude))
+        for name in ('file_include','file_exclude'):
+            values=getattr(self,name)
+            normalized=_folders(values,exact=True)
+            if len(values)!=len(normalized): raise InvalidSelection('Distinct exact file rules required')
+            object.__setattr__(self,name,normalized)
+        if set(self.file_include) & set(self.file_exclude): raise InvalidSelection('Same file cannot be included and excluded')
+        if (self.file_include or self.file_exclude) and sum(map(len,(self.include,self.exclude,self.file_include,self.file_exclude)))>2000: raise InvalidSelection('Selection rule limit exceeded')
         if set(self.include) & set(self.exclude):
             raise InvalidSelection('Same folder cannot be included and excluded')
 
     def selected(self, path):
         path = path_bytes(path)
+        if os.fsdecode(path) in self.file_include: return True
+        if os.fsdecode(path) in self.file_exclude: return False
         matches = [(len(os.fsencode(rule)), included)
                    for included, rules in ((True, self.include), (False, self.exclude))
                    for rule in rules if _beneath(path, os.fsencode(rule))]
@@ -62,7 +73,9 @@ class Selection:
 
     def encode(self):
         # ASCII escaping preserves surrogateescaped Unix filename bytes too.
-        result = (json.dumps({'version': 1, 'include': self.include, 'exclude': self.exclude},
+        document={'version':1,'include':self.include,'exclude':self.exclude}
+        if self.file_include or self.file_exclude: document.update(version=2,file_include=self.file_include,file_exclude=self.file_exclude)
+        result = (json.dumps(document,
                              ensure_ascii=True, indent=2) + '\n').encode('ascii')
         if len(result) > MAX_DOCUMENT_BYTES:
             raise InvalidSelection('Selection document too large')
@@ -83,11 +96,12 @@ class Selection:
 
         try:
             data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
-            if (not isinstance(data, dict) or set(data) != {'version', 'include', 'exclude'}
-                    or type(data['version']) is not int or data['version'] != 1
-                    or not isinstance(data['include'], list) or not isinstance(data['exclude'], list)):
-                raise InvalidSelection('Unknown selection format')
-            return cls(data['include'], data['exclude'])
+            if not isinstance(data,dict) or type(data.get('version')) is not int: raise InvalidSelection('Unknown selection format')
+            fields={'version','include','exclude'}
+            if data['version']==2: fields.update(('file_include','file_exclude'))
+            elif data['version']!=1: raise InvalidSelection('Unknown selection format')
+            if set(data)!=fields or any(not isinstance(data[key],list) for key in fields-{'version'}): raise InvalidSelection('Unknown selection format')
+            return cls(data['include'],data['exclude'],data.get('file_include',()),data.get('file_exclude',()))
         except (ValueError, UnicodeError, RecursionError) as error:
             raise InvalidSelection('Invalid selection document') from error
 
@@ -198,9 +212,9 @@ class NativeScope:
         """Enumerate live metadata only; never open file contents or invoke Git."""
         if not isinstance(selection, Selection):
             raise InvalidSelection('Selection required')
-        if not selection.include:
+        if not selection.include and not selection.file_include:
             return LiveCandidates(())
-        includes = tuple(os.fsencode(p) for p in selection.include)
+        includes = tuple(os.fsencode(p) for p in selection.include + selection.file_include)
         # The caller may supply immutable Git regular-file identities for
         # deleted exact rules. Inventory itself still performs no Git/content I/O.
         known_files = {path_bytes(path) for path in known_files}
@@ -242,7 +256,9 @@ class NativeScope:
                                 continue
                             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                             if stat.S_ISDIR(info.st_mode):
-                                pending.append(child)
+                                if os.fsdecode(child) in selection.file_include:
+                                    issue(child,'Exact file rule requires a regular file')
+                                else: pending.append(child)
                             elif stat.S_ISREG(info.st_mode):
                                 seen_paths.add(child)
                                 if selection.selected(child):

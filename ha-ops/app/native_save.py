@@ -167,10 +167,8 @@ class NativeSave:
         previous_scope = self._blob(source, SELECTION_KEY, tree)
         committed = Selection.parse(previous_scope) if previous_scope else Selection()
         new_paths = [path for path in selected if path.encode() not in tree]
-        def extend(selection):
-            additions = [path for path in new_paths if not selection.selected(path)]
-            return Selection(tuple(selection.include) + tuple(additions), tuple(path for path in selection.exclude if path not in additions))
-        local_scope, scope_raw = extend(local).encode(), extend(committed).encode()
+        if any(not local.selected(path) for path in selected): raise GitFailure('Encryption requires confirmed Track selection')
+        local_scope, scope_raw = local.encode(), local.encode()
         self._progress('snapshot')
         policy_witnesses = self._policy_witnesses(new_paths)
         live = self._live(new_paths, Selection.parse(local_scope))
@@ -179,6 +177,15 @@ class NativeSave:
         prior_raw = self._blob(source, PERMISSIONS, tree)
         prior = Manifest.parse(prior_raw) if prior_raw else Manifest()
         entries = {entry.path: entry for entry in prior.entries}
+        exclusions=[]
+        for path in tree:
+            try:
+                path_bytes(path);path.decode('utf8','strict')
+                if not refusal(path) and path.rsplit(b'/',1)[-1]!=b'.gitignore' and (committed.selected(path) or path.decode() in local.file_exclude) and not local.selected(path): exclusions.append(path)
+            except (ValueError,UnicodeError): continue
+        for path in exclusions: entries.pop(path,None)
+        required=set().union(*(_parents(path) for path,entry in entries.items() if entry.kind=='file')) if entries else set()
+        entries={path:entry for path,entry in entries.items() if entry.kind!='directory' or path in required}
         observed = capture(w.paths, new_paths)
         parent_changes, identities = [], {}
         for entry in observed.entries:
@@ -190,6 +197,7 @@ class NativeSave:
                     parent_changes.append(dict(path=entry.path.decode(), before=None, after=dict(uid=entry.uid, gid=entry.gid, mode=format(entry.mode, '04o'), kind='directory')))
         permissions = Manifest(tuple(entries.values())).encode()
         expected, stored, files, desired = dict(tree), {}, [], {}
+        for path in exclusions: expected.pop(path,None)
         policy = w.encryption.policy(source, tree).files
         deadline, stored_bytes = time.monotonic() + g.timeout, 0
         for path in selected:
@@ -225,9 +233,9 @@ class NativeSave:
             expected[key] = mode, oid
             shown = dict(uid=meta.uid, gid=meta.gid, mode=format(meta.mode, '04o'), kind='file') if meta else None
             files.append(dict(path=path, patch='', encryption_source='Git' if existing else 'Reviewed Home Assistant Snapshot', action=('Change Encryption Key' if path in policy else 'Encrypt') if desired[path] else 'Store Unencrypted', key_id=desired[path]['key_id'] if desired[path] else None, previous_key_id=policy[path]['key_id'] if path in policy else None, tracking_added=not existing and not committed.selected(path), metadata=dict(before=shown if existing else None, after=shown, deleted=False), parents=[]))
-        control = w.encryption.control(source, selected, [], tree, management=True)
+        control = w.encryption.control(source, selected, exclusions, tree, management=True)
         finalization = dict(schema=1, original=base64.b64encode(original_scope).decode() if original_scope is not None else None, proposed=base64.b64encode(local_scope).decode(), session=w.encryption.session, pending=desired)
-        public = dict(purpose='encryption', source=source, branch=prepared['branch'], subject=subject.strip(), files=files, selected_directories=[], parent_changes=parent_changes, parent_required=bool(parent_changes), scope_changed=scope_raw != previous_scope, previous_scope_document=previous_scope.decode() if previous_scope else None, scope_document=scope_raw.decode(), previous_permissions=prior_raw.decode() if prior_raw else None, permissions_preserved=permissions.decode(), permissions_with_parents=permissions.decode(), exclusions=[], ambiguous_preserved=[], generation=generation)
+        public = dict(purpose='encryption', source=source, branch=prepared['branch'], subject=subject.strip(), files=files, selected_directories=[], parent_changes=parent_changes, parent_required=bool(parent_changes), scope_changed=scope_raw != previous_scope, previous_scope_document=previous_scope.decode() if previous_scope else None, scope_document=scope_raw.decode(), previous_permissions=prior_raw.decode() if prior_raw else None, permissions_preserved=permissions.decode(), permissions_with_parents=permissions.decode(), exclusions=[os.fsdecode(path) for path in exclusions], ambiguous_preserved=[], generation=generation)
         record = dict(purpose='encryption', public=public, selected=selected, selected_directories=[], directories={}, subject=subject.strip(), scope=scope_raw, original_scope=original_scope, local_scope=local_scope, new_paths=new_paths, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, control_finalization=finalization, encryption_control=control, stored_content=stored, protected=True, encryption_binding=w.encryption.binding(), permissions=(permissions, permissions), expected=expected, source_tree=tree, prepared=prepared, live=live, generation=generation, version=version)
         bound = dict(public=public, prepared=prepared, original_scope=original_scope.decode() if original_scope is not None else None, local_scope=local_scope.decode(), live=live, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, binding=record['encryption_binding'], index=digest(w._index()), version=version, content={path:digest(raw) for path,raw in stored.items()}, encryption_control=control.decode() if control else None)
         record['signature'] = digest(json.dumps(bound, sort_keys=True).encode())
@@ -381,7 +389,7 @@ class NativeSave:
                 path_bytes(path)
                 path.decode('utf-8', 'strict')
                 if not scope.selected(path):
-                    if previous_scope is not None and previous_scope.selected(path):
+                    if path.decode() in scope.file_exclude or previous_scope is not None and previous_scope.selected(path):
                         exclusions.append(path)
                     elif previous_scope is None:
                         ambiguous.append(os.fsdecode(path))
@@ -452,7 +460,7 @@ class NativeSave:
             if w.display_binding(options, generation, version) != display['binding']:
                 raise GitFailure('Preview is stale; run a fresh Preview.')
         return dict(public=public, signature=signature, selected=selected, selected_directories=list(directories), directories=directories, subject=subject.strip(),
-                    scope=scope_raw, encryption_control=encryption_control, stored_content=stored_content, protected=protected, encryption_binding=(w.encryption.session, w.encryption.generation), permissions=(preserved, included), expected=expected, source_tree=tree,
+                    scope=scope_raw, encryption_control=encryption_control, stored_content=stored_content, plaintext_paths=[path for path in stored_content if path=='homeassistant/.storage/core.config_entries' and path not in encrypted_policy.files], protected=protected, encryption_binding=(w.encryption.session, w.encryption.generation), permissions=(preserved, included), expected=expected, source_tree=tree,
                     prepared=prepared, live=live, generation=generation, version=version, candidates=candidates, candidate_values=candidate_values, display=display)
 
     def review(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save"):
@@ -472,6 +480,9 @@ class NativeSave:
         if evidence.get('encrypted') and not recovery and not evidence.get('publication_issued'):
             self.workflow.encryption.fresh()
         record = getattr(self, '_active_encryption_record', None)
+        if not recovery and not evidence.get('publication_issued'):
+            for path in evidence.get('plaintext_paths',[]):
+                if not self.workflow.encryption.plaintext_allowed(evidence['source'],path): raise GitFailure('Credential plaintext acknowledgement expired; review again')
         if evidence.get('purpose') == 'encryption' and not recovery and not evidence.get('publication_issued'):
             if record is None:
                 raise GitFailure('Encryption publication evidence unavailable')
@@ -624,8 +635,8 @@ class NativeSave:
         expected = dict(record['expected'])
         for path, raw in controls.items():
             expected[path.encode()] = b'100644', g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=raw).strip()
-        self._active_encryption_record = record if record.get('purpose') == 'encryption' else None
-        evidence = dict(purpose=record.get('purpose', 'save'), control_finalization=record.get('control_finalization'), encrypted=record['protected'], kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
+        self._active_encryption_record = record if record.get('protected') else None
+        evidence = dict(plaintext_paths=record.get('plaintext_paths',[]),purpose=record.get('purpose', 'save'), control_finalization=record.get('control_finalization'), encrypted=record['protected'], kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
                         remote=record['prepared']['remote'], branch=record['prepared']['branch'], skip=record['prepared']['skip'],
                         generation=generation, expected=[[base64.b64encode(path).decode(),
                             list(expected[path][i].decode() for i in (0, 1)) if path in expected else None]

@@ -15,7 +15,7 @@ from native_auth import validate_ssh_remote
 from native_encryption import EncryptionPolicy
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_sizes import NativeSizes, SizeBudget
-from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue
+from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue, SELECTION_KEY
 from native_preview import NativePreview, _observe, _records
 from native_metadata import Manifest, Record, capture, _parents
 
@@ -127,7 +127,7 @@ class NativeWorkflow:
         except Exception as error:
             return dict(confirmed=False, prepared=False, source=None, selection=None, error=str(error))
         result = dict(confirmed=(self.data / 'selection.json').is_file(),
-                      selection=json.loads(selection.encode()), source=None, prepared=False, error='')
+                      selection=json.loads(selection.encode()), exact_file_selection=True, credential_plaintext_available=not bool(refusal(b'homeassistant/.storage/core.config_entries')), source=None, prepared=False, error='')
         try:
             prepared = self._prepared()
             if prepared:
@@ -190,10 +190,12 @@ class NativeWorkflow:
             rows.append(dict(asdict(entry), eligible=eligible, selectable=selectable, reason=reason, hasChildren=has_children))
         prepared = self._prepared()
         source_tree = self._tree(prepared['source']) if prepared else {}
+        source_selection=Selection.parse(self.git._raw(('cat-file','blob',source_tree[SELECTION_KEY.encode()][1].decode()))) if SELECTION_KEY.encode() in source_tree else Selection()
         eligibility = self.encryption_eligibility(prepared['source'], [row['path'] for row in rows if row['kind']=='file'], source_tree, deadline, observe_ignore=True) if prepared else {}
         for row in rows:
             if row['kind']=='file':
                 row.update(eligibility.get(row['path'], dict(encryption_eligible=False,encryption_reason='Refresh Git Source first',encryption_code='unavailable')))
+                row.update(tracking_eligible=row['encryption_eligible'],tracking_reason=row['encryption_reason'],tracking_managed=source_selection.selected(row['path']))
             if row['kind'] == 'file' and row['eligible'] and prepared:
                 row.update(self.encryption.status(prepared['source'], row['path'], source_tree))
             try:
@@ -375,7 +377,9 @@ class NativeWorkflow:
         return answer
 
     def require_encryption_eligible(self, source, paths, tree=None):
-        from native_encryption import EncryptionEligibilityFailure
+        from native_encryption import EncryptionEligibilityFailure, EncryptionFailure
+        selection=self.scope.load()
+        if any(not selection.selected(path) for path in paths): raise EncryptionFailure('Confirm Track selection before enabling encryption')
         values = self.encryption_eligibility(source, paths, tree)
         for path in paths:
             if not values[path]['encryption_eligible']:
@@ -605,11 +609,11 @@ class NativeWorkflow:
     def confirm(self, payload):
         self.save.clear_review()
         self.apply.clear_review()
-        if set(payload) != {'include', 'exclude'}:
+        if set(payload) not in ({'include','exclude'},{'include','exclude','file_include','file_exclude'}):
             raise ValueError('Only include and exclude folder lists are accepted')
-        selection = Selection(payload['include'], payload['exclude'])
+        selection = Selection(payload['include'],payload['exclude'],payload.get('file_include',()),payload.get('file_exclude',()))
         missing = []
-        for path in selection.include + selection.exclude:
+        for path in selection.include + selection.exclude + selection.file_include + selection.file_exclude:
             try:
                 entry = self.paths.validate_live_path(path, allow_missing_leaf=True)
             except InvalidPath:
@@ -619,6 +623,7 @@ class NativeWorkflow:
                     raise
                 entry = None
             if entry is not None and entry.kind == 'directory':
+                if path in selection.file_include + selection.file_exclude: raise InvalidPath('Exact file rule requires a regular file')
                 continue
             minimum = 2 if path.startswith('homeassistant/') else 3
             if len(path.split('/')) < minimum:
@@ -634,7 +639,18 @@ class NativeWorkflow:
             tree = self._tree(prepared['source'])
             if any(tree.get(path, (None,))[0] not in (b'100644', b'100755') for path in missing):
                 raise InvalidPath('Missing paths require a tracked regular Git file')
+        additions=[path for path in selection.file_include if not self.scope.load().selected(path)]
+        if additions:
+            prepared=self._prepared()
+            if not prepared: raise GitFailure('Refresh Git Source first')
+            values=self.encryption_eligibility(prepared['source'],additions)
+            for path,state in values.items():
+                if not state['encryption_eligible']: raise GitFailure(path+': '+state['encryption_reason'])
         self.scope.confirm(selection)
+        self.encryption.plaintext_ack.clear()
+        for pending in self.encryption.pending.values():
+            for path in list(pending):
+                if not selection.selected(path): pending.pop(path)
         return self.snapshot()
 
     def _tree(self, source):
@@ -814,7 +830,7 @@ class NativeWorkflow:
         exact_filter = None if exact_paths is None else {path_bytes(path) for path in exact_paths}
         if exact_filter is None:
             inventory = self.scope.inventory(selection, max_entries=10000,
-                known_files=[path for path in selection.include if tree.get(path_bytes(path), (None,))[0] in (b'100644', b'100755')])
+                known_files=[path for path in selection.include + selection.file_include if tree.get(path_bytes(path), (None,))[0] in (b'100644', b'100755')])
         else:
             candidates, issues = [], []
             for path in sorted(exact_filter):
