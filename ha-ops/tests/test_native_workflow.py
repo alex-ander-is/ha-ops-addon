@@ -612,6 +612,8 @@ def test_tree_index_observes_ordinary_staging_without_live_content_or_writes(wor
     monkeypatch.setattr(os, 'open', observe_open)
     rows = {row['name']: row for row in adapter.tree('homeassistant/.storage', 0, 50)['items']}
     assert rows['auth']['index'] == 'In Git index'
+    assert rows['auth']['tracked'] is True
+    assert rows['core.config']['tracked'] is False
     assert not rows['auth']['eligible'] and not rows['auth']['selectable']
     assert rows['auth']['reason'] == 'Excluded by policy · Known storage credentials'
     assert rows['core.config']['eligible'] and not rows['core.config']['selectable']
@@ -619,6 +621,7 @@ def test_tree_index_observes_ordinary_staging_without_live_content_or_writes(wor
     assert rows['literal[?]*.yaml']['index'] == rows['žluťoučký.yaml']['index'] == 'In Git index'
     home = {row['name']: row for row in adapter.tree('homeassistant', 0, 50)['items']}
     assert home['configuration.yaml']['index'] == 'Not in Git index'
+    assert home['configuration.yaml']['tracked'] is False
     assert home['.cloud']['reason'] == 'Excluded by policy · Known cloud credentials'
     assert home['.storage']['index'] == 'Contains files in Git index'
     assert not any(name in {'auth', 'core.config', 'token', 'configuration.yaml'} for name in opened)
@@ -640,7 +643,7 @@ def test_tree_index_unavailable_is_never_reported_as_absence(workflow, damage):
         index.unlink()
         index.symlink_to(root / 'homeassistant/configuration.yaml')
     rows = adapter.tree('homeassistant', 0, 50)['items']
-    assert rows and all(row['index'] == 'Git index unavailable' for row in rows)
+    assert rows and all(row['index'] == 'Git index unavailable' and row['tracked'] is None for row in rows)
 
 
 def test_tree_valid_empty_index_and_diagnostic_failures(workflow, monkeypatch):
@@ -1019,3 +1022,24 @@ def test_preview_diagnostics_progress_is_finite_and_optional(workflow):
     value = adapter.preview_summary({}, 1, 'fixture', 'save', progress=unavailable)
     assert value['ticket'] in adapter.display_previews
     assert adapter.preview(progress=unavailable)['patches']
+
+
+def test_tree_index_malformed_members_and_race_are_unknown(workflow, monkeypatch):
+    import native_workflow
+    adapter, _, _ = workflow
+    adapter.prepare({})
+    actual = native_workflow.NativeGit._raw
+    def malformed(reader, command, **kwargs):
+        if command[0]=='ls-files': return b'unrequested/path\0'
+        return actual(reader, command, **kwargs)
+    monkeypatch.setattr(native_workflow.NativeGit, '_raw', malformed)
+    rows=adapter.tree('homeassistant',0,50)['items']
+    assert rows and all(row['tracked'] is None for row in rows)
+    monkeypatch.setattr(native_workflow.NativeGit, '_raw', actual)
+    snapshot=adapter._index_snapshot
+    reads=[]
+    def race():
+        value=snapshot();reads.append(value)
+        return value if len(reads)%2 else value+b'changed'
+    monkeypatch.setattr(adapter,'_index_snapshot',race)
+    assert all(row['tracked'] is None for row in adapter.tree('homeassistant',0,50)['items'])

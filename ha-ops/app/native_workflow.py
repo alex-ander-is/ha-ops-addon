@@ -190,7 +190,7 @@ class NativeWorkflow:
             rows.append(dict(asdict(entry), eligible=eligible, selectable=selectable, reason=reason, hasChildren=has_children))
         prepared = self._prepared()
         source_tree = self._tree(prepared['source']) if prepared else {}
-        eligibility = self.encryption_eligibility(prepared['source'], [row['path'] for row in rows if row['kind']=='file'], source_tree, deadline) if prepared else {}
+        eligibility = self.encryption_eligibility(prepared['source'], [row['path'] for row in rows if row['kind']=='file'], source_tree, deadline, observe_ignore=True) if prepared else {}
         for row in rows:
             if row['kind']=='file':
                 row.update(eligibility.get(row['path'], dict(encryption_eligible=False,encryption_reason='Refresh Git Source first',encryption_code='unavailable')))
@@ -203,7 +203,57 @@ class NativeWorkflow:
         self._tree_index(rows, deadline)
         return dict(items=rows, size=total)
 
-    def encryption_eligibility(self, source, paths, tree=None, deadline=None):
+    def encryption_eligibility(self, source, paths, tree=None, deadline=None, *, observe_ignore=False):
+        """Keep optional source-tracked ignore evidence separate from admission."""
+        deadline = deadline if deadline is not None else time.monotonic() + 6
+        tree = self._tree(source) if tree is None else tree
+        paths = list(dict.fromkeys(paths))
+        mandatory = {}
+        answer = self._encryption_eligibility(source, paths, tree, deadline, _witnesses=mandatory)
+        if not observe_ignore:
+            return answer
+        # Required new-path admission and optional source-tracked diagnostics
+        # inspect disjoint path sets. Neither batch retries the other's work.
+        tracked = [path for path in paths if os.fsencode(path) in tree and answer[path]['encryption_eligible']]
+        if not tracked:
+            return answer
+        prepared = mandatory.get('prepared')
+        diagnostics = self._encryption_eligibility(source, tracked, tree, deadline, observe_ignore=True)
+        for path, state in diagnostics.items():
+            if state.get('ignored'):
+                answer[path].update(ignored=True, ignore_source=state['ignore_source'])
+            elif state.get('ignore_reason'):
+                answer[path].update(ignore_code=state['ignore_code'],ignore_reason=state['ignore_reason'])
+            elif not state['encryption_eligible']:
+                answer[path].update(ignore_code=state['encryption_code'], ignore_reason=state['encryption_reason'])
+        # Retain exact required-policy witnesses across the optional batch.
+        # Rechecking observations never retries Git admission or policy parsing.
+        code, reason = '', ''
+        try:
+            if any(_observe(self.git.root,path)!=value[0] or self._read_file(self.git.root,path,missing=True)!=value[1]
+                   for path,value in mandatory.get('policies',{}).items()):
+                code, reason = 'policy_race', 'Ignore policy changed during inspection; refresh and retry'
+            if self._read_file(self.git.git_dir,b'info/exclude',missing=True)!=mandatory.get('exclude'):
+                code, reason = 'policy_race', 'Ignore policy changed during inspection; refresh and retry'
+            if time.monotonic()>deadline:
+                code, reason = 'budget', 'Git inspection budget exceeded; retry'
+        except (OSError, ValueError, GitFailure):
+            code, reason = 'policy_unreadable', 'Ignore policy unreadable; check file access'
+        if code:
+            for path in mandatory.get('paths',[]):
+                answer[path] = dict(encryption_eligible=False,encryption_code=code,encryption_reason=reason)
+        # Optional work cannot revoke admission, but a changed authoritative
+        # source must still invalidate the observation, even after its failure.
+        try:
+            if not prepared or self._prepared() != prepared or self.git.remote_commit(prepared['branch']) != source:
+                raise GitFailure('Source changed')
+        except (OSError, ValueError, GitFailure):
+            for path in paths:
+                answer[path] = dict(encryption_eligible=False, encryption_code='source_changed',
+                                    encryption_reason='Git source changed; refresh and retry')
+        return answer
+
+    def _encryption_eligibility(self, source, paths, tree=None, deadline=None, *, observe_ignore=False, _witnesses=None):
         """Bounded shared Git admission; ignore rules never untrack source entries."""
         deadline = min(deadline if deadline is not None else time.monotonic() + 6, time.monotonic() + self.git.timeout)
         tree = self._tree(source) if tree is None else tree
@@ -212,33 +262,42 @@ class NativeWorkflow:
             raise GitFailure('Encryption eligibility path limit exceeded')
         reasons = {'ignored':'Ignored by .gitignore', 'policy_changed':'Ignore policy differs; refresh before encryption',
                    'policy_missing':'Ignore policy unavailable', 'unsafe':'File is outside the qualified encryption scope',
-                   'kind':'Encryption requires a regular file', 'unavailable':'Encryption eligibility unavailable; refresh and retry'}
+                   'kind':'Encryption requires a regular file', 'unavailable':'Encryption eligibility unavailable; refresh and retry',
+                   'source_changed':'Git source changed; refresh and retry', 'budget':'Git inspection budget exceeded; retry',
+                   'malformed':'Malformed Git ignore result; refresh and retry', 'policy_race':'Ignore policy changed during inspection; refresh and retry',
+                   'policy_unreadable':'Ignore policy unreadable; check file access', 'git_failed':'Git ignore inspection failed; refresh and retry'}
         def result(code=''):
             return dict(encryption_eligible=not bool(code), encryption_code=code, encryption_reason=reasons.get(code, ''))
         answer, new, policies, policy_bytes, witnesses = {}, [], {}, {}, {}
         policy_total = 0
-        exclude_before = self._read_file(self.git.git_dir, b'info/exclude', missing=True)
+        ignore_observations, source_entries = {}, set()
+        failure_code = 'policy_unreadable'
         def run(command, **kwargs):
             remaining = deadline - time.monotonic()
             if remaining <= 0: raise TimeoutError('Eligibility budget exceeded')
             reader = NativeGit(self.git.root, self.git.git_dir, timeout=min(remaining, self.git.timeout), output_limit=self.git.output_limit)
             return reader._raw(command, **kwargs)
         try:
+            exclude_before = self._read_file(self.git.git_dir, b'info/exclude', missing=True)
+            failure_code = 'source_changed'
             prepared = self._prepared()
             if not prepared or prepared['source'] != source or self.git.remote_commit(prepared['branch']) != source:
                 raise GitFailure('Source unavailable')
             for path in paths:
                 try:
-                    from native_encryption import encryptable_path
+                    from native_encryption import encryptable_path, EncryptionFailure
                     raw = encryptable_path(path)
                     raw.decode('utf8', 'strict')
                     if len(raw) > 1024: raise ValueError('Path too long for bounded feedback')
                     if raw in tree:
                         answer[path] = result('' if tree[raw][0] in (b'100644', b'100755') else 'kind')
-                        continue
+                        source_entries.add(path)
+                        if not observe_ignore or not answer[path]['encryption_eligible']: continue
+                    failure_code = 'policy_unreadable'
                     observed = _observe(self.git.root, raw)
                     if not observed[1]:
-                        answer[path] = result('kind'); continue
+                        if path not in source_entries: answer[path] = result('kind')
+                        continue
                     parts, code = raw.split(b'/')[:-1], ''
                     for length in range(len(parts) + 1):
                         policy = b'/'.join(parts[:length] + [b'.gitignore'])
@@ -246,21 +305,26 @@ class NativeWorkflow:
                             before = _observe(self.git.root, policy)
                             live = self._read_file(self.git.root, policy, missing=True)
                             if policy in tree and tree[policy][0] not in (b'100644', b'100755'): raise GitFailure('Unsafe source policy')
+                            failure_code = 'git_failed'
                             historical = run(('cat-file', 'blob', tree[policy][1].decode())) if policy in tree else None
+                            failure_code = 'policy_race'
                             if _observe(self.git.root, policy) != before: raise GitFailure('Policy changed')
                             effective = live if live is not None else historical
                             policy_total += len(effective or b'')
-                            if len(policies)>20000 or policy_total>4*1024*1024: raise GitFailure('Policy budget exceeded')
+                            if len(policies)>20000 or policy_total>4*1024*1024:
+                                failure_code = 'budget'; raise GitFailure('Policy budget exceeded')
                             if effective is not None:policy_bytes[policy]=effective
                             witnesses[policy]=(before,live)
                             policies[policy] = ('policy_changed' if live is not None and live != historical else
                                                 'policy_missing' if live is None and historical is not None and policy.decode() not in prepared['skip'] else '')
                         code = code or policies[policy]
-                    answer[path] = result(code)
+                    if path not in source_entries: answer[path] = result(code)
+                    elif code: answer[path].update(ignore_code=code,ignore_reason='Ignore policy differs from Git source; refresh and retry' if code=='policy_changed' else reasons[code])
                     if not code: new.append(raw)
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError, EncryptionFailure):
                     answer[path] = result('unsafe')
             if new:
+                failure_code = 'policy_unreadable'
                 # Git cannot read an index-only .gitignore from the absent live
                 # worktree. Evaluate only qualified policy bytes in owned scratch.
                 from native_encryption import private_scratch
@@ -273,7 +337,9 @@ class NativeWorkflow:
                     remaining=deadline-time.monotonic()
                     if remaining<=0:raise TimeoutError('Policy budget exceeded')
                     reader=NativeGit(policy_root,self.git.git_dir,timeout=min(remaining,self.git.timeout),output_limit=self.git.output_limit)
+                    failure_code = 'git_failed'
                     raw=reader._raw(('--no-literal-pathspecs','-C',str(policy_root),'check-ignore','--no-index','-z','-v','--stdin'),allowed_returncodes=(0,1),input_bytes=b'\0'.join(new)+b'\0')
+                failure_code = 'malformed'
                 if raw and not raw.endswith(b'\0'): raise GitFailure('Malformed ignore evidence')
                 fields, seen = raw.split(b'\0')[:-1] if raw else [], set()
                 if len(fields) % 4: raise GitFailure('Malformed ignore evidence')
@@ -282,18 +348,30 @@ class NativeWorkflow:
                     if path not in new or path in seen or not policy or not line.isdigit() or not pattern:
                         raise GitFailure('Malformed ignore evidence')
                     seen.add(path)
-                    if not pattern.startswith(b'!'): answer[path.decode()] = result('ignored')
+                    if not pattern.startswith(b'!'):
+                        origin = 'gitignore' if policy.split(b'/')[-1] == b'.gitignore' else 'info_exclude' if policy.endswith(b'/info/exclude') else 'other'
+                        ignore_observations[path.decode()] = dict(ignored=True, ignore_source=origin)
+                        if path.decode() not in source_entries:
+                            answer[path.decode()] = result('ignored')
+                            if origin != 'gitignore': answer[path.decode()]['encryption_reason'] = 'Ignored by Git info/exclude' if origin == 'info_exclude' else 'Ignored by Git exclude policy'
+            failure_code = 'policy_race'
             if any(_observe(self.git.root,path)!=value[0] or self._read_file(self.git.root,path,missing=True)!=value[1] for path,value in witnesses.items()):
                 raise GitFailure('Live policy changed during inspection')
             if self._read_file(self.git.git_dir,b'info/exclude',missing=True)!=exclude_before:
                 raise GitFailure('Native exclude changed during inspection')
+            failure_code = 'source_changed'
             if self._prepared() != prepared or self.git.remote_commit(prepared['branch']) != source or time.monotonic() > deadline:
                 raise GitFailure('Eligibility source changed')
-        except (OSError, ValueError, GitFailure, TimeoutError):
+            if _witnesses is not None:
+                _witnesses.update(prepared=prepared,policies=dict(witnesses),exclude=exclude_before,
+                                  paths=[path for path in paths if path not in source_entries and answer[path]['encryption_code'] not in ('unsafe','kind')])
+            for path, observation in ignore_observations.items(): answer[path].update(observation)
+        except (OSError, ValueError, GitFailure, TimeoutError) as error:
+            if isinstance(error, TimeoutError) or time.monotonic() > deadline: failure_code = 'budget'
             # Never grant authority because inspection failed or exceeded its budget.
             for path in paths:
-                if path not in answer or answer[path]['encryption_eligible']:
-                    answer[path] = result('unavailable')
+                if path not in answer or answer[path]['encryption_eligible'] or answer[path]['encryption_code']=='ignored':
+                    answer[path] = result(failure_code)
         return answer
 
     def require_encryption_eligible(self, source, paths, tree=None):
@@ -311,6 +389,7 @@ class NativeWorkflow:
             return
         for row in rows:
             row['index'] = 'Git index unavailable'
+            row['tracked'] = None
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -331,10 +410,13 @@ class NativeWorkflow:
             if raw and not raw.endswith(b'\0'):
                 return
             members = set(raw.split(b'\0')) - {b''}
+            if any(not any(member == path or row['kind']=='directory' and member.startswith(path+b'/') for row,path in zip(rows,paths)) for member in members):
+                return
             if self._index_snapshot() != before or time.monotonic() > deadline:
                 return
             for row, path in zip(rows, paths):
                 present = path in members if row['kind'] != 'directory' else any(p.startswith(path + b'/') for p in members)
+                row['tracked'] = present
                 row['index'] = ('Contains files in Git index' if row['kind'] == 'directory' else 'In Git index') if present else 'Not in Git index'
         except (OSError, ValueError, UnicodeError, GitFailure):
             pass

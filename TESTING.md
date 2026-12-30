@@ -212,7 +212,7 @@ remotes and wrappers keep all fixture transport local. The real publisher and
 installed hook prove receive-rejected retry and annotated-tag reuse with exact
 suite counters, actual remote targets, the ordinary esbuild symlink and generated
 private cache. Focused helper regressions cover input/runtime invalidation,
-unsafe storage, inherited Git controls, sourceless installed code and recovery.
+unsafe storage, actual Git tracking controls, sourceless installed code and recovery.
 
 ## Tracked Structure: bounded pages and independent diagnostics
 
@@ -226,7 +226,7 @@ Use `test_native_workflow.py -k 'tree or folder_reads_observe_startup_fence'` fo
 ordinary index/source separation, protected metadata without live-content opens,
 literal UTF-8/pathspec names, unavailable versus valid empty index, immutable
 index/live readback and one root-refresh Supervisor inventory. `test_native_ui.py`
-checks folder-only rules, read-only inherited file boxes, explicit continuation,
+checks folder-only rules, read-only actual-index file boxes, explicit continuation,
 page shape/retry/deduplication, obsolete reads, multi-branch refresh, retained
 loaded extent/draft, focus restoration through Vaadin shadow roots, and exact
 App slug/name collisions. These synthetic/production-method checks do not qualify
@@ -244,7 +244,7 @@ observation must have different Details. The fixture cannot contact Supervisor.
 
 Run `ha-ops/tests/browser/tracked-structure.mjs` through Shared Playwright MCP,
 first at desktop width 1280 and then width 390. It checks bounded requests,
-page scrolling, inherited/protected states, App labels and refresh continuity.
+page scrolling, ordinary-index/protected states, App labels and refresh continuity.
 Keep the existing directional Preview/Confirm flow as the adjacent transport
 smoke. Installed HA Ops Lab qualification separately compares the real mount
 basenames, exact installed slugs and real ordinary Git index, with unchanged
@@ -277,7 +277,7 @@ unreadable, disappearing/replaced/moved-parent, shared-limit and cleanup cases,
 plus the actual tree response with unchanged ordinary index. The size selectors
 in `test_native_ui.py` cover B/KB/MB/GB with divisor 1024, partial zero, malformed
 metadata, continuation blanks and size invalidation through refresh/failure and
-obsolete responses. Other affected tree/UI selectors retain inherited selection,
+obsolete responses. Other affected tree/UI selectors retain folder selection,
 paging, expansion and focus. No full-suite iteration is required for this slice;
 the final release commit CI remains the full-suite gate.
 

@@ -987,7 +987,7 @@ class HaOpsNativePreview extends LitElement {
         const state=states.get(row.path) || (complete && row.kind==='file'?{}:null);
         if(!state)return row;
         return {...row,encrypted:Boolean(state.encrypted),decrypted:Boolean(state.decrypted),
-          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(Object.hasOwn(state,'encryption_eligible')?{encryption_eligible:state.encryption_eligible,encryption_reason:state.encryption_reason,encryption_code:state.encryption_code}:{}),...(state.encrypted?{index:'In Git index'}:{})};
+          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(Object.hasOwn(state,'encryption_eligible')?{encryption_eligible:state.encryption_eligible,encryption_reason:state.encryption_reason,encryption_code:state.encryption_code,ignored:state.ignored===true,ignore_source:state.ignored===true?state.ignore_source:null,ignore_code:state.ignore_code,ignore_reason:state.ignore_reason}:{})};
       }),
     }]));
   }
@@ -1725,7 +1725,7 @@ class HaOpsNativePreview extends LitElement {
     return {...item, size_info:{bytes:null,status:'unavailable',reason:'Refresh required; previous size is stale'}};
   }
   staleTreeRow(item) {
-    return {...this.staleSizeRow(item), index:'Git index unavailable'};
+    return {...this.staleSizeRow(item), index:'Git index unavailable',tracked:null,ignored:null,ignore_source:null,ignore_code:null,ignore_reason:null,encryption_eligible:false,encryption_code:'unavailable',encryption_reason:'Refresh required; previous encryption eligibility is stale'};
   }
   treeSize(row) {
     if (row.kind === 'continuation') return '';
@@ -1743,7 +1743,15 @@ class HaOpsNativePreview extends LitElement {
   treeDetails(row) {
     if (row.kind === 'continuation') return row.error || '';
     const details = [row.reason, row.index];
-    if(row.encryption_eligible===false && row.encryption_reason)details.push(row.encryption_reason);
+    const ignored = row.ignored===true;
+    const trackingDisabled = ignored && row.tracked===false;
+    const encryptionDisabled = row.encryption_eligible===false && row.encryption_code==='ignored';
+    if (trackingDisabled || encryptionDisabled) {
+      const origin = row.ignore_source==='gitignore' ? '.gitignore' : row.ignore_source==='info_exclude' ? 'Git info/exclude' : 'Git exclude policy';
+      details.push(`${trackingDisabled && encryptionDisabled ? 'Encryption and tracking are' : trackingDisabled ? 'Tracking is' : 'Encryption is'} disabled by ${origin}`);
+    }
+    if(row.encryption_eligible===false && row.encryption_reason && !encryptionDisabled)details.push(row.encryption_reason);
+    if(row.ignore_reason)details.push(`Ignore inspection unavailable: ${row.ignore_reason}`);
     if (row.kind === 'directory' && /^addon_configs\/[^/]+$/.test(row.path)) {
       details.push('App config folder');
       const inventory = this.treeInventory;
@@ -1872,9 +1880,11 @@ class HaOpsNativePreview extends LitElement {
     finally {this.pending=false;if(this.saveReview?.purpose==='encryption'){await this.updateComplete;this.openSaveConfirmation();}}
   }
   applyEncryptionRefusal(feedback) {
-    if(feedback?.phase!=='pre_effect' || !['ignored','policy_changed','policy_missing','unsafe','kind','unavailable'].includes(feedback.code)
+    if(feedback?.phase!=='pre_effect' || !['ignored','policy_changed','policy_missing','unsafe','kind','unavailable','source_changed','budget','malformed','policy_race','policy_unreadable','git_failed'].includes(feedback.code)
       || typeof feedback.path!=='string' || typeof feedback.reason!=='string')return;
-    const fields={encryption_eligible:false,encryption_reason:feedback.reason,encryption_code:feedback.code};
+    const origins=new Map([['Ignored by .gitignore','gitignore'],['Ignored by Git info/exclude','info_exclude'],['Ignored by Git exclude policy','other']]);
+    const origin=feedback.code==='ignored'?origins.get(feedback.reason):undefined;
+    const fields={encryption_eligible:false,encryption_reason:feedback.reason,encryption_code:feedback.code,ignored:origin!==undefined,ignore_source:origin ?? null,ignore_code:null,ignore_reason:null};
     const retained=[...this.treeBranches.values()].flatMap(branch=>branch.items.filter(row=>row.path===feedback.path).map(row=>({...row,...fields})));
     this.syncEncryptionRows(retained,this.config?.source);
     if(this.encryptionStatus)this.encryptionStatus={...this.encryptionStatus,files:(this.encryptionStatus.files || []).map(row=>row.path===feedback.path?{...row,...fields}:row)};
@@ -2419,12 +2429,13 @@ class HaOpsNativePreview extends LitElement {
   treeCheckbox(row, blocked) {
     if (row.kind === 'continuation') return nothing;
     const folder = row.kind === 'directory';
-    const state = row.eligible ? this.folderState(row.path) : {checked:false, indeterminate:false};
+    const fileState = () => ({checked:row.tracked===true, indeterminate:typeof row.tracked!=='boolean'});
+    const state = folder ? (row.eligible ? this.folderState(row.path) : {checked:false, indeterminate:false}) : fileState();
     return html`<vaadin-checkbox aria-label=${`Track ${folder ? 'folder' : 'file'} ${row.name}`} data-track-path=${row.path}
       data-tree-focus-path=${row.path} data-tree-focus="checkbox"
-      .checked=${live(state.checked)} .indeterminate=${live(folder && state.indeterminate)} ?disabled=${blocked || !folder || !row.selectable}
+      .checked=${live(state.checked)} .indeterminate=${live(state.indeterminate)} ?disabled=${blocked || !folder || !row.selectable}
       @change=${event => {
-        const current=this.folderState(row.path),requested=this.rollbackApprovalCheckbox(event,current);
+        const current=folder ? this.folderState(row.path) : fileState(),requested=this.rollbackApprovalCheckbox(event,current);
         if (this.blocked || this.pending || !folder || !row.selectable) return;
         this.toggleFolder(row.path,current.indeterminate || requested);
       }}></vaadin-checkbox>`;

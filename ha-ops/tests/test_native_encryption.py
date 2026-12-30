@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from native_encryption import (Age, EncryptionFailure, EncryptionPolicy, KeyStore,
                                public_key_id, request_scope)
+from native_git import GitFailure
 from native_paths import refusal
 from test_native_workflow import workflow, git
 from test_native_save import save_fixture, command, review as ordinary_review, save, tip
@@ -1028,6 +1029,7 @@ def test_policy_eligibility_new_ignored_tracked_and_stale_batch(save_fixture, ag
         states=w.encryption_eligibility(source,[tracked,ignored,allowed])
         assert states[tracked]['encryption_eligible'] and states[allowed]['encryption_eligible']
         assert states[ignored]['encryption_reason']=='Ignored by .gitignore'
+        assert states[ignored]['ignored'] is True and states[ignored]['ignore_source']=='gitignore'
         before=w._index();old_pending=dict(w.encryption.pending)
         with pytest.raises(EncryptionFailure,match='blocked.tmp: Ignored by .gitignore'):
             w.encryption.intention(source,ignored,True)
@@ -1060,7 +1062,17 @@ def test_policy_eligibility_snapshot_info_exclude_malformed_and_no_index_authori
     before=w._index();tip_before=tip(remote)
     exclude=w.git.git_dir/'info/exclude';original=exclude.read_bytes() if exclude.exists() else None
     exclude.parent.mkdir(exist_ok=True);exclude.write_text('homeassistant/new.yaml\n')
-    assert w.encryption_eligibility(source,[path])[path]['encryption_reason']=='Ignored by .gitignore'
+    assert w.encryption_eligibility(source,[path])[path]['encryption_reason']=='Ignored by Git info/exclude'
+    observed=w.encryption_eligibility(source,[path])[path]
+    assert observed['ignored'] is True and observed['ignore_source']=='info_exclude'
+    tracked='homeassistant/configuration.yaml'
+    exclude.write_text('homeassistant/new.yaml\nhomeassistant/configuration.yaml\n')
+    w.git._raw(('update-index','--force-remove','--',tracked))
+    row=next(row for row in w.tree('homeassistant',0,100)['items'] if row['path']==tracked)
+    assert row['tracked'] is False and row['encryption_eligible'] is True
+    assert row['ignored'] is True and row['ignore_source']=='info_exclude'
+    w.git._raw(('read-tree',source))
+    for skipped in w._prepared()['skip']:w.git._raw(('update-index','--skip-worktree','--',skipped))
     if original is None:exclude.unlink()
     else:exclude.write_bytes(original)
     actual=type(w.git)._raw
@@ -1068,13 +1080,15 @@ def test_policy_eligibility_snapshot_info_exclude_malformed_and_no_index_authori
         if 'check-ignore' in command:return b'malformed-output'
         return actual(g,command,*args,**kwargs)
     with mock.patch.object(type(w.git),'_raw',new=malformed):
-        assert not w.encryption_eligibility(source,[path])[path]['encryption_eligible']
+        value=w.encryption_eligibility(source,[path])[path]
+        assert not value['encryption_eligible'] and value['encryption_code']=='malformed' and not value.get('ignored')
     def changed(g,command,*args,**kwargs):
         value=actual(g,command,*args,**kwargs)
         if 'check-ignore' in command:exclude.write_text('homeassistant/new.yaml\n')
         return value
     with mock.patch.object(type(w.git),'_raw',new=changed):
-        assert not w.encryption_eligibility(source,[path])[path]['encryption_eligible']
+        value=w.encryption_eligibility(source,[path])[path]
+        assert not value['encryption_eligible'] and value['encryption_code']=='policy_race' and not value.get('ignored')
     if original is None:exclude.unlink()
     else:exclude.write_bytes(original)
     oid=w.git._raw(('hash-object','-w','--stdin'),input_bytes=b'fixture staged accident').strip().decode()
@@ -1125,3 +1139,112 @@ def test_policy_eligibility_regular_policy_modes_match_git_with_source_fallback(
         assert result.returncode in (0,1)
         assert values[path]['encryption_eligible']==(result.returncode==1)
     assert w._index()==index and tip(remote)==tip_before and not list((w.data/'encryption-tmp').glob('operation-*'))
+
+
+@pytest.mark.parametrize('failure,code', [('git','git_failed'),('timeout','budget'),('io','policy_unreadable'),('source','source_changed')])
+def test_policy_eligibility_failure_classification_never_leaks_or_claims_ignore(save_fixture, monkeypatch, failure, code):
+    _,w,_,remote=save_fixture
+    source=tip(remote);path='homeassistant/new.yaml'
+    actual=type(w.git)._raw
+    def broken(reader, command, **kwargs):
+        if 'check-ignore' in command:
+            if failure=='timeout': raise TimeoutError('PRIVATE-CANARY')
+            raise GitFailure('PRIVATE-CANARY')
+        return actual(reader, command, **kwargs)
+    if failure in ('git','timeout'): monkeypatch.setattr(type(w.git),'_raw',broken)
+    elif failure=='io':
+        def unreadable(*args,**kwargs): raise OSError('PRIVATE-CANARY')
+        monkeypatch.setattr(w,'_read_file',unreadable)
+    else: monkeypatch.setattr(w,'_prepared',lambda:None)
+    result=w.encryption_eligibility(source,[path])[path]
+    assert result['encryption_eligible'] is False and result['encryption_code']==code
+    assert not result.get('ignored') and 'PRIVATE' not in str(result)
+
+
+def test_policy_eligibility_protected_path_does_not_obscure_safe_neighbors(save_fixture):
+    _,w,root,remote=save_fixture
+    folder=root/'homeassistant/.storage';folder.mkdir(exist_ok=True)
+    protected='homeassistant/.storage/auth';ignored='homeassistant/.storage/new.tmp';safe='homeassistant/.storage/core.config'
+    for path in (protected,ignored,safe):(root/path).write_text('Synthetic metadata fixture')
+    w.git._raw(('add','-f','--',protected,safe))
+    before=w._index();source=tip(remote)
+    rows={row['path']:row for row in w.tree('homeassistant/.storage',0,50)['items']}
+    assert rows[protected]['tracked'] is True and rows[protected]['encryption_code']=='unsafe'
+    assert rows[safe]['tracked'] is True and rows[safe]['encryption_eligible'] is True
+    assert rows[ignored]['tracked'] is False and rows[ignored]['encryption_code']=='ignored'
+    assert rows[ignored]['ignored'] is True and rows[ignored]['ignore_source']=='gitignore'
+    assert w._index()==before and tip(remote)==source
+
+
+@pytest.mark.parametrize('failure,code', [('io','policy_unreadable'),('git','git_failed'),('timeout','budget'),('malformed','malformed'),('changed','policy_changed')])
+def test_optional_ignore_failure_preserves_source_admission_and_shared_budget(save_fixture, monkeypatch, failure, code):
+    _,w,_,remote=save_fixture
+    source=tip(remote);path='homeassistant/configuration.yaml';before=w._index()
+    reader=w._read_file;raw=type(w.git)._raw;calls=[]
+    def unreadable(root, name, *args, **kwargs):
+        if failure=='io' and os.fsencode(name).endswith(b'.gitignore'): raise OSError('PRIVATE-CANARY')
+        if failure=='changed' and os.fsencode(name).endswith(b'.gitignore'): return b'*.yaml\n'
+        return reader(root,name,*args,**kwargs)
+    def broken(g, command, **kwargs):
+        if 'check-ignore' in command:
+            calls.append(command)
+            if failure=='git':raise GitFailure('PRIVATE-CANARY')
+            if failure=='timeout':raise TimeoutError('PRIVATE-CANARY')
+            if failure=='malformed':return b'malformed-output'
+        return raw(g,command,**kwargs)
+    monkeypatch.setattr(w,'_read_file',unreadable);monkeypatch.setattr(type(w.git),'_raw',broken)
+    assert w.encryption_eligibility(source,[path])[path]['encryption_eligible'] is True
+    result=w.encryption_eligibility(source,[path],observe_ignore=True)[path]
+    assert result['encryption_eligible'] is True and result['encryption_code']==''
+    assert result['ignore_code']==code and result['ignore_reason'] and not result.get('ignored')
+    assert 'PRIVATE' not in str(result) and len(calls)<=1
+    assert w._index()==before and tip(remote)==source
+
+
+def test_optional_ignore_preserves_required_failure_and_source_freshness(save_fixture, monkeypatch):
+    _,w,_,remote=save_fixture
+    source=tip(remote);tracked='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
+    actual=type(w.git)._raw
+    def fail(g,command,**kwargs):
+        if 'check-ignore' in command:raise GitFailure('Synthetic required failure')
+        return actual(g,command,**kwargs)
+    monkeypatch.setattr(type(w.git),'_raw',fail)
+    base=w.encryption_eligibility(source,[tracked,new])
+    assert w.encryption_eligibility(source,[tracked,new],observe_ignore=True)==base
+    assert all(not value['encryption_eligible'] for value in base.values())
+    changed=[]
+    def race(g,command,**kwargs):
+        result=actual(g,command,**kwargs)
+        if 'check-ignore' in command:changed.append(True)
+        return result
+    remote_commit=w.git.remote_commit
+    monkeypatch.setattr(type(w.git),'_raw',race)
+    monkeypatch.setattr(w.git,'remote_commit',lambda branch:'1'*40 if changed else remote_commit(branch))
+    value=w.encryption_eligibility(source,[tracked],observe_ignore=True)[tracked]
+    assert value['encryption_eligible'] is False and value['encryption_code']=='source_changed'
+    assert not value.get('ignored')
+
+
+@pytest.mark.parametrize('change', ['policy','exclude','prepared'])
+def test_required_policy_witnesses_survive_optional_batch(save_fixture, monkeypatch, change):
+    _,w,root,remote=save_fixture
+    source=tip(remote);tracked='homeassistant/configuration.yaml';new='homeassistant/new.yaml';ignored='homeassistant/blocked.tmp'
+    (root/ignored).write_text('Synthetic ignored fixture')
+    actual=w._encryption_eligibility;calls=[]
+    def between(*args,**kwargs):
+        value=actual(*args,**kwargs);calls.append(kwargs.get('observe_ignore',False))
+        if len(calls)==1:
+            if change=='policy':(root/'.gitignore').write_text('*.yaml\n')
+            elif change=='exclude':
+                file=w.git.git_dir/'info/exclude';file.parent.mkdir(exist_ok=True);file.write_text('*.yaml\n')
+            else:
+                value_prepared=w._prepared();value_prepared['skip']=[];w.prepared_path.write_text(json.dumps(value_prepared))
+        return value
+    monkeypatch.setattr(w,'_encryption_eligibility',between)
+    result=w.encryption_eligibility(source,[tracked,new,ignored],observe_ignore=True)
+    assert calls==[False,True]
+    assert result[new]['encryption_eligible'] is False
+    assert result[new]['encryption_code']==('source_changed' if change=='prepared' else 'policy_race')
+    assert not result[ignored].get('ignored')
+    if change!='prepared':assert result[tracked]['encryption_eligible'] is True
+    else:assert result[tracked]['encryption_eligible'] is False

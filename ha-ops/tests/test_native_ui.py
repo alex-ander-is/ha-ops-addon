@@ -600,7 +600,7 @@ const reply = data => ({ok:true,json:async()=>({ok:true,...data})});
 (async()=>{
  const n = new HaOpsNativePreview();
  const folder = path => ({path,name:path.split('/').pop(),kind:'directory',eligible:true,selectable:true,hasChildren:true});
- const file = path => ({path,name:path.split('/').pop(),kind:'file',eligible:true,selectable:false,hasChildren:false,index:'In Git index'});
+ const file = path => ({path,name:path.split('/').pop(),kind:'file',eligible:true,selectable:false,hasChildren:false,index:'In Git index',tracked:true});
  const data = new Map([
    ['', [folder('homeassistant')]],
    ['homeassistant', [folder('homeassistant/wide'),folder('homeassistant/other')]],
@@ -623,14 +623,14 @@ const reply = data => ({ok:true,json:async()=>({ok:true,...data})});
  assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[3],true);
  assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[5],true);
  n.toggleFolder('homeassistant/wide',false);n.toggleFolder('homeassistant/wide/reinclude',true);
- assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[3],false);
+ assert.equal(n.treeCheckbox(file('homeassistant/wide/file-0'),false).values[3],true);
  assert.equal(n.treeCheckbox(file('homeassistant/wide/reinclude/file'),false).values[3],true);
  const protectedRow={...file('homeassistant/.storage/auth'),eligible:false,reason:'Excluded by policy · Known storage credentials'};
- assert.equal(n.treeCheckbox(protectedRow,false).values[3],false);
+ assert.equal(n.treeCheckbox(protectedRow,false).values[3],true);
  assert.equal(n.treeCheckbox(protectedRow,false).values[5],true);
  await n.loadBranch('homeassistant/wide',true);
  assert.equal(n.treeBranches.get('homeassistant/wide').items.length,101);
- assert.equal(n.treeCheckbox(n.treeBranches.get('homeassistant/wide').items[100],false).values[3],false);
+ assert.equal(n.treeCheckbox(n.treeBranches.get('homeassistant/wide').items[100],false).values[3],true);
  n.toggleTree('homeassistant/wide',false);assert.equal(n.visibleTreeRows().length,3);
  n.toggleTree('homeassistant/wide',true);n.toggleTree('homeassistant/other',true);await n.treeQueue;
  const draft=JSON.stringify(n.draft);n.config={selection:{include:[],exclude:[]}};n.updated(new Map([['config',{}]]));assert.equal(JSON.stringify(n.draft),draft);
@@ -964,8 +964,20 @@ def _assert_tree_checkbox_bindings(source=None):
  n.draft={include:['homeassistant'],exclude:[]};const uniform=check(folder,true,false,false);
  n.draft={include:[],exclude:[]};check(folder,false,false,false);
  n.draft={include:['homeassistant'],exclude:['homeassistant/child']};
- const file={kind:'file',path:'homeassistant/file.yaml',name:'file.yaml',eligible:true,selectable:false};check(file,true,false,true);
- n.draft={include:[],exclude:[]};check(file,false,false,true);
+ const file={kind:'file',path:'homeassistant/file.yaml',name:'file.yaml',eligible:true,selectable:false,tracked:true};check(file,true,false,true);
+ n.draft={include:[],exclude:[]};check(file,true,false,true);
+ check({...file,tracked:false},false,false,true);check({...file,tracked:null},false,true,true);
+ check({...file,eligible:false},true,false,true);
+ check(n.staleTreeRow(file),false,true,true);
+ const state={checked:true,indeterminate:false};eventHandler(check({...file,tracked:false},false,false,true),'change')({target:state,currentTarget:state});assert.equal(state.checked,false);
+ n.treeBranches=new Map([['homeassistant',{items:[{...file,tracked:false,index:'Not in Git index'}]}]]);
+ n.syncEncryptionRows([{path:file.path,encrypted:true}],undefined);assert.equal(n.treeBranches.get('homeassistant').items[0].tracked,false);assert.equal(n.treeBranches.get('homeassistant').items[0].index,'Not in Git index');
+ const ignored={...file,tracked:false,ignored:true,ignore_source:'gitignore',encryption_eligible:false,encryption_code:'ignored',encryption_reason:'Ignored by .gitignore'};
+ assert(n.treeDetails(ignored).includes('Encryption and tracking are disabled by .gitignore'));
+ assert(n.treeDetails({...ignored,tracked:true}).includes('Encryption is disabled by .gitignore'));
+ assert(!n.treeDetails({...ignored,tracked:true}).includes('tracking are disabled'));
+ assert(n.treeDetails({...ignored,encryption_eligible:true}).includes('Tracking is disabled by .gitignore'));
+ assert(n.treeDetails({...ignored,ignore_source:'info_exclude'}).includes('disabled by Git info/exclude'));
  // The handler must use current mixed state, rather than uniform render-time state.
  n.draft={include:['homeassistant'],exclude:['homeassistant/child']};const before=n.draft;
  const host={checked:false,indeterminate:false},input={checked:false,indeterminate:false};let requested;
@@ -979,7 +991,7 @@ def _assert_tree_checkbox_bindings(source=None):
 
 def test_tree_checkbox_binding_contract_rejects_missing_or_constant_mixed_state():
     source=SOURCE.read_text()
-    binding='.indeterminate=${live(folder && state.indeterminate)}'
+    binding='.indeterminate=${live(state.indeterminate)}'
     assert source.count(binding)==1
     for replacement in ('.indeterminate=${false}', ''):
         try:
@@ -2273,4 +2285,63 @@ def test_refused_or_unknown_intention_does_not_claim_acknowledgment():
   n.encryptionRequest=async()=>{posts++;if(boundary==='unknown')throw Error('lost POST response');return {response:{ok:false,status:409},value:{ok:false,message:'Definite refusal'}};};
   await n.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});assert.equal(posts,1);assert.equal(n.encryptionAcknowledgedIntent,null);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);assert.equal(n.encryptionStatus.files.length,0);assert.equal(n.encryptionIntentUncertain,boundary==='unknown');assert(!n.encryptionManagementError.includes('was accepted'));
  }
+ """)
+
+
+def test_fresh_eligibility_replaces_ignore_evidence_but_state_only_updates_preserve_it():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.config={source:'fixed'};
+ const old={path:'homeassistant/a.tmp',kind:'file',tracked:false,index:'Not in Git index',encrypted:false,
+   encryption_eligible:false,encryption_code:'ignored',encryption_reason:'Ignored by .gitignore',ignored:true,ignore_source:'gitignore'};
+ const reset=()=>n.treeBranches=new Map([['homeassistant',{items:[{...old}]}]]);
+ for(const code of ['policy_changed','git_failed','policy_unreadable','source_changed','budget','malformed','policy_race','']){
+   reset();n.syncEncryptionRows([{path:old.path,encryption_eligible:!code,encryption_code:code,encryption_reason:code?'Current classified reason':''}],'fixed');
+   const row=n.treeBranches.get('homeassistant').items[0];assert.equal(row.ignored,false);assert.equal(row.ignore_source,null);
+   assert(!n.treeDetails(row).includes('disabled by .gitignore'));assert.equal(row.tracked,false);
+ }
+ reset();n.syncEncryptionRows([{path:old.path,encrypted:true,decrypted:true}],'fixed');
+ let row=n.treeBranches.get('homeassistant').items[0];assert.equal(row.ignored,true);assert.equal(row.ignore_source,'gitignore');
+ reset();n.syncEncryptionRows([{path:old.path,encryption_eligible:false,encryption_code:'ignored',encryption_reason:'Ignored by Git info/exclude',ignored:true,ignore_source:'info_exclude'}],'fixed');
+ row=n.treeBranches.get('homeassistant').items[0];assert(n.treeDetails(row).includes('disabled by Git info/exclude'));assert(!n.treeDetails(row).includes('disabled by .gitignore'));
+ """)
+
+
+def test_all_classified_encryption_refusals_reconcile_pending_rows_and_clear_old_ignore():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.config={source:'fixed'};
+ const old={path:'homeassistant/a.tmp',kind:'file',tracked:false,index:'Not in Git index',eligible:true,encrypted:false,
+   intended_encrypt:true,encryption_pending:true,encryption_eligible:true,ignored:true,ignore_source:'gitignore'};
+ for(const code of ['ignored','policy_changed','policy_missing','unsafe','kind','unavailable','source_changed','budget','malformed','policy_race','policy_unreadable','git_failed']){
+   n.treeBranches=new Map([['homeassistant',{items:[{...old}]}]]);n.encryptionStatus={files:[{...old}]};
+   n.applyEncryptionRefusal({phase:'pre_effect',code,path:old.path,reason:'Current safe reason'});
+   for(const row of [n.treeBranches.get('homeassistant').items[0],n.encryptionStatus.files[0]]){
+     assert.equal(row.encryption_eligible,false,code);assert.equal(row.encryption_code,code);assert.equal(row.encryption_reason,'Current safe reason');
+     assert.equal(row.ignored,false);assert.equal(row.ignore_source,null);assert.equal(row.tracked,false);assert.equal(row.eligible,true);
+     assert.equal(row.intended_encrypt,true);assert.equal(row.encryption_pending,true);
+   }
+ }
+ n.treeBranches=new Map([['homeassistant',{items:[{...old}]}]]);
+ n.applyEncryptionRefusal({phase:'pre_effect',code:'untrusted',path:old.path,reason:'unsafe arbitrary reason'});
+ assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_eligible,true);
+ """)
+
+
+def test_typed_ignored_refusal_retains_exact_verified_origin_and_combined_copy():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();n.config={source:'fixed'};
+ const old={path:'homeassistant/a.tmp',kind:'file',eligible:true,tracked:false,index:'Not in Git index',encrypted:false,
+   intended_encrypt:true,encryption_pending:true,encryption_eligible:true,ignored:true,ignore_source:'gitignore'};
+ for(const [reason,origin,label] of [['Ignored by .gitignore','gitignore','.gitignore'],['Ignored by Git info/exclude','info_exclude','Git info/exclude'],['Ignored by Git exclude policy','other','Git exclude policy']]){
+   n.treeBranches=new Map([['homeassistant',{items:[{...old}]}]]);n.encryptionStatus={files:[{...old}]};
+   n.applyEncryptionRefusal({phase:'pre_effect',code:'ignored',path:old.path,reason});
+   for(const row of [n.treeBranches.get('homeassistant').items[0],n.encryptionStatus.files[0]]){
+     assert.equal(row.ignored,true);assert.equal(row.ignore_source,origin);assert.equal(row.encryption_eligible,false);
+     assert(n.treeDetails(row).includes(`Encryption and tracking are disabled by ${label}`));
+     assert(n.treeDetails({...row,tracked:true}).includes(`Encryption is disabled by ${label}`));
+   }
+ }
+ n.treeBranches=new Map([['homeassistant',{items:[{...old}]}]]);
+ n.applyEncryptionRefusal({phase:'pre_effect',code:'ignored',path:old.path,reason:'PRIVATE arbitrary .gitignore suffix',ignore_source:'gitignore'});
+ const row=n.treeBranches.get('homeassistant').items[0];assert.equal(row.ignored,false);assert.equal(row.ignore_source,null);
+ assert(!n.treeDetails(row).includes('disabled by .gitignore'));
  """)
