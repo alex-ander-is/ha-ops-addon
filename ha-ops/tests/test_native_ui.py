@@ -2257,7 +2257,7 @@ def test_acknowledged_intention_survives_failed_status_and_readonly_reload(opera
  let posts=0,reads=0,fail=true;n.encryptionRequest=async(path)=>{if(path.endsWith('/intention')){posts++;return {response:{ok:true},value:{ok:true,path:row.path,encrypt:enabled,pending:operation!=='cancel'}};}reads++;if(fail)throw Error('aborted status');return {response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='cancel'?[]:[{...row,intended_encrypt:enabled,encryption_pending:true}]}};};
  await n.encryptionAction('intention',{path:row.path,enabled,confirmed:operation==='unencrypt'});
  assert.equal(posts,1);assert.equal(reads,1);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,enabled);assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);assert(n.encryptionStatus.files[0].intention_acknowledged);assert(n.encryptionStatus.status_unavailable);assert(n.usableEncryptionKey());assert(n.encryptionIntentUncertain);assert(n.encryptionManagementError.includes('was accepted'));
- if(operation==='enable'){const cancel=allTemplates(n.structureTemplate(false)).find(t=>t.strings.some(part=>part.includes('Cancel Pending Encryption')));assert(cancel);assert.equal(valueAfter(cancel,'?disabled'),true);}
+ if(operation==='enable'){const templates=allTemplates(n.structureTemplate(false));assert(!templates.some(t=>t.strings.some(part=>part.includes('Cancel Pending Encryption'))));const revert=templates.find(t=>t.strings.some(part=>part.includes('data-testid="revert-selection"')));assert(revert);assert.equal(valueAfter(revert,'?disabled'),false);}
  assert.equal(valueAfter(n.encryptionCheckbox(n.treeBranches.get('homeassistant').items[0],false),'?disabled'),true);
  n.runCommand=()=>{throw Error('publication must remain fenced');};await n.reviewEncryption();await n.encryptionAction('intention',{path:row.path,enabled:!enabled,confirmed:true});assert.equal(posts,1);
  await n.encryptionAction('status');assert.equal(posts,1);assert.equal(reads,2);assert(n.encryptionIntentUncertain);assert(n.usableEncryptionKey());assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);
@@ -2413,4 +2413,54 @@ def test_failed_tree_refresh_revokes_enable_but_preserves_desired_track_off():
  check(n.treeBranches.get('homeassistant').items[0],false,true);
  n.syncEncryptionRows([{path:fresh.path,encryption_eligible:true,encryption_code:'',encryption_reason:''}],'fixed');
  check(n.treeBranches.get('homeassistant').items[0],true,false);
+ """)
+
+
+def test_selection_footer_reset_success_failure_unknown_and_late_projection():
+    _diff_row_js(r"""
+ global.columnBodyRenderer=()=>null;
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const source='a'.repeat(40),path='homeassistant/a.yaml';
+ const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source,confirmed:true,exact_file_selection:true,selection:{include:['homeassistant'],exclude:[],file_include:[],file_exclude:[]}},draft:{include:[],exclude:[],file_include:[],file_exclude:[path]},dirty:true,scopeDirty:true,renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.guardDiscard=(_d,perform)=>perform();n.encryptionLoad='loaded';n.encryptionStatus={ok:true,source,active:'key',keys:{key:'recipient'},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:true}]};n.treeBranches=new Map([['homeassistant',{items:[{path,kind:'file',eligible:true,encrypted:true,intended_encrypt:false,encryption_pending:true}]}]]);return n;};
+ const status={ok:true,source,active:'key',keys:{key:'recipient'},selection_reset:true,plaintext_acknowledged:false,files:[{path,encrypted:true,intended_encrypt:true,encryption_pending:false}]};
+ let n=make(),posts=0;assert(n.canRevertSelection());n.encryptionRequest=async(route,options)=>{if(route.endsWith('/reset')){posts++;assert.deepEqual(JSON.parse(options.body),{expected_source:source});return {response:{ok:true,status:200},value:{ok:true,reset:true,source}};}return {response:{ok:true},value:status};};
+ await n.revertSelectionChanges();assert.equal(posts,1);assert.deepEqual(n.draft,n.config.selection);assert(!n.dirty && !n.scopeDirty);assert.equal(n.selectionResetState,'done');assert(n.selectionStatus().includes('Git and Home Assistant files are unchanged'));assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionStatus.active,'key');
+ n=make();n.encryptionRequest=async()=>({response:{ok:false,status:409},value:{ok:false,message:'Another operation requires recovery'}});const draft=n.draft;await n.revertSelectionChanges();assert.equal(n.draft,draft);assert(n.dirty);assert.equal(n.selectionResetState,'error');assert(n.selectionStatus().includes('requires recovery'));assert(n.encryptionStatus.files[0].encryption_pending);
+ n.toggleTrackingFile('homeassistant/newer.yaml',true);const newer=JSON.stringify(n.draft);n.encryptionRequest=async()=>({response:{ok:true},value:status});await n.encryptionAction('status');assert.equal(JSON.stringify(n.draft),newer);assert(n.dirty);assert.notEqual(n.selectionResetState,'done');
+ n=make();n.encryptionRequest=async()=>{throw Error('network failure');};await n.revertSelectionChanges();assert.equal(n.selectionResetState,'uncertain');assert(n.dirty && n.encryptionIntentUncertain);assert(!n.selectionStatus().includes('changes reverted.'));assert(n.canRevertSelection());
+ const reload=allTemplates(n.structureTemplate(false)).find(t=>t.strings.some(part=>part.includes('data-testid="reload-selection-status"')));assert(reload);assert.equal(valueAfter(reload,'?disabled'),false);
+ const held=JSON.stringify(n.draft);n.toggleTrackingFile('homeassistant/another.yaml',true);n.toggleFolder('homeassistant',true);assert.equal(JSON.stringify(n.draft),held);assert.equal(n.selectionResetState,'uncertain');assert(n.selectionResetError);
+ const lockedFile={path,kind:'file',eligible:true,tracking_eligible:true,tracked:true};assert.equal(valueAfter(n.treeCheckbox(lockedFile,false),'?disabled'),true);assert.equal(valueAfter(n.treeCheckbox({path:'homeassistant',kind:'directory',eligible:true,selectable:true},false),'?disabled'),true);
+ let confirms=0;n.runCommand=()=>{confirms++;};await n.act('native_confirm_selection');assert.equal(confirms,0);
+ assert(!n.finishSelectionReset({...status,source:'b'.repeat(40)}));assert(n.dirty);assert(!n.finishSelectionReset({...status,files:[]}));assert(n.dirty);assert(!n.finishSelectionReset({...status,files:[...status.files,...status.files]}));
+ n.encryptionRequest=async()=>({response:{ok:true},value:status});await n.encryptionAction('status');assert.equal(n.selectionResetState,'done');assert(!n.dirty && !n.scopeDirty && !n.encryptionIntentUncertain);
+ n=make();let reply;n.encryptionRequest=()=>new Promise(resolve=>reply=resolve);const pending=n.revertSelectionChanges();n.config={...n.config,source:'b'.repeat(40)};reply({response:{ok:true},value:{ok:true,reset:true,source}});await pending;assert(n.dirty);assert.notEqual(n.selectionResetState,'done');
+ n=make();n.blocked=true;n.encryptionRequest=()=>{throw Error('must not dispatch');};await n.revertSelectionChanges();assert(n.dirty);assert.equal(n.encryptionOwner,null);
+ """)
+
+
+def test_intention_notice_uses_actual_preview_evidence_and_footer_has_single_action_row():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.columnBodyRenderer=()=>null;
+ for(const preview of [false,true]){
+  const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,config:{source:'fixed',confirmed:true,selection:{include:['homeassistant'],exclude:[]}},encryptionLoad:'loaded',encryptionStatus:{source:'fixed',active:'key',keys:{key:'recipient'},files:[]},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{},previewEvidence:()=>preview});
+  n.guardDiscard=(_d,perform)=>perform();n.encryptionRequest=async route=>({response:{ok:true},value:route.endsWith('/intention')?{ok:true}:{ok:true,source:'fixed',keys:{key:'recipient'},files:[{path:'homeassistant/a.yaml',encryption_pending:true,intended_encrypt:true,encrypted:false}]}});
+  await n.encryptionAction('intention',{path:'homeassistant/a.yaml',enabled:true,confirmed:false});
+  assert.equal(n.encryptionNotice,preview?'Previous Preview was cleared. Run a new Preview.':'');assert(n.selectionStatus().includes('Encryption changes are pending'));
+  const footer=allTemplates(n.structureTemplate(false));const actions=footer.filter(t=>t.strings.some(part=>part.includes('class="selection-actions"')));assert.equal(actions.length,1);
+  const literal=footer.map(t=>t.strings.join('')).join('');assert(literal.includes('</vaadin-grid>\n      <div class="tree-selection-footer"'));
+  for(const label of ['Apply Selected Encryption','Revert Selection Changes','Confirm Selection Changes'])assert(literal.includes(label));
+  assert(!literal.includes('Cancel Pending Encryption'));
+ }
+ """)
+
+
+def test_reset_projection_requires_confirmed_selection_consistent_encrypt_state():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),source='a'.repeat(40),path='homeassistant/a.yaml';n.config={source,confirmed:true,selection:{include:['homeassistant'],exclude:[]}};n.selectionResetSource=source;n.draft={include:[],exclude:[]};n.dirty=true;n.selectionResetState='uncertain';n.dispatchEvent=()=>{};global.CustomEvent=class{};
+ const status={ok:true,source,selection_reset:true,plaintext_acknowledged:false,keys:{},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:false}]};
+ assert(!n.resetStatusConfirmed(status));assert(!n.finishSelectionReset(status));assert(n.dirty);assert.equal(n.selectionResetState,'uncertain');
+ assert(!n.finishSelectionReset({...status,files:[{path,encrypted:false,intended_encrypt:true,encryption_pending:false}]}));assert(n.dirty);
+ n.config.selection={include:['homeassistant'],exclude:[],file_include:[],file_exclude:[path]};
+ assert(n.resetStatusConfirmed(status));assert(n.finishSelectionReset(status));assert(!n.dirty);assert.deepEqual(n.draft.file_exclude,[path]);
  """)

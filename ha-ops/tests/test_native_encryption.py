@@ -1335,3 +1335,109 @@ def test_qualified_plaintext_warning_expires_before_first_object_write(save_fixt
             if phase=='staging':w.encryption.expire_view('plaintext-expiry')
         w.save.checkpoint=expire;assert not save(ctx,reviewed)['ok']
         assert tip(remote)==source and raw not in all_objects(w.git.git_dir)
+
+
+def test_reset_selection_actual_http_real_git_checkpoint(save_fixture,age):
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    import encryption_web
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture
+    session='reset-http-admin';old='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
+    with request_scope(session,lambda:None):
+        w.encryption.store=KeyStore(w.data.parent,age);first=new_key(w.encryption.store,age,w.data.parent)
+        w.encryption.intention(tip(remote),old,True);assert save(ctx,encryption_review(ctx,[old]))['ok']
+        source=tip(remote);second=new_key(w.encryption.store,age,w.data.parent)
+        w.encryption.generation+=1
+        w.encryption.intention(source,old,False,confirmed=True);w.encryption.intention(source,new,True)
+        w.encryption.pending['other-session']={new:None};w.encryption.plaintext_ack[session]=('synthetic-ack',)
+        w.encryption.plaintext_ack['other-session']=('other-ack',)
+        before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),fingerprint(w.encryption.store.directory))
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def send_json(self,value,status=200):
+            raw=json.dumps(value).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+        def do_POST(self):
+            with request_scope(session,lambda:None):assert encryption_web.request(self,ctx)
+        def do_GET(self):
+            with request_scope(session,lambda:None):assert encryption_web.request(self,ctx)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        connection=http.client.HTTPConnection(*server.server_address,timeout=5)
+        raw=json.dumps({'expected_source':source});connection.request('POST','/encryption/reset',raw,{'Content-Type':'application/json'})
+        response=connection.getresponse();receipt=json.loads(response.read());assert response.status==200 and receipt['reset'] and receipt['source']==source
+        connection.request('GET','/encryption/status');response=connection.getresponse();state=json.loads(response.read());assert response.status==200
+        assert state['selection_reset'] and not state['plaintext_acknowledged']
+        assert len(state['files'])==1 and state['files'][0]['path']==old and state['files'][0]['encrypted'] and not state['files'][0]['encryption_pending']
+        connection.close()
+    finally:server.shutdown();server.server_close();thread.join(timeout=3)
+    with request_scope(session,lambda:None):
+        assert w.encryption.intended(source,old)['key_id']==first['key_id']
+        assert w.encryption.store.public()['active']==second['key_id']
+        assert session not in w.encryption.pending and session not in w.encryption.plaintext_ack
+        assert w.encryption.pending['other-session']=={new:None} and w.encryption.plaintext_ack['other-session']==('other-ack',)
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),fingerprint(w.encryption.store.directory))==before
+        assert command(ctx,'native_preview',{'direction':'save'})['ok']
+        assert w.encryption.intended('1'*40,old,w._tree(source))['key_id']==second['key_id']
+        w.encryption.intention(source,old,True);assert w.encryption.intended(source,old)['key_id']==second['key_id']
+        w.encryption.reset_selection(source);w.encryption.generation+=1;assert w.encryption.intended(source,old)['key_id']==second['key_id']
+        w.encryption.reset_selection(source);w.encryption.expire_view(session);assert w.encryption.intended(source,old)['key_id']==second['key_id']
+
+
+def test_reset_selection_rechecks_authority_after_blocking_source_probe(save_fixture):
+    ctx,w,root,remote=save_fixture;session='reset-source-probe';source=tip(remote);allowed=[True]
+    def guard():
+        if not allowed[0]:raise EncryptionFailure('Fixture authority revoked')
+    with request_scope(session,guard):
+        w.encryption.pending[session]={'homeassistant/new.yaml':None};w.encryption.plaintext_ack[session]=('ack',)
+        w.display_previews['retained']='preview';w.save.reviewed={'retained':True}
+        before=(dict(w.encryption.pending),dict(w.encryption.plaintext_ack),dict(w.encryption.selection_resets),dict(w.display_previews),dict(w.save.reviewed))
+        actual=w.git.remote_commit
+        def revoke(branch):
+            value=actual(branch);allowed[0]=False;return value
+        with mock.patch.object(w.git,'remote_commit',side_effect=revoke):
+            with pytest.raises(EncryptionFailure,match='revoked'):w.encryption.reset_selection(source)
+        assert (w.encryption.pending,w.encryption.plaintext_ack,w.encryption.selection_resets,w.display_previews,w.save.reviewed)==before
+
+
+def test_reset_route_refuses_unknown_operation_stale_source_extra_fields_and_missing_authority(save_fixture):
+    from email.message import Message
+    from types import SimpleNamespace
+    import encryption_web
+    ctx,w,root,remote=save_fixture;session='reset-refusal';source=tip(remote)
+    w.encryption.pending[session]={'homeassistant/new.yaml':None};w.encryption.plaintext_ack[session]=('ack',)
+    w.display_previews['retained']='preview'
+    before=(dict(w.encryption.pending),dict(w.encryption.plaintext_ack),dict(w.encryption.selection_resets),dict(w.display_previews),w._index(),git(remote,'show-ref'))
+    def call(body,allowed=True,authority=True):
+        data=json.dumps(body).encode();headers=Message();headers['Content-Length']=str(len(data));headers['Content-Type']='application/json';output=[]
+        handler=SimpleNamespace(path='/encryption/reset',command='POST',headers=headers,rfile=io.BytesIO(data),send_json=lambda value,status=200:output.append((status,value)))
+        with mock.patch('web.reserve_action_slot',return_value=(allowed,{},allowed)),mock.patch('web.release_action_slot'):
+            if authority:
+                with request_scope(session,lambda:None):assert encryption_web.request(handler,ctx)
+            else:assert encryption_web.request(handler,ctx)
+        return output[0]
+    assert call({'expected_source':source},allowed=False)[0]==409
+    assert call({'expected_source':'0'*40})[0]==403
+    assert call({'expected_source':source,'extra':True})[0]==403
+    assert call({'expected_source':source},authority=False)[0]==403
+    with mock.patch.object(w.git,'remote_commit',side_effect=GitFailure('PRIVATE-CANARY')):
+        status,value=call({'expected_source':source});assert status==403 and 'inspection unavailable' in value['message'] and 'PRIVATE' not in str(value)
+    assert (w.encryption.pending,w.encryption.plaintext_ack,w.encryption.selection_resets,w.display_previews,w._index(),git(remote,'show-ref'))==before
+
+
+def test_management_shared_resolver_reuses_one_policy_catalog_and_selection_snapshot(save_fixture):
+    from native_scope import Selection
+    _,w,_,remote=save_fixture;source=tip(remote);session='projection-cost'
+    current=dict(format='age-v1',key_id='old',recipient='old-recipient');next_entry=dict(format='age-v1',key_id='new',recipient='new-recipient')
+    paths=['homeassistant/file-%03d.yaml'%i for i in range(100)];policy=EncryptionPolicy({path:dict(current) for path in paths})
+    catalog=dict(active='new',keys={'old':'old-recipient','new':'new-recipient'})
+    with request_scope(session,lambda:None),mock.patch.object(w.encryption,'policy',return_value=policy) as policies,mock.patch.object(w.encryption.store,'public',return_value=catalog) as catalogs,mock.patch.object(w.scope,'load',return_value=Selection(('homeassistant',),())) as selections,mock.patch.object(w,'encryption_eligibility',side_effect=lambda source,items,tree:{path:dict(encryption_eligible=True,encryption_code='',encryption_reason='') for path in items}):
+        rows=w.encryption.management(source,{})
+        assert len(rows)==100 and all(row['encryption_pending'] for row in rows)
+        assert policies.call_count==catalogs.call_count==selections.call_count==1
+        w.encryption.selection_resets[session]=(source,w.encryption.generation,w.encryption.session_epochs.get(session,0))
+        w.encryption.pending[session]={paths[0]:None}
+        rows=w.encryption.management(source,{})
+        assert rows[0]['encryption_pending'] and not any(row['encryption_pending'] for row in rows[1:])
+        assert policies.call_count==catalogs.call_count==selections.call_count==2

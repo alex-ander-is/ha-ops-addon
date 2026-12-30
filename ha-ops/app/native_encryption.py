@@ -523,6 +523,7 @@ class Encryption:
         self.generation = 0
         self.pending = {}
         self.plaintext_ack = {}
+        self.selection_resets = {}
         self.session_epochs = {}
         self.probes = {}
         self.validated_recipients = set()
@@ -632,25 +633,59 @@ class Encryption:
         self.session_epochs[session] = self.session_epochs.get(session, 0) + 1
         self.pending.pop(session, None)
         self.plaintext_ack.pop(session,None)
+        self.selection_resets.pop(session,None)
         self.decrypted = {marker for marker in self.decrypted if marker[0] != session}
         self.workflow.display_previews.clear()
         self.workflow.save.clear_review()
         self.workflow.apply.clear_review()
 
-    def intended(self, commit, path, tree=None):
+    def intended(self, commit, path, tree=None, *, _policy=None, _catalog=None):
         path = os.fsdecode(path)
-        current = self.policy(commit, tree).files.get(path)
+        current = (_policy if _policy is not None else self.policy(commit, tree)).files.get(path)
         if self.session is None:
             return current
         pending = self.pending.get(self.session, {})
         if path in pending:
             return pending[path]
+        if self.selection_reset_matches(commit): return current
         if current is not None:
-            catalog = self.store.public()
+            catalog = _catalog if _catalog is not None else self.store.public()
             active = catalog['active']
             if active is not None and active != current['key_id']:
                 return dict(format='age-v1', recipient=catalog['keys'][active], key_id=active)
         return current
+
+    def selection_reset_matches(self, commit):
+        return self.session is not None and self.selection_resets.get(self.session)==(commit,self.generation,self.session_epochs.get(self.session,0))
+
+    def reset_selection(self, expected_source):
+        # Discard current-session file intentions without touching durable state.
+        if not isinstance(expected_source,str) or not re.fullmatch('[0-9a-f]{40}',expected_source):
+            raise EncryptionFailure('Exact prepared source required for selection reset')
+        self.fresh()
+        session=self.session
+        marker=(expected_source,self.generation,self.session_epochs.get(session,0))
+        try:
+            prepared=self.workflow._prepared()
+            unchanged=(prepared is not None and prepared['source']==expected_source
+                       and self.workflow._prepared()==prepared
+                       and self.workflow.git.remote_commit(prepared['branch'])==expected_source
+                       and self.session==session and marker==(expected_source,self.generation,self.session_epochs.get(session,0)))
+        except (OSError,ValueError,GitFailure):
+            raise EncryptionFailure('Git source inspection unavailable; reload before reverting selection') from None
+        if not unchanged: raise EncryptionFailure('Git source changed; reload before reverting selection')
+        self.fresh()
+        if self.session!=session or marker!=(expected_source,self.generation,self.session_epochs.get(session,0)):
+            raise EncryptionFailure('Selection reset authority changed; reload and retry')
+        # All blocking inspection is complete. These session-local mutations
+        # publish no file bytes, selection document, key change or Git operation.
+        self.pending.pop(session,None)
+        self.plaintext_ack.pop(session,None)
+        self.selection_resets[session]=marker
+        self.workflow.save.clear_review()
+        self.workflow.apply.clear_review()
+        self.workflow.display_previews.clear()
+        return dict(reset=True,source=expected_source)
 
     def plaintext_allowed(self, commit, path):
         if path!='homeassistant/.storage/core.config_entries': return False
@@ -700,14 +735,14 @@ class Encryption:
         paths = sorted(set(current.files) | set(self.pending.get(self.session, {})))
         if len(paths) > 2000:
             raise EncryptionFailure('Encryption management path limit exceeded')
-        catalog = self.store.public()
-        active, pending = catalog['active'], self.pending.get(self.session, {})
+        catalog=self.store.public()
+        selection=self.workflow.scope.load()
         rows = []
         for path in paths:
             entry = current.files.get(path)
-            desired = pending.get(path) if path in pending else (dict(format='age-v1', recipient=catalog['keys'][active], key_id=active) if entry is not None and active is not None and active != entry['key_id'] else entry)
+            desired = self.intended(commit,path,tree,_policy=current,_catalog=catalog)
             oid = tree.get(path_bytes(path), (None, None))[1]
-            selected=self.workflow.scope.load().selected(path)
+            selected=selection.selected(path)
             rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=selected and desired is not None,
                              encryption_pending=selected and entry != desired,
                              decrypted=(self.session, commit, path, oid, self.generation) in self.decrypted))

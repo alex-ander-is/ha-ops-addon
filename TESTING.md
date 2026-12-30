@@ -251,6 +251,14 @@ basenames, exact installed slugs and real ordinary Git index, with unchanged
 index identity/bytes/mode; see the qualification ledger. The full repository
 suite remains the pre-push gate, rather than a repeated developer iteration.
 
+The attached selection footer and current-session Revert use existing
+`test_native_ui.py -k 'selection_footer_reset or intention_notice'` and
+`test_native_encryption.py -k 'reset_selection or reset_route'` guards. The actual
+HTTP/real-Git reset checkpoint binds a disposable loopback listener; run that
+selector in the approved host context if a sandbox denies socket binding. It
+shuts down its listener and verifies unchanged live files, Git/index/refs,
+confirmed selection and key catalog. Use a fresh protected-runner basetemp.
+
 ## Observed Tracked Structure sizes
 
 The additive row `size_info` reports logical lengths of ordinary files and the
