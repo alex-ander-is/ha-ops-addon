@@ -2,6 +2,13 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.5.2
+
+- Show actual file tracking and precise ignore reasons.
+- Display file tracking independently of folder selection; leave new ignored files unchecked.
+- Explain whether .gitignore disables tracking, encryption, or both.
+- Keep protected-path failures local to each file, classify inspection failures, and clear stale ignore status after refresh.
+
 ## 3.5.1
 
 - Fix encryption policy checks and status recovery.
