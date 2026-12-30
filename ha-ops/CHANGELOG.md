@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.5.1
+
+- Fix encryption policy checks and status recovery.
+- Disable Encrypt for new files excluded by Git ignore policy and explain the reason immediately; preserve normal tracked-file behavior.
+- Recheck source and live ignore rules, retain blocked pending intentions, and support explicit cancellation without publishing plaintext.
+- Show clear encryption warnings and bounded operation steps and errors in Log, including truthful publication outcomes.
+- Preserve acknowledged Encrypt selections and the Encrypted list when status loading fails, and reconcile through read-only status reload without replaying changes.
+
 ## 3.5.0
 
 - Manage file encryption directly from Tracked Structure.
