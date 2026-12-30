@@ -2,6 +2,15 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.6.1
+
+- Make tree selections reversible with clear summaries and actions
+- Attach selection summaries and contextual status below the tree.
+- Align Apply Selected Encryption, Revert Selection Changes and Confirm Selection Changes below the gray section on the right.
+- Revert unpublished tracking and encryption choices without changing Git, keys or live Home Assistant files.
+- Reconcile uncertain reset outcomes explicitly and preserve newer selections.
+- Keep status projection linear and reject contradictory reset responses.
+
 ## 3.6.0
 
 - Choose file tracking explicitly with optional encryption
