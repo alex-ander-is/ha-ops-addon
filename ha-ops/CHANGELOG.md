@@ -2,6 +2,15 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.6.0
+
+- Choose file tracking explicitly with optional encryption
+- Select folders in bulk and keep exact file exceptions.
+- Require confirmed Track before Encrypt and enforce the subset on the server.
+- Remove excluded Git files through reviewed Commit while preserving live HA files and encrypted history.
+- Keep ignored and protected files unavailable with clear reasons, including failed-refresh states.
+- Add real Git/Age, selection, stale-state and checkbox regression coverage.
+
 ## 3.5.2
 
 - Show actual file tracking and precise ignore reasons.
