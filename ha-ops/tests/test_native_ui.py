@@ -876,21 +876,30 @@ const handler=(template,name)=>template.values[template.strings.findIndex(part=>
  assert(literal.includes('aria-describedby="native-source-policy-help"'));
  assert(literal.includes('id="native-source-policy-help"'));
  for(const text of ['without writing live Home Assistant files','new untracked additions','already tracked stay tracked','Preview reports the policy discrepancy','Run Preview again'])assert(literal.includes(text));
- assert(literal.includes('class="folder-selection-dialog"'));
- assert(literal.includes('.accessibleDescriptionRef='));assert(page.values.includes('folder-selection-description'));
- assert(literal.includes('id="folder-selection-description"'));
- n.confirmOpen=true;handler(page,'cancel')();assert.equal(n.confirmOpen,false);assert.equal(calls.length,0);assert.deepEqual(n.draft,{include,exclude});
+ const dialog=templates(page).find(t=>t.strings.some(part=>part.includes('class="folder-selection-dialog"')));assert(dialog);
+ const dialogLiteral=dialog.strings.join('');
+ assert(dialogLiteral.includes('.accessibleDescriptionRef='));assert(dialog.values.includes('folder-selection-description'));
+ assert(dialogLiteral.includes('id="folder-selection-description"'));
+ n.confirmOpen=true;handler(dialog,'cancel')();assert.equal(n.confirmOpen,false);assert.equal(calls.length,0);assert.deepEqual(n.draft,{include,exclude});
  n.confirmOpen=true;let complete;n.runCommand=(command,payload)=>{calls.push({command,payload});return new Promise(resolve=>{complete=resolve;});};
- const confirming=handler(page,'confirm')();handler(page,'confirm')();
+ const confirming=handler(dialog,'confirm')();handler(dialog,'confirm')();
  assert.deepEqual(calls,[{command:'native_confirm_selection',payload:{include,exclude}}]);
  complete({});await confirming;assert.equal(n.dirty,false);assert.equal(n.confirmOpen,false);
- n.blocked=true;await handler(page,'confirm')();assert.equal(calls.length,1);n.blocked=false;
+ n.blocked=true;await handler(dialog,'confirm')();assert.equal(calls.length,1);n.blocked=false;
  n.runCommand=async(command,payload)=>{calls.push({command,payload});return {};};
  await handler(page,'click')();assert.equal(calls.at(-1).command,'native_prepare');assert.deepEqual(calls.at(-1).payload,{});
  assert.deepEqual(n.draft,{include,exclude});
  n.draft={include:[],exclude:[]};const empty=n.structureTemplate(false);
  assert.deepEqual(headings(empty),['Include','Exclude','Include','Exclude']);assert.deepEqual(codes(empty),[]);
  assert.equal(templates(empty).filter(t=>t.strings.join('')==='<p>(none)</p>').length,4);
+ // The current local contour has one literal path summary and no legacy
+ // confirmation dialog or confirm handler; rendering it causes no request.
+ n.config={selection_proposal:true};n.draft={include,exclude};const before=calls.length,local=n.structureTemplate(false),nested=templates(local);
+ assert.deepEqual(headings(local),['Include','Exclude']);assert.deepEqual(codes(local),[...include,...exclude]);
+ assert(!nested.some(t=>t.strings.some(part=>part.includes('class="folder-selection-dialog"'))));
+ assert(!nested.some(t=>t.strings.some(part=>part.includes('data-testid="native-confirm"'))));
+ for(const id of ['apply-selection','revert-selection'])assert(nested.some(t=>t.strings.some(part=>part.includes('data-testid="'+id+'"'))));
+ assert.equal(calls.length,before);assert.deepEqual(n.draft,{include,exclude});
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=5)
@@ -2257,7 +2266,11 @@ def test_acknowledged_intention_survives_failed_status_and_readonly_reload(opera
  let posts=0,reads=0,fail=true;n.encryptionRequest=async(path)=>{if(path.endsWith('/intention')){posts++;return {response:{ok:true},value:{ok:true,path:row.path,encrypt:enabled,pending:operation!=='cancel'}};}reads++;if(fail)throw Error('aborted status');return {response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='cancel'?[]:[{...row,intended_encrypt:enabled,encryption_pending:true}]}};};
  await n.encryptionAction('intention',{path:row.path,enabled,confirmed:operation==='unencrypt'});
  assert.equal(posts,1);assert.equal(reads,1);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,enabled);assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);assert(n.encryptionStatus.files[0].intention_acknowledged);assert(n.encryptionStatus.status_unavailable);assert(n.usableEncryptionKey());assert(n.encryptionIntentUncertain);assert(n.encryptionManagementError.includes('was accepted'));
- if(operation==='enable'){const templates=allTemplates(n.structureTemplate(false));assert(!templates.some(t=>t.strings.some(part=>part.includes('Cancel Pending Encryption'))));const revert=templates.find(t=>t.strings.some(part=>part.includes('data-testid="revert-selection"')));assert(revert);assert.equal(valueAfter(revert,'?disabled'),false);}
+ if(operation==='enable'){
+  const templates=allTemplates(n.structureTemplate(false));assert(!templates.some(t=>t.strings.some(part=>part.includes('Cancel Pending Encryption'))));
+  const disabled=id=>{const binding=templates.flatMap(t=>t.strings.map((part,index)=>({part,value:t.values[index]}))).find(({part})=>part.includes('data-testid="'+id+'"') && part.endsWith('?disabled='));assert(binding,'Actual '+id+' disabled binding');return binding.value;};
+  assert.equal(disabled('apply-encryption'),true);assert.equal(disabled('revert-selection'),false);
+ }
  assert.equal(valueAfter(n.encryptionCheckbox(n.treeBranches.get('homeassistant').items[0],false),'?disabled'),true);
  n.runCommand=()=>{throw Error('publication must remain fenced');};await n.reviewEncryption();await n.encryptionAction('intention',{path:row.path,enabled:!enabled,confirmed:true});assert.equal(posts,1);
  await n.encryptionAction('status');assert.equal(posts,1);assert.equal(reads,2);assert(n.encryptionIntentUncertain);assert(n.usableEncryptionKey());assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);
