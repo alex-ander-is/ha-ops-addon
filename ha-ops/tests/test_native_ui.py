@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import pytest
 
 SOURCE = Path(__file__).resolve().parents[1] / 'frontend' / 'src' / 'ha-ops.js'
 
@@ -2225,4 +2226,51 @@ def test_policy_review_refusal_updates_only_eligibility_preserves_pending_and_st
  await n.reviewEncryption();const current=n.treeBranches.get('homeassistant').items[0];assert.equal(reads,1);assert.equal(current.encryption_eligible,false);assert.equal(current.eligible,true);assert.equal(current.intended_encrypt,true);assert.equal(current.encryption_pending,true);assert.equal(n.encryptionStatus.files[0].encryption_eligible,false);assert.equal(n.encryptionStatus.files[0].encryption_pending,true);
  const restored={...row,encryption_eligible:true,encryption_reason:'',encryption_code:''};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_eligible,true);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionFeedback,null);
  n.encryptionFeedback={phase:'unknown',path:row.path,message:'Inspect publication'};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.encryptionFeedback.phase,'unknown');
+ """)
+
+
+@pytest.mark.parametrize('operation', ['enable', 'cancel', 'unencrypt'])
+def test_acknowledged_intention_survives_failed_status_and_readonly_reload(operation):
+    _diff_row_js(r"""
+ global.columnBodyRenderer=()=>null;
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);
+ const operation=OPERATION,enabled=operation==='enable',encrypted=operation==='unencrypt';
+ const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted,intended_encrypt:!enabled,encryption_pending:operation==='cancel',encryption_eligible:true};
+ n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='enable'?[]:[row]};n.guardDiscard=(_d,perform)=>perform();
+ let posts=0,reads=0,fail=true;n.encryptionRequest=async(path)=>{if(path.endsWith('/intention')){posts++;return {response:{ok:true},value:{ok:true,path:row.path,encrypt:enabled,pending:operation!=='cancel'}};}reads++;if(fail)throw Error('aborted status');return {response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='cancel'?[]:[{...row,intended_encrypt:enabled,encryption_pending:true}]}};};
+ await n.encryptionAction('intention',{path:row.path,enabled,confirmed:operation==='unencrypt'});
+ assert.equal(posts,1);assert.equal(reads,1);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,enabled);assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);assert(n.encryptionStatus.files[0].intention_acknowledged);assert(n.encryptionStatus.status_unavailable);assert(n.usableEncryptionKey());assert(n.encryptionIntentUncertain);assert(n.encryptionManagementError.includes('was accepted'));
+ if(operation==='enable'){const cancel=allTemplates(n.structureTemplate(false)).find(t=>t.strings.some(part=>part.includes('Cancel Pending Encryption')));assert(cancel);assert.equal(valueAfter(cancel,'?disabled'),true);}
+ assert.equal(valueAfter(n.encryptionCheckbox(n.treeBranches.get('homeassistant').items[0],false),'?disabled'),true);
+ n.runCommand=()=>{throw Error('publication must remain fenced');};await n.reviewEncryption();await n.encryptionAction('intention',{path:row.path,enabled:!enabled,confirmed:true});assert.equal(posts,1);
+ await n.encryptionAction('status');assert.equal(posts,1);assert.equal(reads,2);assert(n.encryptionIntentUncertain);assert(n.usableEncryptionKey());assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);
+ fail=false;await n.encryptionAction('status');assert.equal(posts,1);assert.equal(reads,3);assert.equal(n.encryptionIntentUncertain,false);assert.equal(n.encryptionAcknowledgedIntent,null);assert.equal(n.encryptionManagementError,'');assert(!n.encryptionStatus.status_unavailable);assert.equal(n.encryptionStatus.files.length,operation==='cancel'?0:1);
+ """.replace('OPERATION', json.dumps(operation)))
+
+
+def test_acknowledged_intention_late_status_cannot_cross_source_auth_or_owner():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ for(const boundary of ['source','auth','owner']){
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},files:[]};n.guardDiscard=(_d,p)=>p();
+  let reject;n.encryptionRequest=async(path)=>path.endsWith('/intention')?{response:{ok:true},value:{ok:true}}:new Promise((_r,fail)=>reject=fail);
+  const action=n.encryptionAction('intention',{path:'homeassistant/a.yaml',enabled:true,confirmed:false});await new Promise(resolve=>setImmediate(resolve));
+  let newer;if(boundary==='source')n.config={source:'new'};else if(boundary==='auth')n.resetEncryptionContext();else {newer={};n.encryptionOwner=newer;}
+  reject(Error('late read'));await action;assert.equal(n.encryptionManagementError,'');assert.equal(n.encryptionIntentUncertain,false);assert(!n.encryptionStatus?.status_unavailable);if(newer)assert.equal(n.encryptionOwner,newer);
+ }
+ """)
+
+
+def test_refused_or_unknown_intention_does_not_claim_acknowledgment():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ for(const boundary of ['refused','unknown']){
+  const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]};n.guardDiscard=(_d,p)=>p();
+  const row={path:'homeassistant/a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:false,encryption_pending:false};n.treeBranches=new Map([['homeassistant',{items:[row]}]]);let posts=0;
+  n.encryptionRequest=async()=>{posts++;if(boundary==='unknown')throw Error('lost POST response');return {response:{ok:false,status:409},value:{ok:false,message:'Definite refusal'}};};
+  await n.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});assert.equal(posts,1);assert.equal(n.encryptionAcknowledgedIntent,null);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);assert.equal(n.encryptionStatus.files.length,0);assert.equal(n.encryptionIntentUncertain,boundary==='unknown');assert(!n.encryptionManagementError.includes('was accepted'));
+ }
  """)
