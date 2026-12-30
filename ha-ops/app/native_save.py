@@ -31,6 +31,12 @@ class NativeSave:
         self.epoch = 0
         self.checkpoint = lambda phase: None  # trusted fixture fault/scheduling seam
 
+    def _progress(self, stage):
+        try:
+            diagnostic=getattr(self,'diagnostics',None)
+            if diagnostic:diagnostic.emit(stage)
+        except Exception:pass
+
     def clear_review(self):
         self.epoch += 1
         self.reviewed = None
@@ -108,6 +114,7 @@ class NativeSave:
         for path, desired in record['desired'].items():
             if w.encryption.intended(record['public']['source'], path, record['source_tree']) != desired:
                 raise GitFailure('Encryption intention changed; review again')
+        w.require_encryption_eligible(record['public']['source'], record['new_paths'], record['source_tree'])
         if self._policy_witnesses(record['new_paths']) != record['policy_witnesses']:
             raise GitFailure('New encrypted file policy changed; review again')
         for path, identity in record['parent_identities'].items():
@@ -135,6 +142,7 @@ class NativeSave:
 
     def _build_encryption(self, options, selected, subject, generation, version):
         w, g = self.workflow, self.workflow.git
+        self._progress('validate')
         w.encryption.fresh()
         if (not isinstance(selected, list) or not selected or len(selected) > 2000
                 or any(not isinstance(path, str) for path in selected) or len(set(selected)) != len(selected)):
@@ -152,6 +160,8 @@ class NativeSave:
         if sorted(selected) != pending:
             raise GitFailure('Review the exact complete pending encryption changes')
         selected = sorted(selected)
+        # Admit the complete batch before any materialization; never skip blockers.
+        w.require_encryption_eligible(source, selected, tree)
         original_scope = w._read_file(w.data, b'selection.json', missing=True)
         local = Selection.parse(original_scope) if original_scope is not None else Selection()
         previous_scope = self._blob(source, SELECTION_KEY, tree)
@@ -161,6 +171,7 @@ class NativeSave:
             additions = [path for path in new_paths if not selection.selected(path)]
             return Selection(tuple(selection.include) + tuple(additions), tuple(path for path in selection.exclude if path not in additions))
         local_scope, scope_raw = extend(local).encode(), extend(committed).encode()
+        self._progress('snapshot')
         policy_witnesses = self._policy_witnesses(new_paths)
         live = self._live(new_paths, Selection.parse(local_scope))
         if any(not value[0][1] for value in live.values()):
@@ -190,8 +201,6 @@ class NativeSave:
             existing = key in tree
             if existing and tree[key][0] not in (b'100644', b'100755'):
                 raise GitFailure('Encryption requires a regular Git file')
-            if not existing:
-                self._new_encryption_policy(source, key, tree)
             raw = w.encryption.read(source, path, tree) if existing else w._read_bounded_file(g.root, key, False, FILE_CONTENT_LIMIT)
             if len(raw) > FILE_CONTENT_LIMIT:
                 raise GitFailure('Encrypted file exceeds native budget')
@@ -257,20 +266,7 @@ class NativeSave:
         return result
 
     def _new_encryption_policy(self, source, path, tree):
-        w, g = self.workflow, self.workflow.git
-        parts = path.split(b'/')[:-1]
-        for length in range(len(parts) + 1):
-            policy = b'/'.join(parts[:length] + [b'.gitignore'])
-            live = w._read_file(g.root, policy, missing=True)
-            historical = self._blob(source, policy.decode(), tree)
-            if live is not None and live != historical:
-                raise GitFailure('Ignore policy differs; refresh before encryption')
-            if live is None and historical is not None and policy.decode() not in w._prepared()['skip']:
-                raise GitFailure('Ignore policy unavailable')
-        raw = g._raw(('--no-literal-pathspecs', '-C', str(g.root), 'check-ignore', '-z', '-v', '--stdin'), allowed_returncodes=(0, 1), input_bytes=path + b'\0')
-        fields = raw.split(b'\0')[:-1]
-        if fields and (len(fields) != 4 or fields[3] != path or not fields[2].startswith(b'!')):
-            raise GitFailure('New encryption file is excluded by Git policy')
+        self.workflow.require_encryption_eligible(source, [path.decode()], tree)
 
     def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save"):
         if purpose == "encryption":
@@ -487,6 +483,7 @@ class NativeSave:
     def _operation(self, ctx, evidence):
         ctx.operation_store.update_native_save_operation(evidence['operation_id'], evidence['generation'],
                                                          evidence=evidence, worker_generation=evidence['generation'])
+        if evidence.get('purpose')=='encryption':self._progress(evidence['phase'])
         self.checkpoint(evidence['phase'])
 
     def _release_ref(self, evidence):
@@ -754,6 +751,7 @@ class NativeSave:
                         self._encryption_fresh(record)
                         evidence['publication_issued'] = True
                         pushing = True
+                        if record.get('purpose')=='encryption':self._progress('issued')
                     g.publish_child(remote, branch, review['source'], commit, transport, identity, before_push=before_push)
                 else:
                     g.publish_child(remote, branch, review['source'], commit, transport, identity)

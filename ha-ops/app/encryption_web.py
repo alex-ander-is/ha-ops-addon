@@ -10,7 +10,7 @@ from urllib.parse import urlparse, parse_qs
 import urllib.request
 
 from direct_auth import origin
-from native_encryption import EncryptionFailure, InvalidIdentity, ProviderUnavailable, request_scope, unique
+from native_encryption import EncryptionFailure, EncryptionEligibilityFailure, InvalidIdentity, ProviderUnavailable, request_scope, unique
 
 CAPABILITY_NOTE = 'Encrypted files require Supervisor 2026.12.0 or later and administrator ingress identity headers.'
 PATH = re.compile(r'/api/hassio_ingress/([A-Za-z0-9_-]+)/?')
@@ -258,6 +258,8 @@ def request(handler, ctx):
         handler.send_json(result)
     except EncryptionBusy as error:
         handler.send_json(dict(ok=False, message=str(error)), status=409)
+    except EncryptionEligibilityFailure as error:
+        handler.send_json(dict(ok=False,message=str(error),path=error.encryption_path,reason=error.encryption_reason),status=409)
     except ProviderUnavailable:
         handler.send_json(dict(ok=False, message='Key validation unavailable' if action == 'validate' else 'Encryption action unavailable'), status=503)
     except EncryptionFailure as error:

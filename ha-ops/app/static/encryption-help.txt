@@ -8,7 +8,7 @@ Exactly one eligible key is the Selected Encryption Key. [Select Encryption Key]
 
 Apply Encryption
 
-Use the Encrypt column in Tracked Structure to choose file protection. The Encrypted list includes persisted encrypted files and pending changes even when their tree branches are collapsed. [Apply Encryption] opens one review dialog for all pending encryption, plaintext-storage, and selected-key changes. Review each file's action, source, key, required exact file tracking, and parent properties. [Apply Encryption] in that dialog commits and pushes only the reviewed changes. [Cancel] or Escape leaves publication unapproved. No live Home Assistant files or services are changed.
+Use the Encrypt column in Tracked Structure to choose file protection. A new file ignored by current Git policy is unavailable; its disabled Encrypt control shows the reason immediately. Files already tracked in the prepared Git source remain eligible despite matching ignore rules until Git actually stops tracking them. If policy changes after selection, the complete pending batch stays visible and publication is blocked. [Cancel Pending Encryption] removes only an unsaved new-file intention; it never decrypts stored content. The Encrypted list includes persisted encrypted files and pending changes even when their tree branches are collapsed. [Apply Encryption] opens one review dialog for all pending encryption, plaintext-storage, and selected-key changes. Review each file's action, source, key, required exact file tracking, and parent properties. [Apply Encryption] in that dialog commits and pushes only the reviewed changes. [Cancel] or Escape leaves publication unapproved. No live Home Assistant files or services are changed.
 
 Existing Git Files
 

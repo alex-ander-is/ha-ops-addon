@@ -1017,3 +1017,111 @@ def test_management_exact_file_scope_survives_inventory_preview_and_reconfirmati
         (root / new).parent.mkdir()
         (root / new).symlink_to(root / sibling)
         assert not command(ctx, 'native_confirm_selection', payload)['ok']
+
+
+def test_policy_eligibility_new_ignored_tracked_and_stale_batch(save_fixture, age):
+    with request_scope('policy-admission', lambda: None):
+        ctx,w,root,remote=save_fixture
+        w.encryption.store=KeyStore(w.data.parent,age);new_key(w.encryption.store,age,w.data.parent)
+        source=tip(remote);tracked='homeassistant/configuration.yaml';ignored='homeassistant/blocked.tmp';allowed='homeassistant/nested/keep.tmp'
+        (root/ignored).write_text('name: ignored\n')
+        states=w.encryption_eligibility(source,[tracked,ignored,allowed])
+        assert states[tracked]['encryption_eligible'] and states[allowed]['encryption_eligible']
+        assert states[ignored]['encryption_reason']=='Ignored by .gitignore'
+        before=w._index();old_pending=dict(w.encryption.pending)
+        with pytest.raises(EncryptionFailure,match='blocked.tmp: Ignored by .gitignore'):
+            w.encryption.intention(source,ignored,True)
+        assert w._index()==before and w.encryption.pending==old_pending and tip(remote)==source
+        rows=w.tree('homeassistant',0,100)['items']
+        assert next(row for row in rows if row['path']==ignored)['encryption_eligible'] is False
+        assert next(row for row in rows if row['path']==ignored)['eligible'] is True
+        # Already tracked source entries remain valid despite a new live ignore rule.
+        (root/'.gitignore').write_text('*.tmp\n*.yaml\n')
+        assert w.encryption_eligibility(source,[tracked])[tracked]['encryption_eligible']
+        w.encryption.intention(source,tracked,True)
+        assert encryption_review(ctx,[tracked])['files'][0]['encryption_source']=='Git'
+        (root/'.gitignore').write_text('*.tmp\n')
+        w.encryption.intention(source,'homeassistant/new.yaml',True)
+        (root/'.gitignore').write_text('*.tmp\n*.yaml\n')
+        status=w.encryption.management(source)
+        blocked=next(row for row in status if row['path']=='homeassistant/new.yaml')
+        assert blocked['encryption_pending'] and not blocked['encryption_eligible']
+        failed=command(ctx,'native_review_save',dict(purpose='encryption',selected=[tracked,'homeassistant/new.yaml'],subject='Blocked complete batch'))
+        assert not failed['ok'] and 'homeassistant/new.yaml' in failed['message']
+        assert w._index()==before and tip(remote)==source and len(w.encryption.pending['policy-admission'])==2
+        w.encryption.intention(source,'homeassistant/new.yaml',False)
+        assert not w.encryption.changed(source,'homeassistant/new.yaml')
+
+
+def test_policy_eligibility_snapshot_info_exclude_malformed_and_no_index_authority(save_fixture):
+    ctx,w,root,remote=save_fixture
+    source=tip(remote);path='homeassistant/new.yaml';ignored='homeassistant/blocked.tmp'
+    (root/ignored).write_text('fixture\n')
+    before=w._index();tip_before=tip(remote)
+    exclude=w.git.git_dir/'info/exclude';original=exclude.read_bytes() if exclude.exists() else None
+    exclude.parent.mkdir(exist_ok=True);exclude.write_text('homeassistant/new.yaml\n')
+    assert w.encryption_eligibility(source,[path])[path]['encryption_reason']=='Ignored by .gitignore'
+    if original is None:exclude.unlink()
+    else:exclude.write_bytes(original)
+    actual=type(w.git)._raw
+    def malformed(g,command,*args,**kwargs):
+        if 'check-ignore' in command:return b'malformed-output'
+        return actual(g,command,*args,**kwargs)
+    with mock.patch.object(type(w.git),'_raw',new=malformed):
+        assert not w.encryption_eligibility(source,[path])[path]['encryption_eligible']
+    def changed(g,command,*args,**kwargs):
+        value=actual(g,command,*args,**kwargs)
+        if 'check-ignore' in command:exclude.write_text('homeassistant/new.yaml\n')
+        return value
+    with mock.patch.object(type(w.git),'_raw',new=changed):
+        assert not w.encryption_eligibility(source,[path])[path]['encryption_eligible']
+    if original is None:exclude.unlink()
+    else:exclude.write_bytes(original)
+    oid=w.git._raw(('hash-object','-w','--stdin'),input_bytes=b'fixture staged accident').strip().decode()
+    w.git._raw(('update-index','--add','--cacheinfo','100644,'+oid+','+ignored))
+    assert not w.encryption_eligibility(source,[ignored])[ignored]['encryption_eligible']
+    w.git._raw(('read-tree',source))
+    for skipped in w._prepared()['skip']:w.git._raw(('update-index','--skip-worktree','--',skipped))
+    assert w._index()==before and tip(remote)==tip_before
+    assert not list((w.data/'encryption-tmp').glob('operation-*'))
+
+
+def test_policy_eligibility_follows_actual_source_untracking(save_fixture, tmp_path):
+    ctx,w,root,remote=save_fixture
+    path='homeassistant/configuration.yaml';old=tip(remote)
+    (root/'.gitignore').write_text('*.yaml\n')
+    assert w.encryption_eligibility(old,[path])[path]['encryption_eligible']
+    editor=tmp_path/'policy-editor'
+    subprocess.run(['git','clone',str(remote),str(editor)],check=True,capture_output=True)
+    git(editor,'config','user.name','Fixture');git(editor,'config','user.email','fixture@example.invalid')
+    git(editor,'rm',path);(editor/'.gitignore').write_text('*.yaml\n');git(editor,'add','.gitignore');git(editor,'commit','-m','Actually untrack fixture');git(editor,'push','origin','main')
+    live=(root/path).read_bytes();w.prepare(ctx.load_options());source=w._prepared()['source'];index=w._index()
+    assert source!=old
+    result=w.encryption_eligibility(source,[path])[path]
+    assert not result['encryption_eligible'] and result['encryption_reason']=='Ignored by .gitignore'
+    assert not w.encryption_eligibility(old,[path])[path]['encryption_eligible']
+    assert w._index()==index and (root/path).read_bytes()==live
+
+
+@pytest.mark.parametrize('executable', [False, True])
+def test_policy_eligibility_regular_policy_modes_match_git_with_source_fallback(save_fixture, tmp_path, executable):
+    ctx,w,root,remote=save_fixture
+    editor=tmp_path/'policy-mode-editor';subprocess.run(['git','clone',str(remote),str(editor)],check=True,capture_output=True)
+    if executable:
+        git(editor,'config','user.name','Fixture');git(editor,'config','user.email','fixture@example.invalid')
+        git(editor,'update-index','--chmod=+x','.gitignore','homeassistant/nested/.gitignore')
+        git(editor,'commit','-m','Executable regular ignore policies');git(editor,'push','origin','main')
+        w.prepare(ctx.load_options())
+    source=w._prepared()['source'];tree=w._tree(source);mode=b'100755' if executable else b'100644'
+    assert tree[b'.gitignore'][0]==mode and tree[b'homeassistant/nested/.gitignore'][0]==mode
+    assert not (root/'.gitignore').exists() and not (root/'homeassistant/nested/.gitignore').exists()
+    ignored='homeassistant/blocked.tmp';allowed='homeassistant/new.yaml';negated='homeassistant/nested/keep.tmp'
+    (root/ignored).write_text('fixture only\n');index=w._index();tip_before=tip(remote)
+    values=w.encryption_eligibility(source,[ignored,allowed,negated])
+    assert values[allowed]['encryption_eligible'] and values[negated]['encryption_eligible']
+    assert not values[ignored]['encryption_eligible'] and values[ignored]['encryption_reason']=='Ignored by .gitignore'
+    for path in [ignored,allowed,negated]:
+        result=subprocess.run(['git','-C',str(editor),'check-ignore','--no-index','-q','--',path],capture_output=True,timeout=5)
+        assert result.returncode in (0,1)
+        assert values[path]['encryption_eligible']==(result.returncode==1)
+    assert w._index()==index and tip(remote)==tip_before and not list((w.data/'encryption-tmp').glob('operation-*'))

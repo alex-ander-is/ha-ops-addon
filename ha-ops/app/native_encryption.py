@@ -72,6 +72,18 @@ class EncryptionFailure(GitFailure):
     """A sanitized failure that never carries child output or secret inputs."""
 
 
+class EncryptionEligibilityFailure(EncryptionFailure):
+    """Fixed policy reason plus bounded canonical relative path, never child output."""
+    def __init__(self, path, result):
+        try:
+            safe=encryptable_path(path).decode('utf8','strict')
+            if len(safe.encode())>1024:raise ValueError('Bounded feedback path required')
+        except (ValueError,UnicodeError):safe='(unavailable path)'
+        self.encryption_path, self.encryption_code = safe, result['encryption_code']
+        self.encryption_reason = result['encryption_reason']
+        super().__init__(self.encryption_path + ': ' + self.encryption_reason)
+
+
 class ProviderUnavailable(EncryptionFailure):
     """The provider could not complete its bounded operation."""
 
@@ -643,7 +655,10 @@ class Encryption:
         path = encryptable_path(path).decode('utf8', 'strict')
         if type(enabled) is not bool or type(confirmed) is not bool:
             raise EncryptionFailure('Exact file encryption intention required')
-        if not enabled and not confirmed:
+        current = self.policy(commit).files.get(path)
+        if enabled:
+            self.workflow.require_encryption_eligible(commit, [path])
+        if not enabled and current is not None and not confirmed:
             raise EncryptionFailure('Confirm storing this file without encryption')
         entry = None
         if enabled:
@@ -653,11 +668,15 @@ class Encryption:
                 raise EncryptionFailure('Create or import an active encryption key first')
             entry = dict(format='age-v1', recipient=catalog['keys'][active], key_id=active)
         self.require()
-        self.pending.setdefault(self.session, {})[path] = entry
+        pending = self.pending.setdefault(self.session, {})
+        if not enabled and current is None:
+            pending.pop(path, None)  # Explicit cancellation has no plaintext publication.
+        else:
+            pending[path] = entry
         self.workflow.save.clear_review()
         self.workflow.apply.clear_review()
         self.workflow.display_previews.clear()
-        return dict(path=path, encrypt=enabled, pending=True)
+        return dict(path=path, encrypt=enabled, pending=path in pending)
 
     def management(self, commit, tree=None):
         """Complete bounded authenticated policy projection, independent of tree pages."""
@@ -677,6 +696,9 @@ class Encryption:
             rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=desired is not None,
                              encryption_pending=entry != desired,
                              decrypted=(self.session, commit, path, oid, self.generation) in self.decrypted))
+        eligibility = self.workflow.encryption_eligibility(commit, paths, tree)
+        for row in rows:
+            row.update(eligibility[row['path']])
         self.require()
         return rows
 

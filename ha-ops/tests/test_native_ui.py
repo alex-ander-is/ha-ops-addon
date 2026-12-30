@@ -2198,3 +2198,31 @@ def test_ordinary_apply_dispatch_preserves_ack_guards_and_cleans_only_selected_d
  await n.confirmApply();assert.deepEqual(calls,[{command:'native_apply',payload:{review_id:'ordinary-apply',metadata_ack:true,backup_ack:true,parents_ack:true}}]);
  assert.equal(n.pending,false);assert.equal(n.result,null);assert.equal(n.applyReview,null);assert.equal(n.error,'');assert.equal(n.applyMessage,'Apply recorded');assert(!n.nativeDrafts.has(selectedKey));assert(n.nativeDrafts.has(otherKey));
  """)
+
+
+def test_policy_encrypt_disabled_reason_is_separate_and_warning_is_owned():
+    _diff_row_js(r"""
+ global.columnBodyRenderer=()=>null;
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},files:[{path:'homeassistant/a.yaml',encryption_pending:true,intended_encrypt:true,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'}]};
+ const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,selectable:false,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'};
+ const rendered=n.encryptionCheckbox(row,false);assert.equal(valueAfter(rendered,'?disabled'),true);assert.equal(valueAfter(rendered,'tabindex'),'0');assert(rendered.values.includes('Ignored by .gitignore'));assert(n.treeDetails(row).includes('Ignored by .gitignore'));
+ assert.equal(row.eligible,true);assert.equal(row.selectable,false);
+ n.guardDiscard=(_d,perform)=>perform();let reject;n.runCommand=()=>new Promise((_r,fail)=>reject=fail);const pending=n.reviewEncryption();
+ const error=Error('RAW-PRIVATE-ERROR');error.encryptionFeedback={phase:'pre_effect',message:'homeassistant/a.yaml: Ignored by .gitignore. No changes were published.'};reject(error);await pending;
+ assert.equal(n.encryptionFeedback.phase,'pre_effect');const all=allTemplates(n.structureTemplate(false));assert(all.some(t=>t.strings.join('').includes('severity="warning"')));assert(!JSON.stringify(n.encryptionFeedback).includes('RAW-PRIVATE'));
+ const next=n.reviewEncryption();n.config={source:'new-source'};reject(error);await next;assert.equal(n.encryptionFeedback,null);
+ """)
+
+
+def test_policy_review_refusal_updates_only_eligibility_preserves_pending_and_status_recovers():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.dispatchEvent=()=>{};
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:true,encryption_pending:true,encryption_eligible:true};
+ n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:[{...row}]};
+ n.guardDiscard=(_d,perform)=>perform();let reads=0;n.runCommand=async()=>{reads++;const error=Error('fixed refusal');error.encryptionFeedback={phase:'pre_effect',path:row.path,reason:'Ignored by .gitignore',code:'ignored',message:'No changes were published.'};throw error;};
+ await n.reviewEncryption();const current=n.treeBranches.get('homeassistant').items[0];assert.equal(reads,1);assert.equal(current.encryption_eligible,false);assert.equal(current.eligible,true);assert.equal(current.intended_encrypt,true);assert.equal(current.encryption_pending,true);assert.equal(n.encryptionStatus.files[0].encryption_eligible,false);assert.equal(n.encryptionStatus.files[0].encryption_pending,true);
+ const restored={...row,encryption_eligible:true,encryption_reason:'',encryption_code:''};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_eligible,true);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionFeedback,null);
+ n.encryptionFeedback={phase:'unknown',path:row.path,message:'Inspect publication'};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.encryptionFeedback.phase,'unknown');
+ """)

@@ -350,6 +350,61 @@ class _PreviewDiagnostics:
                   f"Preview failed: {category.replace('_', ' ')} while {stage_label}")
 
 
+class _EncryptionDiagnostics:
+    """Best-effort fixed encryption milestones in the existing command Log."""
+    LABELS = {'start':'Apply Encryption started.', 'validate':'Validating source and encryption policy.',
+              'snapshot':'Preparing the reviewed file snapshots.', 'ready':'Encryption review ready; publication requires confirmation.',
+              'staging':'Preparing reviewed Git objects.', 'committed':'Reviewed Git child prepared.',
+              'pushing':'Checking the publication boundary.', 'issued':'Encryption publication started.',
+              'published':'Encryption changes published to Git.', 'refused':'Encryption preparation refused. No changes were published.',
+              'unknown':'Publication outcome is unknown. Use [Inspect Save publication]; do not retry publication.'}
+    def __init__(self, ctx, command_id, generation, command):
+        self.ctx,self.command_id,self.generation,self.command=ctx,command_id,generation,command
+        self.started=time.monotonic();self.seen=set();self.lines=[]
+
+    def emit(self, stage, detail=''):
+        try:
+            if stage not in self.LABELS or stage in self.seen:return
+            current=self.ctx.read_state();records=current.get('command_records') or {};record=records.get(self.command_id) or {}
+            if (current.get('operation_generation')!=self.generation or record.get('generation')!=self.generation
+                    or record.get('command')!=self.command or not record.get('accepted_at')
+                    or any(other.get('accepted_at','')>record['accepted_at'] for other in records.values() if isinstance(other,dict))):return
+            operation=current.get('active_operation') or {}
+            if operation and operation.get('command_id')!=self.command_id and self.command!='native_inspect_save':return
+            self.seen.add(stage)
+            line=self.LABELS[stage]+detail
+            self.lines.append(line)
+            elapsed=min(max(time.monotonic()-self.started,0),999999)
+            try:self.ctx.log(f'Apply Encryption id={self.command_id} command={self.command} stage={stage} elapsed={elapsed:.2f}s'+detail)
+            except Exception:pass
+            # Recheck under the existing state lock after a possibly blocking log sink.
+            with self.ctx.operation_store._condition:
+                latest=self.ctx.read_state();latest_records=latest.get('command_records') or {}
+                if latest.get('operation_generation')!=self.generation or any(other.get('accepted_at','')>record['accepted_at'] for other in latest_records.values() if isinstance(other,dict)):return
+                self.ctx.write_state(dict(last_action=self.command,last_status='warning' if stage in {'refused','unknown'} else 'success' if stage in {'ready','published'} else 'running',last_message=line,last_details=list(self.lines)))
+        except Exception:pass
+
+    def complete(self,result):
+        try:
+            stage='ready' if self.command=='native_review_save' else 'published' if result.get('published') is True else 'unknown' if (self.ctx.read_state().get('active_operation') or {}).get('evidence') else 'refused'
+        except Exception:stage='unknown'
+        self.emit(stage)
+        return dict(phase='published' if stage=='published' else 'reviewed' if stage=='ready' else 'unknown' if stage=='unknown' else 'pre_effect',message=self.LABELS[stage],command_id=self.command_id,generation=self.generation)
+
+    def fail(self,error):
+        try:
+            operation=self.ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
+            unknown=self.command!='native_review_save' and evidence.get('phase')=='pushing'
+        except Exception:unknown=self.command!='native_review_save'
+        stage='unknown' if unknown else 'refused'
+        from native_encryption import EncryptionEligibilityFailure
+        path=error.encryption_path if isinstance(error,EncryptionEligibilityFailure) else ''
+        reason=error.encryption_reason if path else ''
+        detail=(' '+path+': '+reason) if path else ''
+        self.emit(stage,detail)
+        return dict(phase='unknown' if unknown else 'pre_effect',message=self.LABELS[stage]+detail,path=path,reason=reason,code=error.encryption_code if path else '',command_id=self.command_id,generation=self.generation)
+
+
 def body_first(body, key, default=""):
     value = (body or {}).get(key, default)
     if isinstance(value, list):
@@ -838,6 +893,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
     if command.startswith("native_"):
         locked = False
         preview_diagnostics = None
+        encryption_diagnostics = None
         try:
             ok, _state, locked = reserve_action_slot(ctx, command)
             if not ok:
@@ -847,6 +903,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 preview_diagnostics = _PreviewDiagnostics(ctx, command_id, generation, envelope_payload)
                 preview_diagnostics.emit('start')
             workflow = ctx.native_workflow
+            encryption_purpose = (command=='native_review_save' and envelope_payload.get('purpose')=='encryption'
+                or command=='native_save' and (workflow.save.reviewed or {}).get('purpose')=='encryption'
+                or command=='native_inspect_save' and ((ctx.read_state().get('active_operation') or {}).get('evidence') or {}).get('purpose')=='encryption')
+            if encryption_purpose:
+                encryption_diagnostics=_EncryptionDiagnostics(ctx,command_id,generation,command)
+                workflow.save.diagnostics=encryption_diagnostics
+                encryption_diagnostics.emit('start')
             if command == "native_review_save":
                 if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates", "purpose"}:
                     raise ValueError("Selected files and commit subject required")
@@ -926,6 +989,10 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                         if result.get('ticket'):
                             workflow.display_previews.pop(result['ticket'], None)
                         raise RuntimeError(f'Encoded display response exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+            if encryption_diagnostics:
+                response['encryption_feedback']=encryption_diagnostics.complete(result)
+                try:response.update(_snapshot_payload(ctx))
+                except Exception:pass
             if preview_diagnostics:
                 preview_diagnostics.complete(result)
                 try:
@@ -934,6 +1001,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     pass  # Optional refreshed diagnostics cannot fail Preview.
             return response
         except Exception as error:
+            feedback=encryption_diagnostics.fail(error) if encryption_diagnostics else None
             if preview_diagnostics:
                 preview_diagnostics.fail(error)
             current = ctx.read_state()
@@ -948,9 +1016,10 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             # Save may already have atomically settled a proven rollback/success.
             # Do not erase its publication evidence with an outer diagnostic.
             if not lost_owner and not (command in {"native_save", "native_apply"} and settled.get("status") == "terminal"):
-                ctx.update_command(command_id, "terminal", {"ok": False, "message": str(error), "safe_terminal": safe})
-            return command_result(False, str(error), status=409)
+                ctx.update_command(command_id, "terminal", {"ok": False, "message": feedback["message"] if feedback else str(error), "safe_terminal": safe})
+            return command_result(False, feedback["message"] if feedback else str(error), status=409, **({"encryption_feedback":feedback} if feedback else {}))
         finally:
+            if encryption_diagnostics and getattr(ctx.native_workflow.save,"diagnostics",None) is encryption_diagnostics:ctx.native_workflow.save.diagnostics=None
             release_action_slot(ctx, locked)
             if locked and command in {"native_history", "native_history_diff", "native_review_restore", "native_review_apply", "native_save", "native_inspect_save", "native_apply", "native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host", "native_stop_storage_core", "native_start_storage_core"}:
                 ctx.write_state({})  # Publish released-lock Inspect availability to all tabs.

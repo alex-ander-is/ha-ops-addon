@@ -2,6 +2,7 @@ import "./button-theme.js";
 import { LitElement, css, html, nothing, render as renderLit } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { live } from "lit/directives/live.js";
+import { ref } from "lit/directives/ref.js";
 import { mdiFileOutline, mdiFileLockOutline, mdiFileLockOpenOutline, mdiFileStarFourPointsOutline, mdiFileEditOutline, mdiStarFourPoints, mdiFolder, mdiChevronRight, mdiChevronDown, mdiDevices, mdiToyBrickRemoveOutline, mdiMessageQuestion } from "@mdi/js";
 import { columnBodyRenderer } from "@vaadin/grid/lit.js";
 import "@vaadin/badge";
@@ -826,7 +827,7 @@ function renderRetainedDevicesTable(rows, disabled, onToggle) {
 }
 
 class HaOpsNativePreview extends LitElement {
-  static properties = { encryptionManagementError:{state:true}, encryptionIntentUncertain:{state:true}, discardConfirmation:{state:true}, guardDiscard:{attribute:false}, encryptionPaste:{state:true}, encryptionFileName:{state:true}, encryptionLoad:{state:true}, encryptionError:{state:true}, encryptionNotice:{state:true}, encryptionForm:{state:true}, encryptionValidation:{state:true}, encryptionHelpOpen:{state:true}, encryptionHelpState:{state:true}, encryptionHelpText:{state:true}, encryptionKeyBusy:{state:true}, encryptionStatus:{state:true}, encryptionImport:{state:true}, encryptionConfirm:{state:true}, encryptionExport:{state:true}, nativeWrap:{state:true}, collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
+  static properties = { encryptionFeedback:{state:true}, encryptionManagementError:{state:true}, encryptionIntentUncertain:{state:true}, discardConfirmation:{state:true}, guardDiscard:{attribute:false}, encryptionPaste:{state:true}, encryptionFileName:{state:true}, encryptionLoad:{state:true}, encryptionError:{state:true}, encryptionNotice:{state:true}, encryptionForm:{state:true}, encryptionValidation:{state:true}, encryptionHelpOpen:{state:true}, encryptionHelpState:{state:true}, encryptionHelpText:{state:true}, encryptionKeyBusy:{state:true}, encryptionStatus:{state:true}, encryptionImport:{state:true}, encryptionConfirm:{state:true}, encryptionExport:{state:true}, nativeWrap:{state:true}, collapsedDirectories:{state:true}, copyStatus:{state:true}, refreshState:{attribute:false}, rollbackReceipt:{attribute:false}, recoveryConfirm:{state:true}, recoveryTick:{state:true}, history:{state:true}, historyDiff:{state:true}, historySelected:{state:true}, applyReview:{state:true}, applyConfirmOpen:{state:true}, applyAck:{state:true}, applyParentsAck:{state:true}, applyBackupAck:{state:true}, applyMessage:{state:true}, saveReview: {state:true}, saveSubject: {state:true}, parentsAck: {state:true}, saveConfirmOpen: {state:true}, saveMessage: {state:true}, config: { type: Object }, blocked: { type: Boolean }, connection: { type: String }, backendVersion: { type: String }, selectedFiles: { state: true }, runCommand: {}, mode:{type:String}, scopeDirty:{type:Boolean}, draftChanged:{attribute:false}, treeErrors:{state:true}, treeBranches:{state:true}, treeExpanded:{state:true}, treeInventory:{state:true}, treeRefreshing:{state:true}, openFiles:{state:true}, fileDetails:{state:true}, unwrappedFiles:{state:true}, draft: { state: true }, dirty: { state: true }, result: { state: true, noAccessor: true }, error: { state: true }, pending: { state: true }, confirmOpen: { state: true } };
   static styles = css`
     :host { display:block; margin: 16px 0; padding: 20px; border:1px solid var(--ha-border, #d7dce0); border-radius:12px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); overflow-wrap:anywhere;
       --vaadin-text-color: var(--ha-text, #111827); --vaadin-text-color-secondary: var(--ha-muted, #56616b);
@@ -912,7 +913,7 @@ class HaOpsNativePreview extends LitElement {
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; } .folder { margin:8px 0; } .children { margin-left:20px; }
     .error { color:#a52222; } .muted { color:var(--ha-muted, #56616b); } dl { margin:8px 0; }
 
-    .encryption-section { margin:0; } .encryption-content { padding-inline-start:0; } .encryption-heading { display:flex;align-items:center;gap:8px; } .encryption-heading h2 { margin:0; } .encryption-help-icon { width:20px;height:20px;fill:currentColor; } .encryption-publication-dialog::part(overlay) { display:flex; flex-direction:column; overflow:hidden; } .encryption-publication-dialog::part(header), .encryption-publication-dialog::part(footer) { flex:none; } .encryption-publication-dialog::part(content) { flex:1; min-height:0; overflow:auto; } .encryption-publication-review { max-width:min(36rem, calc(100vw - 80px)); overflow-wrap:anywhere; } .encryption-key-id { overflow-wrap:anywhere; min-width:0; } .encryption-key-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:center; gap:16px; } .encryption-key-row .actions { align-items:center; } @media(max-width:600px) { .encryption-key-row { grid-template-columns:minmax(0,1fr); gap:0; } } .encryption-help-popover::part(overlay) { border:1px solid var(--ha-border, #d7dce0); border-radius:8px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); box-shadow:0 4px 18px #0003; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:hidden; } .encryption-help-popover::part(content) { display:flex; flex-direction:column; padding:0; overflow:hidden; } .encryption-help-panel { display:flex; flex-direction:column; flex:1; min-height:0; max-height:min(640px, calc(100dvh - 48px)); min-width:0; background:color-mix(in srgb, var(--ha-info, #039be5) 4%, var(--ha-card-bg, white)); } .encryption-help-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--ha-border, #d7dce0); flex:none; } .encryption-help-header h2 { font-size:1.1rem; margin:0; } .encryption-help-body { padding:0 16px 12px; overflow-y:auto; overscroll-behavior:contain; min-height:0; } .encryption-help-body h3 { font-size:1rem; margin-bottom:.4rem; } .encryption-help-body p { line-height:1.5; } .encryption-content vaadin-text-area { width:100%; }
+    .encryption-section { margin:0; } .encryption-content { padding-inline-start:0; } .encryption-heading { display:flex;align-items:center;gap:8px; } .encryption-heading h2 { margin:0; } .encryption-help-icon { width:20px;height:20px;fill:currentColor; } .encryption-publication-dialog::part(overlay) { display:flex; flex-direction:column; overflow:hidden; } .encryption-publication-dialog::part(header), .encryption-publication-dialog::part(footer) { flex:none; } .encryption-publication-dialog::part(content) { flex:1; min-height:0; overflow:auto; } .encryption-publication-review { max-width:min(36rem, calc(100vw - 80px)); overflow-wrap:anywhere; } .encryption-checkbox-reason { display:inline-flex; align-items:center; } .encryption-checkbox-reason:focus-visible { outline:2px solid var(--ha-primary,#039be5); outline-offset:2px; } .encryption-checkbox-reason vaadin-checkbox[disabled]::part(checkbox) { background:#e5e7eb; border-color:#d1d5db; color:#6b7280; } .encryption-reason-popover::part(content) { max-width:min(24rem,calc(100vw - 32px)); padding:8px 12px; overflow-wrap:anywhere; } .encryption-key-id { overflow-wrap:anywhere; min-width:0; } .encryption-key-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:center; gap:16px; } .encryption-key-row .actions { align-items:center; } @media(max-width:600px) { .encryption-key-row { grid-template-columns:minmax(0,1fr); gap:0; } } .encryption-help-popover::part(overlay) { border:1px solid var(--ha-border, #d7dce0); border-radius:8px; background:var(--ha-card-bg, white); color:var(--ha-text, #111827); box-shadow:0 4px 18px #0003; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:hidden; } .encryption-help-popover::part(content) { display:flex; flex-direction:column; padding:0; overflow:hidden; } .encryption-help-panel { display:flex; flex-direction:column; flex:1; min-height:0; max-height:min(640px, calc(100dvh - 48px)); min-width:0; background:color-mix(in srgb, var(--ha-info, #039be5) 4%, var(--ha-card-bg, white)); } .encryption-help-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--ha-border, #d7dce0); flex:none; } .encryption-help-header h2 { font-size:1.1rem; margin:0; } .encryption-help-body { padding:0 16px 12px; overflow-y:auto; overscroll-behavior:contain; min-height:0; } .encryption-help-body h3 { font-size:1rem; margin-bottom:.4rem; } .encryption-help-body p { line-height:1.5; } .encryption-content vaadin-text-area { width:100%; }
     .storage-user-check { margin:16px 0;padding:16px;border:2px solid #c2410c;border-radius:8px;background:#ffedd5;color:#7c2d12; }
     .storage-user-check h3 { margin-top:0; }
 `;
@@ -986,7 +987,7 @@ class HaOpsNativePreview extends LitElement {
         const state=states.get(row.path) || (complete && row.kind==='file'?{}:null);
         if(!state)return row;
         return {...row,encrypted:Boolean(state.encrypted),decrypted:Boolean(state.decrypted),
-          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(state.encrypted?{index:'In Git index'}:{})};
+          intended_encrypt:Boolean(state.intended_encrypt),encryption_pending:Boolean(state.encryption_pending),...(Object.hasOwn(state,'encryption_eligible')?{encryption_eligible:state.encryption_eligible,encryption_reason:state.encryption_reason,encryption_code:state.encryption_code}:{}),...(state.encrypted?{index:'In Git index'}:{})};
       }),
     }]));
   }
@@ -1742,6 +1743,7 @@ class HaOpsNativePreview extends LitElement {
   treeDetails(row) {
     if (row.kind === 'continuation') return row.error || '';
     const details = [row.reason, row.index];
+    if(row.encryption_eligible===false && row.encryption_reason)details.push(row.encryption_reason);
     if (row.kind === 'directory' && /^addon_configs\/[^/]+$/.test(row.path)) {
       details.push('App config folder');
       const inventory = this.treeInventory;
@@ -1860,17 +1862,27 @@ class HaOpsNativePreview extends LitElement {
     if(!selected.length)return;
     const source=this.config?.source,auth=this.encryptionEpoch,status=JSON.stringify(this.encryptionStatus);
     if(!approved)return this.guardVoluntaryAction({kind:'encryption',action:'publish'},()=>this.reviewEncryption(true),()=>!this.pending && !this.blocked && source===this.config?.source && auth===this.encryptionEpoch && status===JSON.stringify(this.encryptionStatus));
+    const attempt={};this.encryptionFeedbackAttempt=attempt;this.encryptionFeedback=null;
     this.cancelSaveConfirmation();this.saveReview=null;this.saveMessage='';this.parentsAck=false;this.pending=true;
     this.saveSubject='Apply reviewed encryption';
     try {
       const value=await this.runCommand('native_review_save',{purpose:'encryption',selected,subject:this.saveSubject});
-      if(auth===this.encryptionEpoch && source===this.config?.source && status===JSON.stringify(this.encryptionStatus) && ['connected','http'].includes(this.connection))this.saveReview=value?.native_result?.purpose==='encryption'?value.native_result:null;
-    } catch(error){if(auth===this.encryptionEpoch)this.saveMessage=error.message;}
+      if(this.encryptionFeedbackAttempt===attempt && auth===this.encryptionEpoch && source===this.config?.source && status===JSON.stringify(this.encryptionStatus) && ['connected','http'].includes(this.connection))this.saveReview=value?.native_result?.purpose==='encryption'?value.native_result:null;
+    } catch(error){if(this.encryptionFeedbackAttempt===attempt && auth===this.encryptionEpoch && source===this.config?.source){this.encryptionFeedback=error.encryptionFeedback || {phase:'pre_effect',message:'Encryption review was unavailable. No changes were published.'};this.applyEncryptionRefusal(this.encryptionFeedback);this.saveMessage='';}}
     finally {this.pending=false;if(this.saveReview?.purpose==='encryption'){await this.updateComplete;this.openSaveConfirmation();}}
+  }
+  applyEncryptionRefusal(feedback) {
+    if(feedback?.phase!=='pre_effect' || !['ignored','policy_changed','policy_missing','unsafe','kind','unavailable'].includes(feedback.code)
+      || typeof feedback.path!=='string' || typeof feedback.reason!=='string')return;
+    const fields={encryption_eligible:false,encryption_reason:feedback.reason,encryption_code:feedback.code};
+    const retained=[...this.treeBranches.values()].flatMap(branch=>branch.items.filter(row=>row.path===feedback.path).map(row=>({...row,...fields})));
+    this.syncEncryptionRows(retained,this.config?.source);
+    if(this.encryptionStatus)this.encryptionStatus={...this.encryptionStatus,files:(this.encryptionStatus.files || []).map(row=>row.path===feedback.path?{...row,...fields}:row)};
   }
   publishEncryptionStatus(value) {
     if(!Array.isArray(value?.files) || value.source!==this.config?.source)return;
     this.syncEncryptionRows(value.files,value.source,true);
+    if(this.encryptionFeedback?.phase==='pre_effect' && this.encryptionFeedback.path && value.files.some(row=>row.path===this.encryptionFeedback.path && row.encryption_eligible===true))this.encryptionFeedback=null;
     globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-state',{detail:{source:value.source,rows:value.files,complete:true}}));
   }
   async reviewSave() {
@@ -1891,15 +1903,17 @@ class HaOpsNativePreview extends LitElement {
   }
   async confirmSave(context, event) {
     if (event?.type !== 'confirm' || !this.currentSaveConfirmation(context) || context.original?.purpose==='encryption' && context.review.parent_required && !context.parentsAck) { this.cancelSaveConfirmation(context); return; }
-    const management=context.original?.purpose==='encryption';
+    const management=context.original?.purpose==='encryption',auth=this.encryptionEpoch,source=this.config?.source,attempt={};
+    if(management){this.encryptionFeedbackAttempt=attempt;this.encryptionFeedback=null;}
     const processed=management?[]:[...this.selectedFiles].map(path=>this.nativeDraftKey(path));
     const payload = {review_id:context.review.review_id, parents_ack:context.parentsAck, scope_ack:Boolean(context.review.scope_changed)};
     this.cancelSaveConfirmation(); this.pending = true; this.invalidateResult(); this.error = '';
     try {
       const value = await this.runCommand('native_save', payload);
-      this.saveMessage = this.nativeSaveMessage(value);
+      if(!management || this.encryptionFeedbackAttempt===attempt)this.saveMessage = this.nativeSaveMessage(value);
+      if(management && this.encryptionFeedbackAttempt===attempt)this.encryptionFeedback=value.encryption_feedback || {phase:value?.native_result?.published===true?'published':'unknown',message:value?.native_result?.published===true?'Encryption changes published to Git.':'Publication outcome is unknown. Use [Inspect Save publication]; do not retry publication.'};
       if(value?.native_result?.published===true)for(const path of processed)this.nativeDrafts.delete(path);
-    } catch (error) { this.error = error.message; }
+    } catch (error) { if(management){if(this.encryptionFeedbackAttempt===attempt && auth===this.encryptionEpoch && source===this.config?.source){this.encryptionFeedback=error.encryptionFeedback || {phase:'unknown',message:'Publication outcome is unknown. Use [Inspect Save publication]; do not retry publication.'};this.saveMessage='';}}else this.error = error.message; }
     finally { this.pending = false;if(management && ['connected','http'].includes(this.connection))await this.encryptionAction('status'); }
   }
   async inspectSave() {
@@ -2170,7 +2184,7 @@ class HaOpsNativePreview extends LitElement {
   }
   resetEncryptionContext(preserveInput=false) {
     this.encryptionEpoch++;for(const request of this.encryptionRequests || [])request.controller.abort();if(!preserveInput)this.clearEncryptionInput();this.encryptionStatus=null;this.encryptionLoad='idle';
-    this.encryptionError='';this.encryptionNotice='';this.encryptionManagementError='';this.encryptionIntentUncertain=false;this.closeEncryptionHelp(false);
+    this.encryptionError='';this.encryptionNotice='';this.encryptionFeedback=null;this.encryptionFeedbackAttempt=null;this.encryptionManagementError='';this.encryptionIntentUncertain=false;this.closeEncryptionHelp(false);
   }
   beginEncryptionWork() {
     if(this.encryptionOwner)return null;
@@ -2323,14 +2337,20 @@ class HaOpsNativePreview extends LitElement {
   }
   encryptionCheckbox(row, blocked) {
     if (row.kind!=='file') return nothing;
-    return html`<vaadin-checkbox aria-label=${`Encrypt file ${row.name}`} data-encrypt-path=${row.path}
-      .checked=${live(Boolean(row.intended_encrypt))} ?disabled=${blocked || this.blocked || this.pending || this.encryptionKeyBusy || this.treeRefreshing || Boolean(this.treeRead) || !row.eligible || !this.usableEncryptionKey() || this.encryptionIntentUncertain}
+    const busy=blocked || this.blocked || this.pending || this.encryptionKeyBusy || this.treeRefreshing || Boolean(this.treeRead) || this.encryptionIntentUncertain;
+    const reason=row.encryption_eligible===false?row.encryption_reason || 'Encryption unavailable':!row.eligible?'File unavailable':!this.usableEncryptionKey()?'Select an eligible Encryption Key.':busy?'Another operation is in progress.':'';
+    this.encryptionReasonIds ||= new Map();if(!this.encryptionReasonIds.has(row.path))this.encryptionReasonIds.set(row.path,`${this.diffRegionPrefix}-encryption-${this.encryptionReasonIds.size}`);
+    const reasonId=this.encryptionReasonIds.get(row.path);
+    return html`<span class="encryption-checkbox-reason" role="group" tabindex=${reason && !busy?'0':'-1'} aria-label=${`Encrypt file ${row.name}${reason?': '+reason:''}`} aria-describedby=${reason?reasonId:nothing}
+      ${typeof ref==='undefined'?nothing:ref(node=>{const popover=node?.querySelector('vaadin-popover');if(popover)popover.target=node;})}>
+      <vaadin-checkbox aria-label=${`Encrypt file ${row.name}`} data-encrypt-path=${row.path}
+      .checked=${live(Boolean(row.intended_encrypt))} ?disabled=${Boolean(reason)} aria-describedby=${reason?reasonId:nothing}
       @change=${event=>{
         const current=Boolean(row.intended_encrypt),requested=this.rollbackApprovalCheckbox(event,{checked:current,indeterminate:false});
-        if(blocked || !row.eligible || !this.usableEncryptionKey() || requested===current)return;
+        if(busy || row.encryption_eligible===false || !row.eligible || !this.usableEncryptionKey() || requested===current)return;
         if(!requested)this.encryptionConfirm={path:row.path,source:this.config?.source,auth:this.encryptionEpoch,status:JSON.stringify(this.encryptionStatus)};
         else this.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});
-      }}></vaadin-checkbox>`;
+      }}></vaadin-checkbox><vaadin-popover role="tooltip" class="encryption-reason-popover" position="top" .trigger=${reason?['hover','focus']:[]} .hoverDelay=${0} .focusDelay=${0} .autofocus=${false} .modal=${false}><span id=${reasonId}>${reason}</span></vaadin-popover></span>`;
   }
   cancelUnencrypt(context) { if(context===this.encryptionConfirm)this.encryptionConfirm=null; }
   confirmUnencrypt(context) {
@@ -2425,9 +2445,10 @@ class HaOpsNativePreview extends LitElement {
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft])}></vaadin-grid-column>
       </vaadin-grid>
       <section class="encrypted-files" aria-labelledby="encrypted-files-heading">
+        ${this.encryptionFeedback?html`<p role=${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?'alert':'status'} data-testid="encryption-publication-feedback">${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?html`<ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge>`:nothing} ${this.encryptionFeedback.message}</p>`:nothing}
         ${this.encryptionNotice?html`<p role="status">${this.encryptionNotice}</p>`:nothing}
         ${this.encryptionManagementError?html`<p role="alert">${this.encryptionManagementError}</p><vaadin-button theme="secondary" ?disabled=${this.pending || this.encryptionKeyBusy} @click=${()=>this.encryptionAction('status')}>Reload Encryption Status</vaadin-button>`:nothing}<h3 id="encrypted-files-heading">Encrypted</h3>
-        ${(this.encryptionStatus?.files || []).length?html`<ul>${this.encryptionStatus.files.map(row=>html`<li><code>${row.path}</code> — ${row.encryption_pending?row.intended_encrypt?'Encryption Pending':'Plaintext Pending':row.encrypted?'Encrypted':'Unencrypted'}</li>`)}</ul>`:html`<p>No encrypted files.</p>`}
+        ${(this.encryptionStatus?.files || []).length?html`<ul>${this.encryptionStatus.files.map(row=>html`<li><code>${row.path}</code> — ${row.encryption_pending?row.intended_encrypt?'Encryption Pending':'Plaintext Pending':row.encrypted?'Encrypted':'Unencrypted'}${row.encryption_eligible===false?html` — ${row.encryption_reason}`:nothing}${!row.encrypted && row.intended_encrypt && row.encryption_pending?html` <vaadin-button theme="secondary small" ?disabled=${this.blocked || this.pending || this.encryptionKeyBusy} @click=${()=>this.encryptionAction('intention',{path:row.path,enabled:false,confirmed:false})}>Cancel Pending Encryption</vaadin-button>`:nothing}</li>`)}</ul>`:html`<p>No encrypted files.</p>`}
         <vaadin-button theme="secondary" data-testid="apply-encryption" ?disabled=${this.blocked || this.pending || this.encryptionKeyBusy || this.encryptionLoad!=='loaded' || this.encryptionIntentUncertain || !(this.encryptionStatus?.files || []).some(row=>row.encryption_pending)} @click=${()=>this.reviewEncryption()}>Apply Encryption</vaadin-button>
         ${this.saveTemplate(this.blocked || this.pending)}
       </section>
@@ -2921,7 +2942,7 @@ class HaOpsApp extends LitElement {
         const response = await this.waitForRollbackJournal(intent,result);
         if(response.observerDetached)return response;
         if(this.provenRollbackRefusal(intent,response,response.status))intent.definitiveRefusal=response.message;
-        if (!response.ok) { rejected = true; throw new Error(response.message || "Command rejected"); }
+        if (!response.ok) { rejected = true; const error=new Error(response.message || "Command rejected");error.encryptionFeedback=response.encryption_feedback;throw error; }
         if (this.commandIntent === intent) this.acceptedCommandId = envelope.command_id;
         this.reconcileAcceptedCommand();
         this.requestUpdate();
@@ -2941,7 +2962,7 @@ class HaOpsApp extends LitElement {
       const resultPayload = await this.waitForRollbackJournal(intent,transport);
       if(resultPayload.observerDetached)return resultPayload;
       if(this.provenRollbackRefusal(intent,resultPayload,responseStatus))intent.definitiveRefusal=resultPayload.message;
-      if (!resultPayload.ok) { rejected = true; throw new Error(resultPayload.message || "Command rejected"); }
+      if (!resultPayload.ok) { rejected = true; const error=new Error(resultPayload.message || "Command rejected");error.encryptionFeedback=resultPayload.encryption_feedback;throw error; }
       if (this.commandIntent === intent) this.acceptedCommandId = envelope.command_id;
       this.reconcileAcceptedCommand();
       this.requestUpdate();

@@ -5482,3 +5482,77 @@ def test_native_preview_diagnostics_stale_generation_cannot_replace_ui(tmp_path)
     ctx.log = mock.Mock()
     diagnostic.emit('compare_files')
     assert ctx.read_state()['last_details'] == ['New operation']
+
+
+from test_native_encryption import age as policy_diagnostic_age
+
+
+def test_encryption_policy_diagnostics_review_failure_publication_and_unknown(tmp_path, policy_diagnostic_age):
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture, command, save, tip
+    from test_native_encryption import new_key
+    from native_encryption import KeyStore, request_scope
+    ctx,w,root,remote=save_fixture.__wrapped__(workflow.__wrapped__(tmp_path),tmp_path)
+    lines=[];ctx.log=lines.append
+    with request_scope('policy-log',lambda:None):
+        w.encryption.store=KeyStore(w.data.parent,policy_diagnostic_age);new_key(w.encryption.store,policy_diagnostic_age,w.data.parent)
+        path='homeassistant/new.yaml';w.encryption.intention(tip(remote),path,True)
+        (root/'.gitignore').write_text('*.yaml\n')
+        refused=command(ctx,'native_review_save',dict(purpose='encryption',selected=[path],subject='Encryption fixture'))
+        assert not refused['ok'] and refused['encryption_feedback']['phase']=='pre_effect'
+        assert path in refused['message'] and 'No changes were published' in refused['message']
+        assert ctx.read_state()['last_status']=='warning' and path in ctx.read_state()['last_message']
+        assert any('stage=validate' in line for line in lines) and any('stage=refused' in line for line in lines)
+        (root/'.gitignore').unlink()
+        reviewed=command(ctx,'native_review_save',dict(purpose='encryption',selected=[path],subject='Encryption fixture'))
+        assert reviewed['ok'] and reviewed['encryption_feedback']['phase']=='reviewed'
+        w.save.checkpoint=lambda phase:(_ for _ in ()).throw(RuntimeError('PRIVATE-STDERR-SENTINEL')) if phase=='published' else None
+        outcome=save(ctx,reviewed['native_result'])
+        assert not outcome['ok'] and outcome['encryption_feedback']['phase']=='unknown'
+        assert 'No changes were published' not in outcome['message']
+        operation=ctx.read_state()['active_operation'];assert operation
+        inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+        assert inspected['ok'] and inspected['encryption_feedback']['phase']=='published'
+        assert any('stage=issued' in line for line in lines) and any('stage=published' in line for line in lines)
+        assert 'PRIVATE-STDERR-SENTINEL' not in '\n'.join(lines+ctx.read_state()['last_details'])
+
+
+def test_encryption_policy_diagnostic_sink_failure_and_stale_generation_are_inert(tmp_path, policy_diagnostic_age):
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture, command, save, tip
+    from test_native_encryption import new_key
+    from native_encryption import KeyStore, request_scope
+    from unittest import mock
+    import web
+    ctx,w,root,remote=save_fixture.__wrapped__(workflow.__wrapped__(tmp_path),tmp_path)
+    with request_scope('policy-log-fault',lambda:None):
+        w.encryption.store=KeyStore(w.data.parent,policy_diagnostic_age);new_key(w.encryption.store,policy_diagnostic_age,w.data.parent)
+        path='homeassistant/new.yaml';w.encryption.intention(tip(remote),path,True)
+        actual_write=ctx.write_state
+        def fail_diagnostic(updates):
+            if updates.get('last_action') in {'native_review_save','native_save'} and 'last_details' in updates:raise OSError('PRIVATE-TOKEN-LOG-SENTINEL')
+            return actual_write(updates)
+        with mock.patch.object(ctx,'write_state',side_effect=fail_diagnostic),mock.patch.object(ctx,'log',side_effect=OSError('PRIVATE-TOKEN-LOG-SENTINEL')):
+            reviewed=command(ctx,'native_review_save',dict(purpose='encryption',selected=[path],subject='Encryption fixture'))
+            assert reviewed['ok'],reviewed
+            result=save(ctx,reviewed['native_result']);assert result['ok'] and result['native_result']['published']
+        state=ctx.read_state();assert state['active_operation'] is None
+        owner=next((key,value) for key,value in state['command_records'].items() if value['command']=='native_review_save')
+        diagnostic=web._EncryptionDiagnostics(ctx,owner[0],state['operation_generation']-1,'native_review_save')
+        before=ctx.read_state()['last_details'];diagnostic.emit('refused');assert ctx.read_state()['last_details']==before
+        assert 'PRIVATE-TOKEN-LOG-SENTINEL' not in json.dumps(ctx.read_state())
+
+
+def test_encryption_policy_diagnostics_newer_same_generation_cannot_be_replaced(tmp_path):
+    import web
+    from test_native_workflow import workflow
+    from test_native_save import save_fixture,command
+    ctx,w,root,remote=save_fixture.__wrapped__(workflow.__wrapped__(tmp_path),tmp_path)
+    value=command(ctx,'native_review_save',dict(purpose='encryption',selected=[],subject='No effect'))
+    state=ctx.read_state();owner=max(state['command_records'].values(),key=lambda row:row['accepted_at'])
+    diagnostic=web._EncryptionDiagnostics(ctx,owner['command_id'],owner['generation'],'native_review_save')
+    def newer(_line):
+        current=ctx.read_state();records=dict(current['command_records']);records['newer']={**owner,'command_id':'newer','accepted_at':'9999-12-31T23:59:59Z'}
+        ctx.write_state(dict(command_records=records,last_details=['newer operation'],last_message='newer operation'))
+    ctx.log=newer;diagnostic.emit('refused')
+    assert ctx.read_state()['last_details']==['newer operation']
