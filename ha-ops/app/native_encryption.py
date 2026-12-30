@@ -24,6 +24,7 @@ import time
 from native_git import GitFailure, FILE_CONTENT_LIMIT
 from native_paths import directory_at, path_bytes, refusal
 
+_DESIRED_UNSET = object()
 POLICY_KEY = '.ha-ops/encryption.json'
 CIPHERTEXT_LIMIT = FILE_CONTENT_LIMIT + 128 * 1024
 KEY_LIMIT = 65536
@@ -743,7 +744,7 @@ class Encryption:
             desired = self.intended(commit,path,tree,_policy=current,_catalog=catalog)
             oid = tree.get(path_bytes(path), (None, None))[1]
             selected=selection.selected(path)
-            rows.append(dict(path=path, encrypted=entry is not None, intended_encrypt=selected and desired is not None,
+            rows.append(dict(path=path, key_id=entry['key_id'] if entry else None, encrypted=entry is not None, intended_encrypt=selected and desired is not None,
                              encryption_pending=selected and entry != desired,
                              decrypted=(self.session, commit, path, oid, self.generation) in self.decrypted))
         eligibility = self.workflow.encryption_eligibility(commit, paths, tree)
@@ -790,15 +791,16 @@ class Encryption:
             self.require()
         return result
 
-    def materialize(self, commit, path, raw, tree, *, management=False):
+    def materialize(self, commit, path, raw, tree, *, management=False, desired=_DESIRED_UNSET, plaintext_confirmed=False):
         """Return final Git bytes before the first object or index write."""
-        desired = self.intended(commit, path, tree) if management else self.policy(commit, tree).files.get(path)
+        explicit=desired is not _DESIRED_UNSET
+        if not explicit: desired = self.intended(commit, path, tree) if management else self.policy(commit, tree).files.get(path)
         previous = self.policy(commit, tree).files.get(path)
         if desired is None:
             if previous is None and path=='homeassistant/.storage/core.config_entries' and not management and self.plaintext_allowed(commit,path): return raw
             if previous is not None or path == 'homeassistant/.storage/core.config_entries':
                 self.require()
-                if not management or path not in self.pending.get(self.session, {}):
+                if (explicit and not plaintext_confirmed) or (not explicit and (not management or path not in self.pending.get(self.session, {}))):
                     raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit')
             return raw
         self.require()
@@ -817,11 +819,11 @@ class Encryption:
     def changed(self, commit, path, tree=None):
         return self.intended(commit, path, tree) != self.policy(commit, tree).files.get(os.fsdecode(path))
 
-    def control(self, commit, selected, exclusions, tree, *, management=False):
+    def control(self, commit, selected, exclusions, tree, *, management=False, desired_entries=None):
         current = self.policy(commit, tree)
         files = dict(current.files)
         for path in selected:
-            desired = self.intended(commit, path, tree) if management else current.files.get(path)
+            desired = desired_entries.get(path) if desired_entries is not None else self.intended(commit, path, tree) if management else current.files.get(path)
             if desired is None:
                 files.pop(path, None)
             else:

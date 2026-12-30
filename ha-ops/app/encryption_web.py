@@ -181,7 +181,7 @@ def request(handler, ctx):
         if action == 'status' and handler.command == 'GET':
             prepared = ctx.native_workflow._prepared()
             rows = encryption.management(prepared['source']) if prepared else []
-            result = dict(ok=True, **encryption.store.public(), source=prepared['source'] if prepared else None, files=rows, selection_reset=bool(prepared and encryption.selection_reset_matches(prepared['source'])), plaintext_acknowledged=encryption.session in encryption.plaintext_ack, note='Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.')
+            result = dict(ok=True, **encryption.store.public(), source=prepared['source'] if prepared else None, files=rows, key_generation=encryption.generation, selection_reset=bool(prepared and encryption.selection_reset_matches(prepared['source'])), plaintext_acknowledged=encryption.session in encryption.plaintext_ack, note='Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.')
         else:
             lengths = handler.headers.get_all('Content-Length', [])
             if (handler.command != 'POST' or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,6}', lengths[0])

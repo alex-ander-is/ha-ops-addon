@@ -13,7 +13,7 @@ from native_metadata import Manifest, Record, _parents, capture
 from native_paths import refusal, path_bytes, directory_at
 from native_preview import _observe, _identity
 from native_scope import Selection, SELECTION_KEY
-from native_encryption import POLICY_KEY, CIPHERTEXT_LIMIT, logical_patch
+from native_encryption import POLICY_KEY, CIPHERTEXT_LIMIT, logical_patch, EncryptionFailure
 
 PERMISSIONS = '.ha-ops/permissions.json'
 MAX_REVIEW = PATCH_RESULT_LIMIT
@@ -93,29 +93,35 @@ class NativeSave:
         return result
 
     def _record_live(self, record):
-        if record.get('purpose') == 'encryption':
+        if record.get('purpose') in ('encryption','selection'):
             return self._live(record['new_paths'], Selection.parse(record['local_scope']))
         return self._live(record['selected'])
 
     def _record_directories(self, record):
-        if record.get('purpose') == 'encryption':
+        if record.get('purpose') in ('encryption','selection'):
             return {}
         return self.workflow.selected_directories(record['selected'], record['selected_directories'])
 
     def _encryption_fresh(self, record):
-        if record.get('purpose') != 'encryption':
+        if record.get('purpose') not in ('encryption','selection'):
             return
         w = self.workflow
-        w.encryption.require()
-        if (w.encryption.session, w.encryption.generation) != record['encryption_binding']:
+        if record['protected']: w.encryption.require()
+        binding=(w.encryption.session,w.encryption.generation,w.encryption.session_epochs.get(w.encryption.session,0)) if record.get('purpose')=='selection' else (w.encryption.session,w.encryption.generation)
+        if binding != record['encryption_binding']:
             raise GitFailure('Encryption authority changed; review again')
         if w._read_file(w.data, b'selection.json', missing=True) != record['original_scope'] or self._record_live(record) != record['live']:
             raise GitFailure('Reviewed encryption input or tracking changed; review again')
-        for path, desired in record['desired'].items():
-            if w.encryption.intended(record['public']['source'], path, record['source_tree']) != desired:
-                raise GitFailure('Encryption intention changed; review again')
-        w.require_encryption_eligible(record['public']['source'], record['new_paths'], record['source_tree'])
-        if self._policy_witnesses(record['new_paths']) != record['policy_witnesses']:
+        selection=Selection.parse(record['local_scope']) if record.get('purpose')=='selection' else None
+        if record.get('purpose')=='selection':
+            catalog=w.encryption.store.public()
+            if catalog['active']!=record['proposal']['active_key']:raise GitFailure('Selected Encryption Key changed; review again')
+        else:
+            for path, desired in record['desired'].items():
+                if w.encryption.intended(record['public']['source'], path, record['source_tree']) != desired:
+                    raise GitFailure('Encryption intention changed; review again')
+        w.require_encryption_eligible(record['public']['source'],record.get('admission_paths',record['new_paths']),record['source_tree'],selection=selection)
+        if self._policy_witnesses(record.get('admission_paths',record['new_paths'])) != record['policy_witnesses']:
             raise GitFailure('New encrypted file policy changed; review again')
         for path, identity in record['parent_identities'].items():
             if w._parent_observation(path.encode())[0] != identity:
@@ -124,7 +130,7 @@ class NativeSave:
     def _finalize_encryption(self, evidence):
         w = self.workflow
         value = evidence.get('control_finalization')
-        if not isinstance(value, dict) or set(value) != {'schema', 'original', 'proposed', 'session', 'pending'} or value['schema'] != 1:
+        if not isinstance(value,dict) or value.get('schema') not in (1,2) or set(value)!=({'schema','original','proposed','session','pending'} if value.get('schema')==1 else {'schema','original','proposed','session','pending','plaintext','generation','view_epoch'}):
             raise GitFailure('Encryption finalization evidence unavailable; retain recovery fence')
         original = base64.b64decode(value['original'], validate=True) if value['original'] is not None else None
         proposed = base64.b64decode(value['proposed'], validate=True)
@@ -140,11 +146,65 @@ class NativeSave:
             if path in pending and pending[path] == desired:
                 pending.pop(path)
 
-    def _build_encryption(self, options, selected, subject, generation, version):
+        if value['schema']==2 and w.encryption.session==value['session'] and w.encryption.generation==value['generation'] and w.encryption.session_epochs.get(value['session'],0)==value['view_epoch']:
+            for path in value['plaintext']:
+                if path=='homeassistant/.storage/core.config_entries':
+                    try:w.encryption.require()
+                    except EncryptionFailure:continue  # Published control finalization must remain recoverable after authorization expiry.
+                    w.encryption.plaintext_ack[value['session']]=(evidence['commit'],path,w.encryption.generation,value['view_epoch'],proposed)
+
+    def _selection_inputs(self, proposal, source, tree, original_scope):
+        w=self.workflow
+        fields={'source','baseline_scope','selection','encryption','plaintext','active_key','key_generation'}
+        if not isinstance(proposal,dict) or set(proposal)!=fields or proposal['source']!=source:
+            raise GitFailure('Exact current-source selection proposal required')
+        if len(json.dumps(proposal).encode())>MAX_REVIEW:raise GitFailure('Selection proposal exceeds review budget')
+        local=Selection.parse(original_scope) if original_scope is not None else Selection()
+        baseline=Selection.parse(json.dumps(proposal['baseline_scope']).encode())
+        if baseline.encode()!=local.encode():raise GitFailure('Confirmed tracking baseline changed; reload before applying')
+        selection=Selection.parse(json.dumps(proposal['selection']).encode())
+        w.validate_selection(selection)
+        rows,acks=proposal['encryption'],proposal['plaintext']
+        if not isinstance(rows,list) or len(rows)>2000 or not isinstance(acks,list) or len(acks)>2000 or any(not isinstance(path,str) for path in acks) or len(set(acks))!=len(acks):
+            raise GitFailure('Bounded complete encryption choices and plaintext acknowledgements required')
+        catalog=w.encryption.store.public()
+        if type(proposal['key_generation']) is not int or proposal['key_generation']!=w.encryption.generation or proposal['active_key']!=catalog['active']:
+            raise GitFailure('Encryption Key baseline changed; reload before applying')
+        policy=w.encryption.policy(source,tree).files
+        desired={}
+        from native_encryption import encryptable_path,RECIPIENT
+        for row in rows:
+            if not isinstance(row,dict) or set(row)!={'path','encrypted','key_id'} or type(row['encrypted']) is not bool or not isinstance(row['path'],str):raise GitFailure('Exact file encryption choice required')
+            path=encryptable_path(row['path']).decode('utf8','strict')
+            if path in desired:raise GitFailure('Duplicate file encryption choice')
+            if path not in policy and not selection.selected(path):raise GitFailure('Encryption choice is outside proposed Track selection')
+            if not row['encrypted']:
+                if row['key_id'] is not None:raise GitFailure('Unencrypted choice cannot name a key')
+                desired[path]=None
+            else:
+                if not selection.selected(path):raise GitFailure('Encrypt must remain inside proposed Track')
+                current=policy.get(path)
+                if current is not None and row['key_id']==current['key_id']:desired[path]=dict(current)
+                elif row['key_id']==catalog['active'] and row['key_id'] in catalog['keys'] and RECIPIENT.fullmatch(catalog['keys'][row['key_id']]):
+                    desired[path]=dict(format='age-v1',key_id=row['key_id'],recipient=catalog['keys'][row['key_id']])
+                else:raise GitFailure('Choose the current eligible Encryption Key')
+        if not set(policy)<=set(desired):raise GitFailure('Complete published encryption baseline is required')
+        for path in acks:
+            encryptable_path(path)
+            if not selection.selected(path) or desired.get(path) is not None:raise GitFailure('Plaintext acknowledgement must name a selected unencrypted file')
+            if path not in policy and path!='homeassistant/.storage/core.config_entries':raise GitFailure('Plaintext acknowledgement is not required for this file')
+        transforms=[path for path,value in desired.items() if selection.selected(path) and value!=policy.get(path)]
+        for path in transforms:
+            if desired[path] is None and path not in acks:raise GitFailure('Explicit WARNING acknowledgement required for plaintext storage')
+        w.require_encryption_eligible(source,transforms,tree,selection=selection)
+        return selection,desired,sorted(transforms),acks
+
+    def _build_encryption(self, options, selected, subject, generation, version, proposal=None):
         w, g = self.workflow, self.workflow.git
         self._progress('validate')
-        w.encryption.fresh()
-        if (not isinstance(selected, list) or not selected or len(selected) > 2000
+        purpose='selection' if proposal is not None else 'encryption'
+        if purpose=='encryption': w.encryption.fresh()
+        if (not isinstance(selected, list) or purpose=='encryption' and not selected or len(selected) > 2000
                 or any(not isinstance(path, str) for path in selected) or len(set(selected)) != len(selected)):
             raise GitFailure('Exact pending encryption paths required')
         if not isinstance(subject, str) or not subject.strip() or len(subject.encode()) > 240 or any(ord(c) < 32 or ord(c) == 127 for c in subject):
@@ -155,22 +215,26 @@ class NativeSave:
         self._source_fresh_options(prepared, options)
         w._verify_index(prepared)
         source, tree = prepared['source'], w._tree(prepared['source'])
-        projection = w.encryption.management(source, tree)
-        pending = sorted(row['path'] for row in projection if row['encryption_pending'])
-        if sorted(selected) != pending:
-            raise GitFailure('Review the exact complete pending encryption changes')
-        selected = sorted(selected)
-        # Admit the complete batch before any materialization; never skip blockers.
-        w.require_encryption_eligible(source, selected, tree)
         original_scope = w._read_file(w.data, b'selection.json', missing=True)
-        local = Selection.parse(original_scope) if original_scope is not None else Selection()
+        if purpose=='selection':
+            local,proposed_desired,selected,plaintext_acks=self._selection_inputs(proposal,source,tree,original_scope)
+        else:
+            projection = w.encryption.management(source, tree)
+            pending = sorted(row['path'] for row in projection if row['encryption_pending'])
+            if sorted(selected) != pending:raise GitFailure('Review the exact complete pending encryption changes')
+            selected=sorted(selected)
+            w.require_encryption_eligible(source,selected,tree)
+            local=Selection.parse(original_scope) if original_scope is not None else Selection()
+            proposed_desired,plaintext_acks=None,[]
         previous_scope = self._blob(source, SELECTION_KEY, tree)
         committed = Selection.parse(previous_scope) if previous_scope else Selection()
+        ownership=(Selection.parse(original_scope) if original_scope is not None else Selection()) if purpose=='selection' else committed
         new_paths = [path for path in selected if path.encode() not in tree]
-        if any(not local.selected(path) for path in selected): raise GitFailure('Encryption requires confirmed Track selection')
+        admission_paths=sorted(set(new_paths) | ({path for path in local.file_include if not ownership.selected(path)} if purpose=='selection' else set()))
+        if any(not local.selected(path) for path in selected): raise GitFailure('Encryption requires proposed Track selection')
         local_scope, scope_raw = local.encode(), local.encode()
         self._progress('snapshot')
-        policy_witnesses = self._policy_witnesses(new_paths)
+        policy_witnesses = self._policy_witnesses(admission_paths)
         live = self._live(new_paths, Selection.parse(local_scope))
         if any(not value[0][1] for value in live.values()):
             raise GitFailure('New encrypted file is missing')
@@ -181,7 +245,7 @@ class NativeSave:
         for path in tree:
             try:
                 path_bytes(path);path.decode('utf8','strict')
-                if not refusal(path) and path.rsplit(b'/',1)[-1]!=b'.gitignore' and (committed.selected(path) or path.decode() in local.file_exclude) and not local.selected(path): exclusions.append(path)
+                if not refusal(path) and path.rsplit(b'/',1)[-1]!=b'.gitignore' and (ownership.selected(path) or path.decode() in local.file_exclude and (purpose!='selection' or path.decode() not in ownership.file_exclude)) and not local.selected(path): exclusions.append(path)
             except (ValueError,UnicodeError): continue
         for path in exclusions: entries.pop(path,None)
         required=set().union(*(_parents(path) for path,entry in entries.items() if entry.kind=='file')) if entries else set()
@@ -220,10 +284,10 @@ class NativeSave:
                     syntax(path, text)
             except UnicodeError:
                 raise GitFailure('Encryption requires lossless UTF-8') from None
-            desired[path] = w.encryption.intended(source, path, tree)
+            desired[path] = proposed_desired[path] if purpose=='selection' else w.encryption.intended(source, path, tree)
             if not existing and desired[path] is None:
                 raise GitFailure('A new file requires an encryption intention')
-            stored[path] = w.encryption.materialize(source, path, raw, tree, management=True)
+            stored[path] = w.encryption.materialize(source,path,raw,tree,desired=desired[path],plaintext_confirmed=path in plaintext_acks) if purpose=='selection' else w.encryption.materialize(source,path,raw,tree,management=True)
             stored_bytes += len(stored[path])
             if stored_bytes > MAX_REVIEW:
                 raise GitFailure('Encryption batch exceeds native byte budget')
@@ -233,11 +297,14 @@ class NativeSave:
             expected[key] = mode, oid
             shown = dict(uid=meta.uid, gid=meta.gid, mode=format(meta.mode, '04o'), kind='file') if meta else None
             files.append(dict(path=path, patch='', encryption_source='Git' if existing else 'Reviewed Home Assistant Snapshot', action=('Change Encryption Key' if path in policy else 'Encrypt') if desired[path] else 'Store Unencrypted', key_id=desired[path]['key_id'] if desired[path] else None, previous_key_id=policy[path]['key_id'] if path in policy else None, tracking_added=not existing and not committed.selected(path), metadata=dict(before=shown if existing else None, after=shown, deleted=False), parents=[]))
-        control = w.encryption.control(source, selected, exclusions, tree, management=True)
+        control = w.encryption.control(source,selected,exclusions,tree,management=True,desired_entries=desired if purpose=='selection' else None)
         finalization = dict(schema=1, original=base64.b64encode(original_scope).decode() if original_scope is not None else None, proposed=base64.b64encode(local_scope).decode(), session=w.encryption.session, pending=desired)
-        public = dict(purpose='encryption', source=source, branch=prepared['branch'], subject=subject.strip(), files=files, selected_directories=[], parent_changes=parent_changes, parent_required=bool(parent_changes), scope_changed=scope_raw != previous_scope, previous_scope_document=previous_scope.decode() if previous_scope else None, scope_document=scope_raw.decode(), previous_permissions=prior_raw.decode() if prior_raw else None, permissions_preserved=permissions.decode(), permissions_with_parents=permissions.decode(), exclusions=[os.fsdecode(path) for path in exclusions], ambiguous_preserved=[], generation=generation)
-        record = dict(purpose='encryption', public=public, selected=selected, selected_directories=[], directories={}, subject=subject.strip(), scope=scope_raw, original_scope=original_scope, local_scope=local_scope, new_paths=new_paths, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, control_finalization=finalization, encryption_control=control, stored_content=stored, protected=True, encryption_binding=w.encryption.binding(), permissions=(permissions, permissions), expected=expected, source_tree=tree, prepared=prepared, live=live, generation=generation, version=version)
-        bound = dict(public=public, prepared=prepared, original_scope=original_scope.decode() if original_scope is not None else None, local_scope=local_scope.decode(), live=live, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, binding=record['encryption_binding'], index=digest(w._index()), version=version, content={path:digest(raw) for path,raw in stored.items()}, encryption_control=control.decode() if control else None)
+        protected=bool(selected or plaintext_acks or any(path.decode() in policy for path in exclusions) or purpose=='selection' and 'homeassistant/.storage/core.config_entries' in local.file_include)
+        if protected:w.encryption.fresh()
+        if purpose=='selection': finalization.update(schema=2,pending={},plaintext=plaintext_acks,generation=w.encryption.generation,view_epoch=w.encryption.session_epochs.get(w.encryption.session,0))
+        public = dict(purpose=purpose, source=source, branch=prepared['branch'], subject=subject.strip(), files=files, selected_directories=[], parent_changes=parent_changes, parent_required=bool(parent_changes), scope_changed=scope_raw != previous_scope, previous_scope_document=previous_scope.decode() if previous_scope else None, scope_document=scope_raw.decode(), previous_permissions=prior_raw.decode() if prior_raw else None, permissions_preserved=permissions.decode(), permissions_with_parents=permissions.decode(), exclusions=[os.fsdecode(path) for path in exclusions], ambiguous_preserved=[], generation=generation)
+        record = dict(proposal=proposal,purpose=purpose, public=public, selected=selected, selected_directories=[], directories={}, subject=subject.strip(), scope=scope_raw, original_scope=original_scope, local_scope=local_scope, new_paths=new_paths, admission_paths=admission_paths, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, control_finalization=finalization, encryption_control=control, stored_content=stored, protected=protected, encryption_binding=(w.encryption.session,w.encryption.generation,w.encryption.session_epochs.get(w.encryption.session,0)) if purpose=='selection' else (w.encryption.session,w.encryption.generation), permissions=(permissions, permissions), expected=expected, source_tree=tree, prepared=prepared, live=live, generation=generation, version=version)
+        bound = dict(proposal=proposal,public=public, prepared=prepared, original_scope=original_scope.decode() if original_scope is not None else None, local_scope=local_scope.decode(), live=live, policy_witnesses=policy_witnesses, parent_identities=identities, desired=desired, binding=record['encryption_binding'], index=digest(w._index()), version=version, content={path:digest(raw) for path,raw in stored.items()}, encryption_control=control.decode() if control else None)
         record['signature'] = digest(json.dumps(bound, sort_keys=True).encode())
         if len(json.dumps(public).encode()) > MAX_REVIEW:
             raise GitFailure('Encryption review exceeds native budget')
@@ -276,11 +343,13 @@ class NativeSave:
     def _new_encryption_policy(self, source, path, tree):
         self.workflow.require_encryption_eligible(source, [path.decode()], tree)
 
-    def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save"):
-        if purpose == "encryption":
+    def _build(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save", proposal=None):
+        if purpose=='selection' and not isinstance(proposal,dict):raise GitFailure('Complete selection proposal required')
+        if purpose!='selection' and proposal is not None:raise GitFailure('Selection proposal has wrong purpose')
+        if purpose in ("encryption","selection"):
             if display is not None or selected_directories or candidates:
                 raise GitFailure("Encryption review accepts no content candidates or directory selections")
-            return self._build_encryption(options, selected, subject, generation, version)
+            return self._build_encryption(options,selected,subject,generation,version,proposal=proposal if purpose=='selection' else None)
         if purpose != "save":
             raise GitFailure("Unknown Save purpose")
         w, g = self.workflow, self.workflow.git
@@ -463,13 +532,14 @@ class NativeSave:
                     scope=scope_raw, encryption_control=encryption_control, stored_content=stored_content, plaintext_paths=[path for path in stored_content if path=='homeassistant/.storage/core.config_entries' and path not in encrypted_policy.files], protected=protected, encryption_binding=(w.encryption.session, w.encryption.generation), permissions=(preserved, included), expected=expected, source_tree=tree,
                     prepared=prepared, live=live, generation=generation, version=version, candidates=candidates, candidate_values=candidate_values, display=display)
 
-    def review(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save"):
+    def review(self, options, selected, subject, generation, version, display=None, selected_directories=None, candidates=None, purpose="save", proposal=None):
         self.clear_review()
         epoch = self.epoch
         if candidates is not None:
             candidates = json.loads(json.dumps(candidates))
+        proposal=json.loads(json.dumps(proposal)) if proposal is not None else None
         args = (options, selected, subject, generation, version)
-        record = self._build(*args, display=display, selected_directories=selected_directories, candidates=candidates, purpose=purpose)
+        record = self._build(*args,proposal=proposal, display=display, selected_directories=selected_directories, candidates=candidates, purpose=purpose)
         if self.epoch != epoch:
             raise GitFailure("Save review expired during inspection")
         record['nonce'] = secrets.token_urlsafe(32)
@@ -483,18 +553,20 @@ class NativeSave:
         if not recovery and not evidence.get('publication_issued'):
             for path in evidence.get('plaintext_paths',[]):
                 if not self.workflow.encryption.plaintext_allowed(evidence['source'],path): raise GitFailure('Credential plaintext acknowledgement expired; review again')
-        if evidence.get('purpose') == 'encryption' and not recovery and not evidence.get('publication_issued'):
+        if evidence.get('purpose') in ('encryption','selection') and not recovery and not evidence.get('publication_issued'):
             if record is None:
                 raise GitFailure('Encryption publication evidence unavailable')
             # Authorization may block on a remote probe. Recheck snapshots after it.
             self._encryption_fresh(record)
-        return ctx.operation_store.native_save_ownership(evidence['operation_id'], evidence['generation'],
-                                                        None if recovery else evidence['generation'])
+        ownership=ctx.operation_store.native_save_ownership(evidence['operation_id'],evidence['generation'],None if recovery else evidence['generation'])
+        if not recovery and record is not None and record.get('purpose')=='selection' and record['protected']:
+            self.workflow.encryption.require()
+        return ownership
 
     def _operation(self, ctx, evidence):
         ctx.operation_store.update_native_save_operation(evidence['operation_id'], evidence['generation'],
                                                          evidence=evidence, worker_generation=evidence['generation'])
-        if evidence.get('purpose')=='encryption':self._progress(evidence['phase'])
+        if evidence.get('purpose') in ('encryption','selection'):self._progress(evidence['phase'])
         self.checkpoint(evidence['phase'])
 
     def _release_ref(self, evidence):
@@ -593,10 +665,10 @@ class NativeSave:
             if temporary.exists(): temporary.unlink()
         w._verify_index(value)
         self._owner(ctx, evidence, recovery)
-        if evidence.get('purpose') == 'encryption':
+        if evidence.get('purpose') in ('encryption','selection'):
             self._finalize_encryption(evidence)
         self._release_ref(evidence)
-        return dict(published=True, commit=commit, message='Encryption changes published to Git' if evidence.get('purpose') == 'encryption' else 'Selected changes saved to Git')
+        return dict(published=True, commit=commit, message='Selection changes applied to Git' if evidence.get('purpose')=='selection' else 'Encryption changes published to Git' if evidence.get('purpose')=='encryption' else 'Selected changes saved to Git')
 
     def execute(self, ctx, options, payload, command_id):
         try:
@@ -615,7 +687,7 @@ class NativeSave:
         if review['parent_required'] and not payload['parents_ack'] or review['scope_changed'] and not payload['scope_ack']:
             raise GitFailure('Required parent/folder control group must be explicitly reviewed')
         generation = ctx.read_state().get('operation_generation')
-        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version(), selected_directories=record['selected_directories'], candidates=record.get('candidates'), display=record.get('display'), purpose=record.get('purpose', 'save'))
+        current = self._build(options, record['selected'], record['subject'], generation, ctx.addon_version(), selected_directories=record['selected_directories'], candidates=record.get('candidates'), display=record.get('display'), purpose=record.get('purpose', 'save'),proposal=record.get('proposal'))
         if current['signature'] != record['signature']:
             raise GitFailure('Reviewed input changed; Review Save again')
         self._source_fresh(ctx, record['prepared'])
@@ -635,7 +707,7 @@ class NativeSave:
         expected = dict(record['expected'])
         for path, raw in controls.items():
             expected[path.encode()] = b'100644', g._raw(('hash-object', '--stdin', '--no-filters'), input_bytes=raw).strip()
-        self._active_encryption_record = record if record.get('protected') else None
+        self._active_encryption_record = record if record.get('protected') or record.get('purpose')=='selection' else None
         evidence = dict(plaintext_paths=record.get('plaintext_paths',[]),purpose=record.get('purpose', 'save'), control_finalization=record.get('control_finalization'), encrypted=record['protected'], kind='native_save', phase='staging', prepared=record['prepared'], operation_id=command_id, source=review['source'],
                         remote=record['prepared']['remote'], branch=record['prepared']['branch'], skip=record['prepared']['skip'],
                         generation=generation, expected=[[base64.b64encode(path).decode(),
@@ -653,7 +725,7 @@ class NativeSave:
                     g._raw(('update-index', '--force-remove', '--', row['path']))
                 elif row['path'] in record.get('stored_content', {}):
                     w.encryption.require()
-                    if (w.encryption.session, w.encryption.generation) != record['encryption_binding']:
+                    if (w.encryption.session, w.encryption.generation) != record['encryption_binding'][:2]:
                         raise GitFailure('Encrypted Commit authority changed')
                     raw = record['stored_content'][row['path']]
                     self._owner(ctx, evidence)
@@ -720,9 +792,14 @@ class NativeSave:
             if self._record_live(record) != record['live'] or w._read_file(w.data, b'selection.json', missing=True) != record.get('original_scope', record['scope']):
                 raise GitFailure('Reviewed live/scope input changed during staging')
             if tree == g._raw(('rev-parse', review['source'] + '^{tree}')).strip().decode():
-                ctx.operation_store.complete_native_save_operation(command_id, generation,
-                    dict(ok=True, published=False, commit=review['source'], message='No reviewed changes to save'), worker_generation=generation)
-                return dict(published=False, commit=review['source'], message='No reviewed changes to save')
+                result=dict(published=False, commit=review['source'], message='No reviewed changes to save')
+                if record.get('purpose')=='selection':
+                    self._source_fresh(ctx,record['prepared'])
+                    self._owner(ctx,evidence)
+                    self._finalize_encryption(dict(evidence,commit=review['source']))
+                    result.update(selection_applied=True,message='Selection changes accepted; Git content is unchanged')
+                ctx.operation_store.complete_native_save_operation(command_id,generation,dict(ok=True,**result),worker_generation=generation)
+                return result
             self._owner(ctx, evidence)
             commit = g._raw(('-c', 'user.name=HA Ops', '-c', 'user.email=ha-ops@localhost',
                              'commit-tree', tree, '-p', review['source'], '-m', record['subject'],
@@ -751,7 +828,7 @@ class NativeSave:
                     self._expect_directory_witnesses(record)
                     self._owner(ctx, evidence)
                     pushing = True
-                if evidence.get('encrypted'):
+                if evidence.get('encrypted') or record.get('purpose')=='selection':
                     pushing = False
                     def before_push():
                         nonlocal pushing
@@ -762,7 +839,7 @@ class NativeSave:
                         self._encryption_fresh(record)
                         evidence['publication_issued'] = True
                         pushing = True
-                        if record.get('purpose')=='encryption':self._progress('issued')
+                        if record.get('purpose') in ('encryption','selection'):self._progress('issued')
                     g.publish_child(remote, branch, review['source'], commit, transport, identity, before_push=before_push)
                 else:
                     g.publish_child(remote, branch, review['source'], commit, transport, identity)

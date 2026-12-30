@@ -1441,3 +1441,193 @@ def test_management_shared_resolver_reuses_one_policy_catalog_and_selection_snap
         rows=w.encryption.management(source,{})
         assert rows[0]['encryption_pending'] and not any(row['encryption_pending'] for row in rows[1:])
         assert policies.call_count==catalogs.call_count==selections.call_count==2
+
+
+def selection_proposal(w,source,selection,encryption=(),plaintext=()):
+    catalog=w.encryption.store.public()
+    return dict(source=source,baseline_scope=json.loads(w.scope.load().encode()),selection=json.loads(selection.encode()),
+                encryption=list(encryption),plaintext=list(plaintext),active_key=catalog['active'],key_generation=w.encryption.generation)
+
+
+def test_local_selection_proposal_keyless_actual_http_checkpoint(save_fixture):
+    import http.client,threading
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture;session='local-proposal-http';source=tip(remote)
+    w.scope.confirm(Selection());chosen=Selection(file_include=('homeassistant/new.yaml',));proposal=selection_proposal(w,source,chosen)
+    before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),dict(w.encryption.pending),dict(w.encryption.plaintext_ack))
+    import web,uuid
+    Base=web.create_handler(ctx)
+    class Handler(Base):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            with request_scope(session,lambda:None):return super().do_POST()
+    def envelope(name,payload):return dict(command=name,command_id=str(uuid.uuid4()),generation=ctx.read_state()['operation_generation'],payload=payload)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        connection=http.client.HTTPConnection(*server.server_address,timeout=10)
+        connection.request('POST','/native-review-save',json.dumps(envelope('native_review_save',dict(purpose='selection',selected=[],subject='Apply reviewed file selection',proposal=proposal))),{'Content-Type':'application/json','Accept':'application/json'})
+        result=json.loads(connection.getresponse().read());assert result['ok'],result;reviewed=result['native_result']
+        assert reviewed['purpose']=='selection' and reviewed['files']==[]
+        assert result['encryption_feedback']['phase']=='reviewed' and 'Selection review' in result['encryption_feedback']['message']
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),w.encryption.pending,w.encryption.plaintext_ack)==before
+        connection.request('POST','/native-save',json.dumps(envelope('native_save',dict(review_id=reviewed['review_id'],parents_ack=True,scope_ack=True))),{'Content-Type':'application/json','Accept':'application/json'})
+        result=json.loads(connection.getresponse().read());assert result['ok'],result;connection.close()
+    finally:server.shutdown();server.server_close();thread.join(timeout=3)
+    commit=tip(remote);names=git(remote,'ls-tree','-r','--name-only',commit).splitlines()
+    assert b'homeassistant/new.yaml' not in names
+    assert w.scope.load()==chosen and fingerprint(root)==before[2]
+    assert not w.encryption.store.directory.exists()
+    assert git(remote,'show',commit+':homeassistant/configuration.yaml')==b'old\n'
+
+
+def test_local_selection_mixed_proposal_is_pure_and_uses_git_bytes(save_fixture,age):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    with request_scope('local-proposal-mixed',lambda:None):
+        ctx,w,root,remote=save_fixture
+        w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
+        old='homeassistant/nested/deleted.yaml';existing='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
+        w.encryption.intention(tip(remote),old,True);assert save(ctx,encryption_review(ctx,[old]))['ok']
+        source=tip(remote);chosen=Selection(('homeassistant',),(),(),(old,))
+        rows=[dict(path=old,encrypted=False,key_id=None),dict(path=existing,encrypted=True,key_id=key['key_id']),dict(path=new,encrypted=True,key_id=key['key_id'])]
+        proposal=selection_proposal(w,source,chosen,rows)
+        w.encryption.pending['local-proposal-mixed']={existing:None}
+        before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),dict(w.encryption.plaintext_ack))
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Apply mixed file selection',proposal=proposal));assert response['ok'],response
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),w.encryption.plaintext_ack)==before
+        assert old in response['native_result']['exclusions'];assert save(ctx,response['native_result'])['ok']
+        commit=tip(remote);names=git(remote,'ls-tree','-r','--name-only',commit).splitlines();assert old.encode() not in names
+        with w.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(git(remote,'show',commit+':'+existing),identity)==b'old\n'
+        with w.encryption.store.identity(key['key_id']) as identity:
+            assert age.decrypt(git(remote,'show',commit+':'+new),identity)==b'added\n'
+        assert w.scope.load()==chosen and fingerprint(root)==before[2]
+        assert old not in json.loads(git(remote,'show',commit+':.ha-ops/encryption.json'))['files']
+
+
+@pytest.mark.parametrize('change',['source','key','ignore','authority','missing-policy'])
+def test_local_selection_proposal_refuses_complete_batch_without_mutation(save_fixture,age,change):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    allowed=[True]
+    def guard():
+        if not allowed[0]:raise EncryptionFailure('Fixture authority revoked')
+    with request_scope('local-proposal-refusal',guard):
+        ctx,w,root,remote=save_fixture
+        w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
+        old='homeassistant/nested/deleted.yaml';new='homeassistant/new.yaml'
+        w.encryption.intention(tip(remote),old,True);assert save(ctx,encryption_review(ctx,[old]))['ok']
+        source=tip(remote);chosen=Selection(('homeassistant',),())
+        rows=[dict(path=old,encrypted=True,key_id=key['key_id']),dict(path=new,encrypted=True,key_id=key['key_id'])]
+        proposal=selection_proposal(w,source,chosen,rows)
+        if change=='source':proposal['source']='0'*40
+        elif change=='key':proposal['key_generation']+=1
+        elif change=='ignore':(root/'.gitignore').write_text('*.yaml\n')
+        elif change=='authority':allowed[0]=False
+        else:proposal['encryption']=rows[1:]
+        before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),dict(w.encryption.plaintext_ack))
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Reject entire selection proposal',proposal=proposal))
+        assert not response['ok'],response
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),w.encryption.plaintext_ack)==before
+
+
+def test_local_selection_preserves_unrelated_published_encryption_keyless(save_fixture,age):
+    from native_scope import Selection
+    with request_scope('local-proposal-outside',lambda:None):
+        ctx,w,root,remote=save_fixture
+        w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
+        outside='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
+        w.encryption.intention(tip(remote),outside,True);assert save(ctx,encryption_review(ctx,[outside]))['ok']
+        source=tip(remote);stored=git(remote,'show',source+':'+outside);policy=git(remote,'show',source+':.ha-ops/encryption.json')
+        w.scope.confirm(Selection());chosen=Selection(file_include=(new,))
+        with mock.patch.object(w.encryption.store,'public',return_value=dict(active=None,keys={})),mock.patch.object(age,'encrypt',side_effect=AssertionError('Keyless tracking must not call provider')):
+            proposal=selection_proposal(w,source,chosen,[dict(path=outside,encrypted=False,key_id=None)])
+            response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Metadata only preserves unrelated encrypted source',proposal=proposal));assert response['ok'],response
+            assert not response['native_result']['files'] and outside not in response['native_result']['exclusions']
+            assert save(ctx,response['native_result'])['ok']
+        commit=tip(remote);assert git(remote,'show',commit+':'+outside)==stored and git(remote,'show',commit+':.ha-ops/encryption.json')==policy
+        assert new.encode() not in git(remote,'ls-tree','-r','--name-only',commit).splitlines()
+
+
+@pytest.mark.parametrize('point',['published','before-local-scope'])
+def test_local_selection_recovery_finalizes_exact_proposal_without_republication(save_fixture,age,point):
+    from native_scope import Selection
+    with request_scope('local-proposal-recovery',lambda:None):
+        ctx,w,root,remote=save_fixture;w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
+        w.scope.confirm(Selection());source=tip(remote);path='homeassistant/new.yaml';chosen=Selection(file_include=(path,))
+        proposal=selection_proposal(w,source,chosen,[dict(path=path,encrypted=True,key_id=key['key_id'])])
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Recover exact selection proposal',proposal=proposal));assert response['ok'],response
+        if point=='published':
+            w.save.checkpoint=lambda phase:(_ for _ in ()).throw(RuntimeError('Lost publication response')) if phase=='published' else None
+            outcome=save(ctx,response['native_result'])
+        else:
+            with mock.patch.object(w.save,'_finalize_encryption',side_effect=RuntimeError('Interrupted local control finalization')):outcome=save(ctx,response['native_result'])
+        assert not outcome['ok'];operation=ctx.read_state()['active_operation'];assert operation,outcome
+        committed=tip(remote);ctx.repair_startup_state()
+        with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspection cannot push')):
+            inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+        assert inspected['ok'],inspected;assert inspected['native_result']['published']
+        assert tip(remote)==committed and w.scope.load()==chosen and ctx.read_state()['active_operation'] is None
+        assert (root/path).read_bytes()==b'added\n' and git(remote,'show',committed+':'+path).startswith(b'age-encryption.org/v1\n')
+
+
+def test_local_selection_core_plaintext_warning_is_local_until_known_publication(save_fixture):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture;path='homeassistant/.storage/core.config_entries';(root/path).parent.mkdir(exist_ok=True);raw=b'{"version":1,"data":{"entries":[]}}\n';(root/path).write_bytes(raw)
+    with request_scope('local-core-warning',lambda:None):
+        w.scope.confirm(Selection());source=tip(remote);chosen=Selection(file_include=(path,))
+        proposal=selection_proposal(w,source,chosen)
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Track-only grants no credential warning',proposal=proposal));assert response['ok'],response
+        assert not w.encryption.plaintext_allowed(source,path);assert save(ctx,response['native_result'])['ok']
+        source=tip(remote);assert not w.encryption.plaintext_allowed(source,path)
+        assert path.encode() not in git(remote,'ls-tree','-r','--name-only',source).splitlines()
+        refused=command(ctx,'native_review_save',dict(selected=[path],subject='Plaintext still needs warning'));assert not refused['ok']
+        proposal=selection_proposal(w,source,chosen,plaintext=[path]);before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),dict(w.encryption.plaintext_ack))
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Explicit local plaintext warning',proposal=proposal));assert response['ok'],response
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),w.encryption.plaintext_ack)==before
+        # An acknowledgement-only proposal may have no Git delta; it must still finalize the accepted warning.
+        outcome=save(ctx,response['native_result']);assert outcome['ok'],outcome
+        assert outcome['native_result']['selection_applied'] and outcome['native_result']['published'] is False
+        assert outcome['encryption_feedback']['phase']=='published' and 'Git content is unchanged' in outcome['encryption_feedback']['message']
+        assert w.encryption.plaintext_allowed(tip(remote),path)
+        reviewed=ordinary_review(ctx,[path]);assert save(ctx,reviewed)['ok'];assert git(remote,'show',tip(remote)+':'+path)==raw
+
+
+@pytest.mark.parametrize('change',['source','key','ignore','authority','view','live'])
+def test_local_selection_final_confirmation_rechecks_entire_review(save_fixture,age,change):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    allowed=[True]
+    def guard():
+        if not allowed[0]:raise EncryptionFailure('Fixture authority revoked')
+    with request_scope('local-final-fresh',guard):
+        ctx,w,root,remote=save_fixture;w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
+        source=tip(remote);path='homeassistant/new.yaml';proposal=selection_proposal(w,source,w.scope.load(),[dict(path=path,encrypted=True,key_id=key['key_id'])])
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Review freshness exact batch',proposal=proposal));assert response['ok'],response
+        if change=='source':
+            tree=git(remote,'rev-parse',source+'^{tree}').decode().strip();new=git(remote,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',source,'-m','External source advance').decode().strip();git(remote,'update-ref','refs/heads/main',new,source)
+        elif change=='key':new_key(w.encryption.store,age,w.data.parent)
+        elif change=='ignore':(root/'.gitignore').write_text('*.yaml\n')
+        elif change=='authority':allowed[0]=False
+        elif change=='view':w.encryption.expire_view('local-final-fresh')
+        else:(root/path).write_text('name: changed after review\n')
+        before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),dict(w.encryption.plaintext_ack))
+        outcome=save(ctx,response['native_result']);assert not outcome['ok'],outcome
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),w.encryption.plaintext_ack)==before
+
+
+def test_local_selection_track_only_rechecks_ignore_before_first_object_write(save_fixture):
+    from native_scope import Selection
+    ctx,w,root,remote=save_fixture;w.scope.confirm(Selection());source=tip(remote);chosen=Selection(file_include=('homeassistant/new.yaml',));proposal=selection_proposal(w,source,chosen)
+    response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Track-only policy freshness',proposal=proposal));assert response['ok'],response
+    before=(w._index(),git(remote,'show-ref'),w.scope.load().encode(),dict(w.encryption.pending),dict(w.encryption.plaintext_ack));writes=[];original=w.git._raw
+    def observe(args,*positional,**kwargs):
+        if 'hash-object' in args and '-w' in args:writes.append(args)
+        return original(args,*positional,**kwargs)
+    w.save.checkpoint=lambda phase:(root/'.gitignore').write_text('*.yaml\n') if phase=='staging' else None
+    with mock.patch.object(w.git,'_raw',side_effect=observe):outcome=save(ctx,response['native_result'])
+    assert not outcome['ok'],outcome;assert not writes
+    assert (w._index(),git(remote,'show-ref'),w.scope.load().encode(),w.encryption.pending,w.encryption.plaintext_ack)==before

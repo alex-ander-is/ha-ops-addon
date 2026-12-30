@@ -127,7 +127,7 @@ class NativeWorkflow:
         except Exception as error:
             return dict(confirmed=False, prepared=False, source=None, selection=None, error=str(error))
         result = dict(confirmed=(self.data / 'selection.json').is_file(),
-                      selection=json.loads(selection.encode()), exact_file_selection=True, credential_plaintext_available=not bool(refusal(b'homeassistant/.storage/core.config_entries')), source=None, prepared=False, error='')
+                      selection=json.loads(selection.encode()), exact_file_selection=True, selection_proposal=True, credential_plaintext_available=not bool(refusal(b'homeassistant/.storage/core.config_entries')), source=None, prepared=False, error='')
         try:
             prepared = self._prepared()
             if prepared:
@@ -376,9 +376,9 @@ class NativeWorkflow:
                     answer[path] = result(failure_code)
         return answer
 
-    def require_encryption_eligible(self, source, paths, tree=None):
+    def require_encryption_eligible(self, source, paths, tree=None, *, selection=None):
         from native_encryption import EncryptionEligibilityFailure, EncryptionFailure
-        selection=self.scope.load()
+        selection=self.scope.load() if selection is None else selection
         if any(not selection.selected(path) for path in paths): raise EncryptionFailure('Confirm Track selection before enabling encryption')
         values = self.encryption_eligibility(source, paths, tree)
         for path in paths:
@@ -612,6 +612,16 @@ class NativeWorkflow:
         if set(payload) not in ({'include','exclude'},{'include','exclude','file_include','file_exclude'}):
             raise ValueError('Only include and exclude folder lists are accepted')
         selection = Selection(payload['include'],payload['exclude'],payload.get('file_include',()),payload.get('file_exclude',()))
+        self.validate_selection(selection)
+        self.scope.confirm(selection)
+        self.encryption.plaintext_ack.clear()
+        for pending in self.encryption.pending.values():
+            for path in list(pending):
+                if not selection.selected(path): pending.pop(path)
+        return self.snapshot()
+
+    def validate_selection(self, selection):
+        """Validate proposed scope without confirming or mutating intentions."""
         missing = []
         for path in selection.include + selection.exclude + selection.file_include + selection.file_exclude:
             try:
@@ -646,12 +656,7 @@ class NativeWorkflow:
             values=self.encryption_eligibility(prepared['source'],additions)
             for path,state in values.items():
                 if not state['encryption_eligible']: raise GitFailure(path+': '+state['encryption_reason'])
-        self.scope.confirm(selection)
-        self.encryption.plaintext_ack.clear()
-        for pending in self.encryption.pending.values():
-            for path in list(pending):
-                if not selection.selected(path): pending.pop(path)
-        return self.snapshot()
+        return selection
 
     def _tree(self, source):
         rows = _records(self.git._raw(('ls-tree', '-r', '-z', '--full-tree', source)))

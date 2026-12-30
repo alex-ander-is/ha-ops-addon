@@ -358,8 +358,10 @@ class _EncryptionDiagnostics:
               'pushing':'Checking the publication boundary.', 'issued':'Encryption publication started.',
               'published':'Encryption changes published to Git.', 'refused':'Encryption preparation refused. No changes were published.',
               'unknown':'Publication outcome is unknown. Use [Inspect Save publication]; do not retry publication.'}
-    def __init__(self, ctx, command_id, generation, command):
+    def __init__(self, ctx, command_id, generation, command, purpose='encryption'):
         self.ctx,self.command_id,self.generation,self.command=ctx,command_id,generation,command
+        self.purpose=purpose
+        if purpose=='selection':self.LABELS={**self.LABELS,'start':'Apply Selection Changes started.','validate':'Validating source, tracking, and encryption choices.','ready':'Selection review ready; applying requires confirmation.','issued':'Selection publication started.','published':'Selection changes applied to Git.','accepted':'Selection changes accepted; Git content is unchanged.','refused':'Selection preparation refused. No changes were published.'}
         self.started=time.monotonic();self.seen=set();self.lines=[]
 
     def emit(self, stage, detail=''):
@@ -375,21 +377,21 @@ class _EncryptionDiagnostics:
             line=self.LABELS[stage]+detail
             self.lines.append(line)
             elapsed=min(max(time.monotonic()-self.started,0),999999)
-            try:self.ctx.log(f'Apply Encryption id={self.command_id} command={self.command} stage={stage} elapsed={elapsed:.2f}s'+detail)
+            try:self.ctx.log(f'Apply {"Selection Changes" if self.purpose=="selection" else "Encryption"} id={self.command_id} command={self.command} stage={stage} elapsed={elapsed:.2f}s'+detail)
             except Exception:pass
             # Recheck under the existing state lock after a possibly blocking log sink.
             with self.ctx.operation_store._condition:
                 latest=self.ctx.read_state();latest_records=latest.get('command_records') or {}
                 if latest.get('operation_generation')!=self.generation or any(other.get('accepted_at','')>record['accepted_at'] for other in latest_records.values() if isinstance(other,dict)):return
-                self.ctx.write_state(dict(last_action=self.command,last_status='warning' if stage in {'refused','unknown'} else 'success' if stage in {'ready','published'} else 'running',last_message=line,last_details=list(self.lines)))
+                self.ctx.write_state(dict(last_action=self.command,last_status='warning' if stage in {'refused','unknown'} else 'success' if stage in {'ready','published','accepted'} else 'running',last_message=line,last_details=list(self.lines)))
         except Exception:pass
 
     def complete(self,result):
         try:
-            stage='ready' if self.command=='native_review_save' else 'published' if result.get('published') is True else 'unknown' if (self.ctx.read_state().get('active_operation') or {}).get('evidence') else 'refused'
+            stage='ready' if self.command=='native_review_save' else 'published' if result.get('published') is True else 'accepted' if self.purpose=='selection' and result.get('selection_applied') is True else 'unknown' if (self.ctx.read_state().get('active_operation') or {}).get('evidence') else 'refused'
         except Exception:stage='unknown'
         self.emit(stage)
-        return dict(phase='published' if stage=='published' else 'reviewed' if stage=='ready' else 'unknown' if stage=='unknown' else 'pre_effect',message=self.LABELS[stage],command_id=self.command_id,generation=self.generation)
+        return dict(phase='published' if stage in {'published','accepted'} else 'reviewed' if stage=='ready' else 'unknown' if stage=='unknown' else 'pre_effect',message=self.LABELS[stage],command_id=self.command_id,generation=self.generation)
 
     def fail(self,error):
         try:
@@ -903,24 +905,24 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 preview_diagnostics = _PreviewDiagnostics(ctx, command_id, generation, envelope_payload)
                 preview_diagnostics.emit('start')
             workflow = ctx.native_workflow
-            encryption_purpose = (command=='native_review_save' and envelope_payload.get('purpose')=='encryption'
-                or command=='native_save' and (workflow.save.reviewed or {}).get('purpose')=='encryption'
-                or command=='native_inspect_save' and ((ctx.read_state().get('active_operation') or {}).get('evidence') or {}).get('purpose')=='encryption')
-            if encryption_purpose:
-                encryption_diagnostics=_EncryptionDiagnostics(ctx,command_id,generation,command)
+            management_purpose=(envelope_payload.get('purpose') if command=='native_review_save' else (workflow.save.reviewed or {}).get('purpose') if command=='native_save' else ((ctx.read_state().get('active_operation') or {}).get('evidence') or {}).get('purpose') if command=='native_inspect_save' else None)
+            if management_purpose in ('encryption','selection'):
+                encryption_diagnostics=_EncryptionDiagnostics(ctx,command_id,generation,command,management_purpose)
                 workflow.save.diagnostics=encryption_diagnostics
                 encryption_diagnostics.emit('start')
             if command == "native_review_save":
-                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates", "purpose"}:
+                if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates", "purpose", "proposal"}:
                     raise ValueError("Selected files and commit subject required")
                 if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
+                if envelope_payload.get('purpose')=='selection' and (envelope_payload['selected']!=[] or 'proposal' not in envelope_payload):raise ValueError('Complete selection proposal required')
+                if envelope_payload.get('purpose')!='selection' and 'proposal' in envelope_payload:raise ValueError('Selection proposal has wrong purpose')
                 workflow.apply.clear_review()
                 options = ctx.load_options()
                 version = ctx.addon_version()
                 display = ({"display": workflow.display_preview(options, generation, version,
                             envelope_payload["preview_ticket"], "save")} if "preview_ticket" in envelope_payload else {})
                 result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
-                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), purpose=envelope_payload.get("purpose", "save"), **display)
+                                              ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), purpose=envelope_payload.get("purpose", "save"), proposal=envelope_payload.get("proposal"), **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
@@ -1517,7 +1519,7 @@ def create_handler(ctx):
                     if route.startswith('/native-'):
                         command = route[1:].replace('-', '_')
                         required = {'selected', 'subject'} if command == 'native_review_save' else {'selected'}
-                        allowed = required | {'preview_ticket', 'selected_directories', 'candidates'} | ({'purpose'} if command == 'native_review_save' else set())
+                        allowed = required | {'preview_ticket', 'selected_directories', 'candidates'} | ({'purpose','proposal'} if command == 'native_review_save' else set())
                         if (not isinstance(body, dict) or body.get('command') != command
                                 or not body.get('command_id') or not isinstance(body.get('payload'), dict)
                                 or not required <= body['payload'].keys() <= allowed):
