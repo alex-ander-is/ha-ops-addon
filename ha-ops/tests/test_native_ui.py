@@ -1910,11 +1910,16 @@ def test_completed_import_reconciles_selection_after_close_or_edit():
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  for(const boundary of ['close','edit']){
-  const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>listeners.get(e.type)?.(e);n.connectedCallback();clearInterval(n.recoveryTimer);
+  const n=new HaOpsNativePreview();Object.assign(n,{connection:'http',blocked:false,pending:false,mode:'structure',config:{source:'fixed'},dispatchEvent:()=>{},renderRoot:{querySelectorAll:()=>[]}});const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=e=>listeners.get(e.type)?.(e);n.connectedCallback();clearInterval(n.recoveryTimer);
   n.encryptionLoad='loaded';n.encryptionStatus={active:'old',keys:{old:'age1pq1synthetic'}};n.encryptionForm=true;n.editEncryptionInput('key-to-import');n.encryptionValidation={state:'valid',can_select:true};n.result={patches:[{path:'homeassistant/private.yaml',encrypted:true}]};n.nativeDrafts.set('ordinary',{session:{document:'keep'}});let finish,calls=0,refreshes=0;n.refreshTree=async()=>refreshes++;
-  global.fetch=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve(jsonResponse({ok:true,active:'new',keys:{old:'age1pq1synthetic',new:'age1pq1synthetic'}}));
-  const importing=n.encryptionAction('import',{identity:n.encryptionImport,active:true});if(boundary==='close')n.clearEncryptionInput();else n.editEncryptionInput('newer-private');finish(jsonResponse({ok:true,selection_changed:true,key_id:'new',stored:true}));await importing;
-  assert.equal(n.encryptionStatus.active,'new');assert.equal(n.result,null);assert.equal(refreshes,1);assert.equal(calls,2);assert.equal(n.encryptionOwner,null);assert(n.nativeDrafts.has('ordinary'));
+  const directory={path:'homeassistant',kind:'directory'},file={path:'homeassistant/private.yaml',kind:'file',encrypted:true,intended_encrypt:true,encryption_pending:false};
+  n.treeBranches=new Map([['',{items:[directory],pages:1,size:1}],['homeassistant',{items:[file],pages:1,size:1}]]);n.treeExpanded=new Set(['homeassistant']);n.treeExtents.set('homeassistant',1);n.treeInventory={complete:true};
+  const topology=n.treeBranches,expanded=n.treeExpanded,extents=n.treeExtents,inventory=n.treeInventory,paths=n.visibleTreeRows().map(row=>row.path);
+  const files=[{path:file.path,encrypted:true,intended_encrypt:true,encryption_pending:true,decrypted:false},{path:'homeassistant/collapsed.yaml',encrypted:true,intended_encrypt:true,encryption_pending:false}];
+  global.fetch=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve(jsonResponse({ok:true,source:'fixed',files,active:'new',keys:{old:'age1pq1synthetic',new:'age1pq1synthetic'}}));
+  const importing=n.encryptionAction('import',{identity:n.encryptionImport,active:true});assert.equal(n.treeBranches,topology);assert.deepEqual(n.visibleTreeRows().map(row=>row.path),paths);if(boundary==='close')n.clearEncryptionInput();else n.editEncryptionInput('newer-private');finish(jsonResponse({ok:true,selection_changed:true,key_id:'new',stored:true}));await importing;
+  assert.equal(n.encryptionStatus.active,'new');assert.equal(n.result,null);assert.equal(refreshes,0);assert.equal(calls,2);assert.equal(n.encryptionOwner,null);assert(n.nativeDrafts.has('ordinary'));
+  assert.deepEqual(n.visibleTreeRows().map(row=>row.path),paths);assert.equal(n.treeExpanded,expanded);assert.equal(n.treeExtents,extents);assert.equal(n.treeInventory,inventory);assert.equal(n.treeBranches.get('').items[0],directory);assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_pending,true);assert.equal(n.treeBranches.get('homeassistant').items[0].decrypted,false);assert.deepEqual(n.encryptionStatus.files,files);
   assert.equal(n.encryptionForm,boundary==='edit');assert.equal(n.encryptionImport,boundary==='edit'?'newer-private':'');n.clearEncryptionInput();
  }
  """)
@@ -2173,4 +2178,23 @@ def test_management_single_dialog_parent_ack_and_context_guard():
  n.openSaveConfirmation();n.setSaveAcknowledgement('parents',true);context=n.saveConfirmation;assert(n.currentSaveConfirmation(context));
  templates=allTemplates(n.saveTemplate(false));final=templates.find(t=>t.strings.some(part=>part.includes('slot="confirm-button"')));assert.equal(valueAfter(final,'?disabled'),false);
  review.files[0].key_id='other';assert.equal(n.currentSaveConfirmation(context),false);await n.confirmSave(context,{type:'confirm'});assert.equal(posts,0);
+ """)
+
+
+def test_ordinary_apply_dispatch_preserves_ack_guards_and_cleans_only_selected_drafts():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'changes',connection:'http',blocked:false,pending:false,renderRoot:{querySelectorAll:()=>[]}});
+ const path='homeassistant/ordinary.yaml';n.result={intent:'apply',patches:[{path,eligible:true}]};n.selectedFiles.add(path);
+ const selectedKey=n.nativeDraftKey(path),otherKey=n.nativeDraftKey('homeassistant/unselected.yaml');
+ n.nativeDrafts.set(selectedKey,{session:{document:'selected result'}});n.nativeDrafts.set(otherKey,{session:{document:'keep'}});
+ const review={review_id:'ordinary-apply',file_metadata_required:true,parent_required:true,backup_warning:true};n.applyReview=review;
+ const display=n.result;let calls=[];n.runCommand=async(command,payload)=>{calls.push({command,payload});return {ok:true,native_result:{message:'Apply recorded'}};};
+ await n.confirmApply();assert.equal(calls.length,0);assert.equal(n.result,display);assert(n.nativeDrafts.has(selectedKey));
+ n.setApplyAcknowledgement('applyAck',true);await n.confirmApply();assert.equal(calls.length,0);
+ n.setApplyAcknowledgement('applyParentsAck',true);await n.confirmApply();assert.equal(calls.length,0);
+ n.setApplyAcknowledgement('applyBackupAck',true);n.blocked=true;await n.confirmApply();assert.equal(calls.length,0);n.blocked=false;
+ n.pending=true;await n.confirmApply();assert.equal(calls.length,0);n.pending=false;
+ n.connection='unknown';await n.confirmApply();assert.equal(calls.length,0);n.connection='http';
+ await n.confirmApply();assert.deepEqual(calls,[{command:'native_apply',payload:{review_id:'ordinary-apply',metadata_ack:true,backup_ack:true,parents_ack:true}}]);
+ assert.equal(n.pending,false);assert.equal(n.result,null);assert.equal(n.applyReview,null);assert.equal(n.error,'');assert.equal(n.applyMessage,'Apply recorded');assert(!n.nativeDrafts.has(selectedKey));assert(n.nativeDrafts.has(otherKey));
  """)

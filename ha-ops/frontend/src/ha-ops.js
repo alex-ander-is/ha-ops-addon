@@ -1979,8 +1979,7 @@ class HaOpsNativePreview extends LitElement {
   }
   async confirmApply() {
     if (this.blocked || this.pending || !this.applyReview || (this.applyReview.file_metadata_required && !this.applyAck) || (this.applyReview.parent_required && !this.applyParentsAck) || this.applyReview.backup_unavailable || (this.applyReview.backup_warning && !this.applyBackupAck) || !['connected','http'].includes(this.connection)) return;
-    const management=context.original?.purpose==='encryption';
-    const processed=management?[]:[...this.selectedFiles].map(path=>this.nativeDraftKey(path));
+    const processed=[...this.selectedFiles].map(path=>this.nativeDraftKey(path));
     const payload = {review_id:this.applyReview.review_id,metadata_ack:this.applyAck,backup_ack:this.applyBackupAck,parents_ack:this.applyParentsAck};
     this.pending = true; this.invalidateResult(); this.error = '';
     try { const value = await this.runCommand('native_apply',payload); if(value?.ok&&value.native_result)for(const path of processed)this.nativeDrafts.delete(path); this.applyMessage = value?.native_result?.message || value?.message || 'Apply command recorded; inspect recovery.'; }
