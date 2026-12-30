@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.4.0
+
+- Manage file encryption directly from Tracked Structure.
+- Review and publish encryption changes with one confirmation: transform existing Git contents and add new files from reviewed Home Assistant snapshots without changing live HA.
+- Show a complete Encrypted list, retain exact file tracking, and keep the tree stable during slow responses and failures.
+- Keep ordinary Commit and Apply on persisted encryption policy; prevent pending new encrypted files from being stored as plaintext through Changes.
+- Align key controls, simplify section text, and provide structured on-demand Help with bracketed button names.
+
 ## 3.3.1
 
 - Show contextual encryption Help and separate configuration cards.
