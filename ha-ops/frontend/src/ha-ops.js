@@ -889,7 +889,7 @@ class HaOpsNativePreview extends LitElement {
     .tree-selection-footer { margin:0; padding:16px; border:1px solid var(--ha-border,#d7dce0); border-top:0; border-radius:0 0 8px 8px; background:color-mix(in srgb,black 6%,var(--ha-card-bg,white)); min-width:0; }
     .selection-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; margin-top:12px; }
     .tree-selection-footer h3 { margin-top:0; }
-    .tree-selection-footer .folder-selection-lists { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:12px; }
+    .tree-selection-footer .folder-selection-lists { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
     .tree-selection-footer p { overflow-wrap:anywhere; }
     .source-policy-help { color:var(--ha-muted, #56616b); }
     vaadin-confirm-dialog.folder-selection-dialog { --vaadin-confirm-dialog-min-width:0; --vaadin-confirm-dialog-max-width:42rem; }

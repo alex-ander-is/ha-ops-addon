@@ -10,6 +10,16 @@ async (page) => {
     await page.reload();
     const panel = page.getByTestId('tracked-structure');
     const grid = panel.getByTestId('native-folders');
+    await panel.locator('.tree-selection-footer .folder-selection-lists > section').first().waitFor();
+    const summaryLayout = await panel.locator('.tree-selection-footer .folder-selection-lists').evaluate(container => {
+      const available=container.getBoundingClientRect();
+      return [...container.children].map(section => {
+        const bounds=section.getBoundingClientRect();
+        return {width:bounds.width,available:available.width,top:bounds.top,bottom:bounds.bottom};
+      });
+    });
+    check(summaryLayout.length>0 && summaryLayout.every((section,index)=>Math.abs(section.width-section.available)<=1
+      && (!index || section.top>=summaryLayout[index-1].bottom)), 'Selection summary sections stack vertically at full available width');
     const node = path => panel.locator(`.tree-name[data-tree-path="${path}"]:visible`);
     const track = path => panel.locator(`vaadin-checkbox[data-track-path="${path}"]:visible`);
     const details = path => panel.locator(`[data-reason-path="${path}"]:visible`);
