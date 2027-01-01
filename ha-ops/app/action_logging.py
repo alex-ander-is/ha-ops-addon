@@ -236,6 +236,19 @@ class Action:
             if not fatal:self.degraded=True
             return safe
         except Exception:return self.primary
+    def reconcile_save_settlement(self):
+        if self.action!='native_save' or not self.primary or not self.command_id:return
+        try:
+            state=self.ctx.read_state();records=state.get('command_records') or {};record=records.get(self.command_id) or {};operation=state.get('active_operation') or {};result=record.get('result') or {}
+            if (state.get('operation_generation')!=self.generation or record.get('generation')!=self.generation or record.get('command')!='native_save' or record.get('status')!='terminal' or operation or not record.get('accepted_at') or any(other.get('accepted_at','')>record['accepted_at'] for other in records.values() if isinstance(other,dict))):return
+            if result.get('ok') is not False or result.get('safe_terminal') is not True or result.get('published') is True or type(self.payload_sha256) is not str or re.fullmatch(r'[0-9a-f]{64}',self.payload_sha256) is None or record.get('payload_sha256')!=self.payload_sha256 or result.get('publication_observed') is True or self.stage in {'reconcile_publication','finalize_controls'}:return
+            if result.get('published') is False:
+                phase='not_published' if result.get('lease_rejected') is True else 'rolled_back'
+            elif ('published' not in result and result.get('lease_rejected') is not True and result.get('publication_issued') is not True and self.stage in {'request_validation','review_validation'}):phase='operation_pre_effect'
+            else:return
+            self.primary['phase']=phase;self.primary['action']=REASONS[self.primary['code']][1];format_feedback(self.primary)
+        except Exception:pass
+
     def enrich(self,event):
         if not self.command_id:return
         try:
@@ -244,7 +257,9 @@ class Action:
                 if not isinstance(record,dict) or record.get('status')!='terminal' or record.get('generation')!=self.generation or current.get('operation_generation')!=self.generation:return
                 if any(row.get('accepted_at','')>record.get('accepted_at','') for row in records.values() if isinstance(row,dict)):return
                 result=dict(record.get('result') or {});result.update(action_event_id=event['event_id'])
-                if self.primary:result['action_feedback']=self.primary
+                if self.primary:
+                    result['action_feedback']=self.primary
+                    if self.action=='native_save':result['message']=self.primary['message']
                 records[self.command_id]={**record,'result':result};self.ctx.write_state({'command_records':records})
         except Exception:pass
     def refuse(self,key=None,code='action_refused',phase='operation_unknown',fatal=True,context=None):

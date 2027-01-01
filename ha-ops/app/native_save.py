@@ -460,7 +460,7 @@ class NativeSave:
                     mode = b'100755' if int(row['metadata']['after']['mode'], 8) & stat.S_IXUSR else b'100644'
             if (key not in tree and mode == b'100755'
                     and g._raw(('config', '--get', 'core.filemode'), allowed_returncodes=(0, 1)).strip() == b'false'):
-                raise GitFailure('New executable mode cannot be staged under core.filemode=false; Save withheld during review', diagnostic_code='provider_failed')
+                raise GitFailure('New executable mode cannot be staged under core.filemode=false; Save withheld during review', diagnostic_code='filemode_unsupported')
             # A new-file no-index patch may not share add's normalization. Do not
             # publish a normalized blob that the displayed raw patch did not show.
             hashes = re.findall(r'^index [0-9a-f]{40}\.\.([0-9a-f]{40})(?: |$)', row['patch'], re.M)

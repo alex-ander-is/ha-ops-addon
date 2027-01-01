@@ -13,7 +13,8 @@ import subprocess
 import types
 
 # Producer-selected identifiers. Exception text is never a lookup key.
-REASONS = {
+REASONS = {'filemode_unsupported': ('New executable mode cannot be staged under core.filemode=false.', 'Qualify Git core.filemode support or choose a supported file mode before reviewing Save.'),
+
  'source_changed': ('The reviewed Git source changed.', 'Reload the App to read the current Git baseline, then reselect and review your pending choices.'),
  'source_unavailable': ('The Git source is unavailable.', 'Check Git connectivity, then Refresh Git Source.'),
  'prepared_missing': ('A prepared Git source is required.', 'Refresh Git Source before reviewing selection changes.'),
@@ -1398,7 +1399,7 @@ PHASE_TRUTH={
  'operation_unknown':'The action failed; its business effect status must be checked before retrying.',
  'pre_effect':'No changes were published.',
  'rolled_back':'No changes were published; the owned local preparation was restored.',
- 'not_published':'Git proved the remote update was not sent; preserve any remaining local recovery fence.',
+ 'not_published':'Git rejected the exact publication lease; no remote update was accepted. Preserve any remaining local recovery fence.',
  'unknown':'Publication may have been issued; its outcome is not confirmed.',
  'local_effect':'Local Git preparation may have changed; no remote publication was issued by this attempt.',
  'published_recovery_required':'Publication is confirmed; local finalization or recovery is required.',

@@ -357,7 +357,8 @@ def test_remote_advance_before_save_refuses_without_staging(save_fixture):
     # New immutable local object is fixture-owned; Save must not alter index/ref.
     before=fingerprint(w.data)
     refused=save(ctx,reviewed)
-    assert not refused['ok'] and 'Remote changed' in refused['message']
+    assert not refused['ok'] and 'Code: source_changed' in refused['message']
+    assert ctx.read_state()['action_events'][-1]['feedback']['phase']=='operation_pre_effect'
     assert fingerprint(w.data)==before and tip(remote)==advanced
 
 
@@ -443,11 +444,14 @@ def test_remote_race_at_actual_push_rejects_exact_lease_without_overwrite(save_f
     with mock.patch.object(w.git,'publish_child',race):request.do_POST()
     outcome=json.loads(request.wfile.getvalue())
     assert statuses==[409] and not outcome['ok'],outcome
-    assert 'not sent' in outcome['message']
+    assert 'Code: lease_rejected' in outcome['message']
+    assert ctx.read_state()['action_events'][-1]['feedback']['phase']=='not_published'
     assert len(attempted)==1 and tip(remote)==advanced and attempted[0]!=advanced
     assert w._index()==before and ctx.read_state()['active_operation'] is None
     record=ctx.read_state()['command_records'][command_id]
     assert record['status']=='terminal' and record['result']['lease_rejected'] and record['result']['published'] is False
+    assert record['result']['message']==outcome['message']==ctx.read_state()['action_events'][-1]['feedback']['message']
+    assert record['result']['action_feedback']['phase']=='not_published'
     assert not w.git._raw(('for-each-ref','--format=%(refname)','refs/ha-ops/native-save/')).strip()
     with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('automatic publication retry')):
         assert command(ctx,'native_prepare')['ok']
@@ -1025,7 +1029,10 @@ def test_candidate_reader_is_immutable_bounded_and_no_effect(save_fixture):
     read = web.dispatch_command(ctx, 'native_preview_file', request)
     assert read['ok'] and read['snapshot']['H'] == (root / path).read_text()
     assert read['snapshot']['G'] == git(remote, 'show', tip(remote) + ':' + path).decode()
-    assert ctx.read_state() == state and fingerprint(root) == before and w._index() == index
+    after=ctx.read_state();diagnostic={'action_events','action_event_sequence','action_events_evicted','action_stdout_dropped','state_revision'}
+    assert {k:v for k,v in after.items() if k not in diagnostic}=={k:v for k,v in state.items() if k not in diagnostic}
+    assert after['state_revision']-state['state_revision']==after.get('action_event_sequence',0)-state.get('action_event_sequence',0)+after.get('action_stdout_dropped',0)-state.get('action_stdout_dropped',0)
+    assert fingerprint(root) == before and w._index() == index
     (root / path).write_text('newer: source\n')
     assert not web.dispatch_command(ctx, 'native_preview_file', request)['ok']
     # The candidate request parser rejects duplicates before any command claim.
@@ -1455,3 +1462,28 @@ def test_fixed_native_refusal_codes_match_their_natural_literal_producers():
             assert code not in seen or seen[code]==literal
             seen[code]=literal;count+=1
     assert count>0
+
+
+@pytest.mark.parametrize('shape,expected',[('lease','not_published'),('restored','rolled_back'),('early','operation_pre_effect'),('foreign','operation_unknown'),('generation','operation_unknown'),('active','operation_unknown'),('published','operation_unknown'),('missing','operation_unknown'),('sink','operation_unknown'),('contradictory','operation_unknown'),('staging_objects','operation_unknown'),('issue_push','operation_unknown'),('finalize_controls','operation_unknown'),('missing_hash','operation_unknown'),('wrong_hash','operation_unknown'),('lease_missing_publication','operation_unknown')])
+def test_ordinary_save_diagnostic_settlement_requires_owned_terminal_proof(shape,expected):
+    import action_logging
+    from types import SimpleNamespace
+    identity=str(uuid.uuid4());generation=3
+    result=dict(ok=False,safe_terminal=True,published=False,lease_rejected=shape=='lease')
+    if shape in {'early','staging_objects','issue_push','finalize_controls','missing_hash','wrong_hash','lease_missing_publication'}:result=dict(ok=False,safe_terminal=True)
+    if shape=='lease_missing_publication':result['lease_rejected']=True
+    if shape=='published':result['published']=True
+    if shape=='contradictory':result['ok']=True
+    if shape=='missing':result={}
+    record=dict(payload_sha256='a'*64,command='other' if shape=='foreign' else 'native_save',generation=4 if shape=='generation' else generation,status='terminal',accepted_at='2027-01-01T22:00:00Z',result=result)
+    state=dict(operation_generation=generation,command_records={identity:record},active_operation={'command_id':'other'} if shape=='active' else None)
+    def read():
+        if shape=='sink':raise OSError('private diagnostic read failure')
+        return state
+    action=action_logging.Action(SimpleNamespace(read_state=read),'native_save',identity,generation)
+    action.primary=dict(schema=1,code='lease_rejected',stage='request_validation',path='',phase='operation_unknown',context={},command_id=identity,generation=generation)
+    action.payload_sha256=None if shape=='missing_hash' else 'b'*64 if shape=='wrong_hash' else 'a'*64
+    action.stage=shape if shape in {'staging_objects','issue_push','finalize_controls'} else 'request_validation'
+    action.reconcile_save_settlement()
+    assert action.primary['phase']==expected
+    assert record['result']==result and state['active_operation']==({'command_id':'other'} if shape=='active' else None)

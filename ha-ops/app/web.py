@@ -1134,6 +1134,8 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
             # Do not erase its publication evidence with an outer diagnostic.
             if not lost_owner and not (command in {"native_save", "native_apply"} and settled.get("status") == "terminal"):
                 ctx.update_command(command_id, "terminal", {"ok": False, "message": feedback["message"] if feedback else action_logging.safe_error(error), "safe_terminal": safe})
+            active=action_logging.CURRENT.get()
+            if active is not None and feedback is None:active.reconcile_save_settlement()
             if feedback:encryption_diagnostics.enrich(feedback)
             return command_result(False, feedback["message"] if feedback else action_logging.safe_error(error), status=409, **({"encryption_feedback":feedback} if feedback else {}))
         finally:
