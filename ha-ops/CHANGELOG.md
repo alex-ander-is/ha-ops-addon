@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.9.0
+
+- Explain HA Ops actions and failures with correlated journey logs
+- Record action intent, meaningful stages and truthful background and recovery outcomes.
+- Keep safe causes, next steps and one native exception hierarchy without credentials or file contents.
+- Preserve bounded action history in Log across Preview, refresh and reconnect.
+- Cover operational commands, tools, encryption, protected access and user-triggered reads with regression checks.
+
 ## 3.8.0
 
 - Keep tracking and encryption choices local until Apply
