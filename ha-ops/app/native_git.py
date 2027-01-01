@@ -16,8 +16,9 @@ from native_auth import NativeSSHCommand, validate_ssh_remote
 
 
 class GitFailure(RuntimeError):
-    def __init__(self, reason, stderr=b'', stdout=b'', returncode=None):
+    def __init__(self, reason, stderr=b'', stdout=b'', returncode=None, *, diagnostic_code=None, diagnostic_context=None):
         super().__init__(reason)
+        self.diagnostic_code,self.diagnostic_context=diagnostic_code,diagnostic_context
         self.stderr = stderr
         self.stdout, self.returncode = stdout, returncode
 
@@ -33,8 +34,8 @@ PATCH_DIFF_OPTIONS = ('--no-ext-diff', '--no-textconv', '--no-renames', '--no-co
 
 class GitOutputLimit(GitFailure):
     """A bounded output overrun; cleanup uncertainty must still be propagated."""
-    def __init__(self, reason, stream='stdout'):
-        super().__init__(reason)
+    def __init__(self, reason, stream='stdout', *, limit=None):
+        super().__init__(reason,diagnostic_code='budget_exceeded',diagnostic_context={'resource':'git_output_bytes' if stream=='stdout' else 'git_diagnostic_bytes','limit':limit})
         self.stream = stream
 
 
@@ -91,19 +92,19 @@ class NativeGit:
         maximum_blob_limit = FILE_CONTENT_LIMIT
         if ciphertext_io_limit is not None:
             if blob_io_limit is not None:
-                raise GitFailure('Exclusive bounded ciphertext blob command required')
+                raise GitFailure('Exclusive bounded ciphertext blob command required', diagnostic_code='git_request_invalid')
             maximum_blob_limit += 128 * 1024
             blob_io_limit = ciphertext_io_limit
         blob_input = (tuple(command) == ('hash-object', '-w', '--stdin', '--no-filters')
                       or ciphertext_io_limit is not None and tuple(command) == ('hash-object', '--stdin', '--no-filters'))
         blob_output = len(command) == 3 and tuple(command[:2]) == ('cat-file', 'blob') and isinstance(command[2], str) and re.fullmatch('[0-9a-f]{40}', command[2])
         if blob_io_limit is not None and (type(blob_io_limit) is not int or not 0 < blob_io_limit <= maximum_blob_limit or not (blob_input or blob_output)):
-            raise GitFailure('Trusted bounded raw snapshot blob command required')
+            raise GitFailure('Trusted bounded raw snapshot blob command required', diagnostic_code='git_request_invalid')
         patch_input = False
         patch_output = False
         if patch_io_limit is not None:
             if type(patch_io_limit) is not int or not 0 < patch_io_limit <= PATCH_STREAM_LIMIT or blob_io_limit is not None:
-                raise GitFailure('Trusted bounded patch command required')
+                raise GitFailure('Trusted bounded patch command required', diagnostic_code='git_request_invalid')
             parts = tuple(command)
             if framed and parts[:2] == ('-C', str(self.root)):
                 parts = parts[2:]
@@ -118,12 +119,12 @@ class NativeGit:
                     with directory_at(parts[1]) as scratch:
                         info = os.fstat(scratch)
                         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                            raise GitFailure('Private logical diff scratch required')
+                            raise GitFailure('Private logical diff scratch required', diagnostic_code='git_request_invalid')
                     for side, operand in zip(('a', 'b'), parts[-2:]):
                         if operand == '/dev/null':
                             continue
                         if not operand.startswith(side + '/') or refusal(path_bytes(operand[2:])):
-                            raise GitFailure('Exact logical diff operands required')
+                            raise GitFailure('Exact logical diff operands required', diagnostic_code='git_request_invalid')
                     patch_output = True
                     parts = ()
                 else:
@@ -132,7 +133,7 @@ class NativeGit:
                             and parts[2:] == ('apply', '--binary', '-') and discovery_ceiling is not None
                             and Path(parts[1]).parent == Path(discovery_ceiling) == self.git_dir.parent
                             and Path(parts[1]).name.startswith('storage-candidate-')):
-                        raise GitFailure('Trusted bounded patch command required')
+                        raise GitFailure('Trusted bounded patch command required', diagnostic_code='git_request_invalid')
                     parts = parts[2:]
             patch_input = parts in (('apply', '--binary', '-'), ('apply', '--check', '--binary', '-'),
                                     ('apply', '--check', '--binary', '--reverse', '-'),
@@ -151,22 +152,22 @@ class NativeGit:
                     except InvalidPath:
                         patch_output = False
             if not (patch_input or patch_output) or (not framed and not (patch_input or patch_output)):
-                raise GitFailure('Trusted bounded patch command required')
+                raise GitFailure('Trusted bounded patch command required', diagnostic_code='git_request_invalid')
         input_limit = patch_io_limit if patch_input else blob_io_limit if blob_io_limit is not None and blob_input else self.output_limit
         stdout_limit = patch_io_limit if patch_output else blob_io_limit if blob_io_limit is not None and blob_output else self.output_limit
         argv = self._argv(command, framed)
         environment = self._environment()
         if discovery_ceiling is not None:
-            if framed or not Path(discovery_ceiling).is_absolute():raise GitFailure('Owned unframed discovery ceiling required')
+            if framed or not Path(discovery_ceiling).is_absolute():raise GitFailure('Owned unframed discovery ceiling required', diagnostic_code='git_request_invalid')
             environment['GIT_CEILING_DIRECTORIES']=str(discovery_ceiling)
         if ssh_auth is not None:
             if not isinstance(ssh_auth, NativeSSHCommand):
-                raise GitFailure("Trusted native SSH context required")
+                raise GitFailure("Trusted native SSH context required", diagnostic_code='git_failed')
             environment.update(ssh_auth.environment())
         input_stream = None
         if input_bytes is not None:
             if not isinstance(input_bytes, bytes) or len(input_bytes) > input_limit:
-                raise GitFailure(f'Bounded Git input required (maximum {input_limit} bytes); select fewer files or a smaller change')
+                raise GitFailure(f'Bounded Git input required (maximum {input_limit} bytes); select fewer files or a smaller change',diagnostic_code='budget_exceeded',diagnostic_context={'resource':'git_input_bytes','limit':input_limit})
             input_stream = tempfile.TemporaryFile()
             input_stream.write(input_bytes)
             input_stream.seek(0)
@@ -187,7 +188,7 @@ class NativeGit:
                 while selector.get_map():
                     left = deadline - time.monotonic()
                     if left <= 0:
-                        raise GitFailure('Git command timed out')
+                        raise GitFailure('Git command timed out', diagnostic_code='git_timeout',diagnostic_context={'resource':'operation_seconds','limit':self.timeout})
                     for key, _ in selector.select(min(left, .1)):
                         chunk = os.read(key.fd, 65536)
                         if not chunk:
@@ -195,14 +196,14 @@ class NativeGit:
                             continue
                         target = output if key.fileobj is process.stdout else error
                         if len(target) + len(chunk) > (stdout_limit if key.fileobj is process.stdout else self.output_limit):
-                            raise GitOutputLimit(f'Git output limit exceeded (maximum {stdout_limit if key.fileobj is process.stdout else self.output_limit} bytes); select fewer files or a smaller change', 'stdout' if key.fileobj is process.stdout else 'stderr')
+                            raise GitOutputLimit(f'Git output limit exceeded (maximum {stdout_limit if key.fileobj is process.stdout else self.output_limit} bytes); select fewer files or a smaller change', 'stdout' if key.fileobj is process.stdout else 'stderr',limit=stdout_limit if key.fileobj is process.stdout else self.output_limit)
                         target.extend(chunk)
                 try:
                     process.wait(timeout=max(.001, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired as exc:
-                    raise GitFailure('Git command timed out') from exc
+                    raise GitFailure('Git command timed out', diagnostic_code='git_timeout',diagnostic_context={'resource':'operation_seconds','limit':self.timeout}) from exc
             if process.returncode not in allowed_returncodes:
-                raise GitFailure('Git command failed', bytes(error), bytes(output), process.returncode)
+                raise GitFailure('Git command failed', bytes(error), bytes(output), process.returncode, diagnostic_code='git_failed')
             return bytes(output)
         except BaseException as error:
             primary_failure = error
@@ -426,11 +427,11 @@ class NativeGit:
 
     def publish_child(self, remote, branch, source, commit, transport='https', ssh_auth=None, before_push=None):
         if any(not isinstance(oid, str) or not re.fullmatch('[0-9a-f]{40}', oid) for oid in (source, commit)):
-            raise GitFailure('Full source and commit object IDs required')
+            raise GitFailure('Full source and commit object IDs required', diagnostic_code='git_request_invalid')
         prefix = self._publication_protocol(remote, branch, transport, ssh_auth)
         parents = self._raw(('rev-list', '--parents', '-n', '1', commit)).split()
         if parents != [commit.encode(), source.encode()]:
-            raise GitFailure('Publication commit must have exactly the reviewed source as sole parent')
+            raise GitFailure('Publication commit must have exactly the reviewed source as sole parent', diagnostic_code='git_failed')
         self._raw(('merge-base', '--is-ancestor', source, commit))
         ref = 'refs/heads/' + branch
         if before_push is not None:

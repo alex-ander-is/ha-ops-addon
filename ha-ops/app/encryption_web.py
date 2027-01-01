@@ -1,4 +1,6 @@
 """Request-owned ingress administrator capability for encrypted native views."""
+
+import action_logging
 from contextlib import contextmanager
 import hashlib
 from datetime import datetime, timezone
@@ -20,36 +22,36 @@ SESSION = re.compile(r'[A-Za-z0-9_-]{16,512}')
 def one(headers, name, maximum=8192):
     values = headers.get_all(name, [])
     if len(values) != 1 or not isinstance(values[0], str) or not 0 < len(values[0]) <= maximum:
-        raise EncryptionFailure(CAPABILITY_NOTE + ' Expected one bounded ' + name + ' header.')
+        raise EncryptionFailure(CAPABILITY_NOTE + ' Expected one bounded ' + name + ' header.', diagnostic_code='authority_changed')
     if any(ord(c) < 32 or ord(c) == 127 for c in values[0]):
-        raise EncryptionFailure(CAPABILITY_NOTE)
+        raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
     return values[0]
 
 
 def identity(handler, expected_path):
     if handler.client_address[0] != '172.30.32.2':
-        raise EncryptionFailure(CAPABILITY_NOTE)
+        raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
     path = one(handler.headers, 'X-Ingress-Path')
     user = one(handler.headers, 'X-Remote-User-Id', 128)
     groups = one(handler.headers, 'X-Remote-User-Groups', 2048)
     if (not PATH.fullmatch(path) or path.rstrip('/') != expected_path.rstrip('/')
             or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', user) or user == 'unknown'):
-        raise EncryptionFailure(CAPABILITY_NOTE)
+        raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
     group_values = groups.split(',')
     if (len(group_values) > 32 or len(set(group_values)) != len(group_values)
             or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', group.strip()) for group in group_values)
             or 'system-admin' not in {group.strip() for group in group_values}):
-        raise EncryptionFailure(CAPABILITY_NOTE)
+        raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
     cookie = one(handler.headers, 'Cookie', 16384)
     sessions = []
     for item in cookie.split(';'):
         key, separator, value = item.strip().partition('=')
         if key == 'ingress_session':
             if not separator or not SESSION.fullmatch(value):
-                raise EncryptionFailure(CAPABILITY_NOTE)
+                raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
             sessions.append(value)
     if len(sessions) != 1:
-        raise EncryptionFailure(CAPABILITY_NOTE)
+        raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
     return path.rstrip('/'), user, sessions[0]
 
 
@@ -59,7 +61,7 @@ class EncryptionBusy(EncryptionFailure):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
-        raise EncryptionFailure('Ingress authorization refresh redirected; reopen Home Assistant')
+        raise EncryptionFailure('Ingress authorization refresh redirected; reopen Home Assistant', diagnostic_code='authority_changed')
 
 
 class Capability:
@@ -69,11 +71,11 @@ class Capability:
         version = ctx.call_supervisor('GET', '/supervisor/info', timeout=5).get('data', {}).get('version', '')
         match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version) if isinstance(version, str) else None
         if match is None or tuple(map(int, match.groups())) < (2026, 12, 0):
-            raise EncryptionFailure(CAPABILITY_NOTE)
+            raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
         info = ctx.call_supervisor('GET', '/addons/self/info', timeout=5).get('data', {})
         match = re.match(r'^(/api/hassio_ingress/[A-Za-z0-9_-]+)(?:/|$)', info.get('ingress_url', ''))
         if match is None:
-            raise EncryptionFailure(CAPABILITY_NOTE)
+            raise EncryptionFailure(CAPABILITY_NOTE, diagnostic_code='authority_changed')
         self.expected_path = match[1]
         self.context = identity(handler, self.expected_path)
         self.session = hashlib.sha256('\0'.join(self.context).encode()).hexdigest()
@@ -85,12 +87,12 @@ class Capability:
         supplied = handler.headers.get_all('Origin', [])
         if ((handler.command != 'GET' and supplied != [source]) or len(supplied) > 1
                 or supplied and supplied != [source] or handler.headers.get('Sec-Fetch-Site') == 'cross-site'):
-            raise EncryptionFailure('Encrypted-file request Origin refused')
+            raise EncryptionFailure('Encrypted-file request Origin refused', diagnostic_code='authority_changed')
 
     def __call__(self):
         if (self.closed or self.encryption.generation != self.generation
                 or self.encryption.session_epochs.get(self.session, 0) != self.epoch):
-            raise EncryptionFailure('Encrypted view authority expired; reopen and review again')
+            raise EncryptionFailure('Encrypted view authority expired; reopen and review again', diagnostic_code='authority_changed')
 
     def fresh(self):
         self()
@@ -105,11 +107,11 @@ class Capability:
             with opener.open(request, timeout=5) as response:
                 value = response.read(1025)
                 if response.status != 200 or len(value) > 1024:
-                    raise EncryptionFailure('Ingress administrator authorization refresh failed')
+                    raise EncryptionFailure('Ingress administrator authorization refresh failed', diagnostic_code='authority_changed')
             if json.loads(value) != {'challenge': challenge, 'administrator': True}:
-                raise EncryptionFailure('Ingress administrator authorization refresh failed')
+                raise EncryptionFailure('Ingress administrator authorization refresh failed', diagnostic_code='authority_changed')
         except (OSError, ValueError):
-            raise EncryptionFailure('Ingress administrator authorization unavailable; reopen Home Assistant') from None
+            raise EncryptionFailure('Ingress administrator authorization unavailable; reopen Home Assistant', diagnostic_code='authority_changed') from None
         finally:
             self.encryption.probes.pop(challenge, None)
         self()
@@ -126,9 +128,11 @@ def scope(handler, ctx):
         try:
             capability = Capability(handler, ctx)
         except EncryptionFailure as error:
-            handler.encryption_refusal = str(error)
-        except (OSError, RuntimeError, ValueError):
-            handler.encryption_refusal = CAPABILITY_NOTE + ' Supervisor capability inspection is unavailable.'
+            action_logging.capture(error,fatal=False)
+            handler.encryption_refusal = action_logging.safe_error(error,fatal=False)
+        except (OSError, RuntimeError, ValueError) as error:
+            action_logging.capture(error,fatal=False)
+            handler.encryption_refusal = action_logging.safe_error(error,fatal=False)
     if capability is None:
         yield None
     else:
@@ -146,11 +150,11 @@ def probe(handler, ctx):
     try:
         values = parse_qs(parsed.query, keep_blank_values=True)
         if handler.command != 'GET' or set(values) != {'challenge'} or len(values['challenge']) != 1:
-            raise EncryptionFailure('Invalid authorization probe')
+            raise EncryptionFailure('Invalid authorization probe', diagnostic_code='authority_changed')
         challenge = values['challenge'][0]
         expected = ctx.native_workflow.encryption.probes.get(challenge)
         if expected is None or identity(handler, expected[0]) != expected:
-            raise EncryptionFailure('Invalid authorization probe')
+            raise EncryptionFailure('Invalid authorization probe', diagnostic_code='authority_changed')
         handler.send_json(dict(challenge=challenge, administrator=True))
     except (EncryptionFailure, ValueError):
         handler.send_json(dict(ok=False, message='Authorization unavailable'), status=403)
@@ -162,6 +166,7 @@ def action_route(path):
 
 
 def request(handler, ctx):
+    action_logging.progress('authority_validation')
     parsed = urlparse(handler.path)
     match = action_route(parsed.path)
     if not match:
@@ -170,6 +175,7 @@ def request(handler, ctx):
     locked = False
     action = match[1]
     try:
+        action_logging.progress('authority_validation')
         import web
         if action != 'lock':
             allowed, state, locked = web.reserve_action_slot(ctx, "native_encryption")
@@ -179,6 +185,7 @@ def request(handler, ctx):
         encryption.fresh()
         action = match[1]
         if action == 'status' and handler.command == 'GET':
+            action_logging.progress('read_data')
             prepared = ctx.native_workflow._prepared()
             rows = encryption.management(prepared['source']) if prepared else []
             result = dict(ok=True, **encryption.store.public(), source=prepared['source'] if prepared else None, files=rows, key_generation=encryption.generation, selection_reset=bool(prepared and encryption.selection_reset_matches(prepared['source'])), plaintext_acknowledged=encryption.session in encryption.plaintext_ack, note='Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.')
@@ -188,7 +195,7 @@ def request(handler, ctx):
                     or not 0 < int(lengths[0]) <= 131072 or handler.headers.get('Transfer-Encoding')
                     or len(handler.headers.get_all('Content-Type', [])) != 1
                     or handler.headers.get('Content-Type', '').split(';')[0] != 'application/json' or parsed.query):
-                raise EncryptionFailure('Exact bounded encryption action required')
+                raise EncryptionFailure('Exact bounded encryption action required', diagnostic_code='authority_changed')
             connection = getattr(handler, 'connection', None)
             old_timeout = connection.gettimeout() if connection is not None else None
             raw = bytearray()
@@ -198,7 +205,7 @@ def request(handler, ctx):
                 while len(raw) < int(lengths[0]):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise EncryptionFailure('Encryption action body timed out')
+                        raise EncryptionFailure('Encryption action body timed out', diagnostic_code='git_timeout')
                     if connection is not None:
                         connection.settimeout(remaining)
                     chunk = read(min(65536, int(lengths[0]) - len(raw)))
@@ -209,37 +216,46 @@ def request(handler, ctx):
                 if connection is not None:
                     connection.settimeout(old_timeout)
             if len(raw) != int(lengths[0]):
-                raise EncryptionFailure('Incomplete encryption action body')
+                raise EncryptionFailure('Incomplete encryption action body', diagnostic_code='authority_changed')
             body = json.loads(raw, object_pairs_hook=unique)
             if not isinstance(body, dict):
-                raise EncryptionFailure('Exact encryption action object required')
+                raise EncryptionFailure('Exact encryption action object required', diagnostic_code='authority_changed')
             if action == 'validate' and set(body) in ({'identity'}, {'identity', 'expected_key_id'}) and isinstance(body['identity'], str):
                 if 'expected_key_id' in body and (not isinstance(body['expected_key_id'], str) or not re.fullmatch(r'[0-9a-f]{64}', body['expected_key_id'])):
-                    raise EncryptionFailure('Exact public key ID required')
+                    raise EncryptionFailure('Exact public key ID required', diagnostic_code='authority_changed')
                 try:
+                    action_logging.progress('provider')
                     result = dict(ok=True, **encryption.store.age.validate_identity(
                         body['identity'].encode(), encryption.fresh, body.get('expected_key_id')))
-                except InvalidIdentity:
+                except InvalidIdentity as error:
+                    action_logging.capture(error)
                     encryption.fresh()
                     result = dict(ok=True, valid=False, message='Invalid key format')
             elif action == 'create' and not body:
+                action_logging.progress('key_catalog')
                 result = dict(ok=True, **encryption.store.create(encryption.fresh))
             elif action == 'import' and set(body) == {'identity', 'active'} and type(body['active']) is bool and isinstance(body['identity'], str):
+                action_logging.progress('key_catalog')
                 result = dict(ok=True, **encryption.store.import_key(body['identity'].encode(), body['active'], encryption.fresh))
             elif action == 'active' and set(body) == {'key_id'}:
+                action_logging.progress('key_catalog')
                 result = dict(ok=True, **encryption.store.select(body['key_id'], encryption.fresh))
             elif action == 'lock' and not body:
+                action_logging.progress('selection_update')
                 encryption.lock_view()
                 handler.send_json(dict(ok=True))
                 return True
             elif action == 'reset' and set(body)=={'expected_source'}:
+                action_logging.progress('selection_update')
                 result=dict(ok=True,**encryption.reset_selection(body['expected_source']))
             elif action == 'intention' and set(body) == {'path', 'enabled', 'confirmed'}:
                 prepared = ctx.native_workflow._prepared()
                 if prepared is None:
-                    raise EncryptionFailure('Refresh Git Source first')
+                    raise EncryptionFailure('Refresh Git Source first', diagnostic_code='authority_changed')
+                action_logging.progress('selection_update')
                 result = dict(ok=True, **encryption.intention(prepared['source'], **body))
             elif action == 'export' and set(body) == {'key_id'}:
+                action_logging.progress('attachment')
                 raw = encryption.store.export(body['key_id'], encryption.fresh)
                 encryption.fresh()
                 handler.send_response(200)
@@ -250,24 +266,29 @@ def request(handler, ctx):
                 handler.wfile.write(('# HA Ops recovery key for the configured repository\n# Public key ID: ' + body['key_id'] + '\n# Exported: ' + datetime.now(timezone.utc).isoformat() + '\n').encode() + raw)
                 return True
             else:
-                raise EncryptionFailure('Exact encryption action fields required')
+                raise EncryptionFailure('Exact encryption action fields required', diagnostic_code='authority_changed')
             if action in {'create', 'import', 'active'} and result.get('selection_changed'):
                 encryption.generation += 1
                 encryption.pending.clear()
                 ctx.native_workflow.display_previews.clear()
                 ctx.native_workflow.save.clear_review()
                 ctx.native_workflow.apply.clear_review()
+        action_logging.progress('response')
         handler.send_json(result)
     except EncryptionBusy as error:
-        handler.send_json(dict(ok=False, message=str(error)), status=409)
+        action_logging.capture(error)
+        handler.send_json(dict(ok=False, message=action_logging.safe_error(error)), status=409)
     except EncryptionEligibilityFailure as error:
-        handler.send_json(dict(ok=False,message=str(error),path=error.encryption_path,reason=error.encryption_reason),status=409)
-    except ProviderUnavailable:
-        handler.send_json(dict(ok=False, message='Key validation unavailable' if action == 'validate' else 'Encryption action unavailable'), status=503)
+        action_logging.capture(error)
+        feedback=action_logging.capture(error)
+        handler.send_json(dict(ok=False,message=action_logging.safe_error(error),path=feedback.get('path','') if feedback else '',reason=feedback.get('reason','') if feedback else ''),status=409)
+    except ProviderUnavailable as error:
+        handler.send_json(dict(ok=False,message=action_logging.safe_error(error)),status=503)
     except EncryptionFailure as error:
-        handler.send_json(dict(ok=False, message=getattr(handler, 'encryption_refusal', str(error))), status=403)
-    except (OSError, ValueError, TypeError, RecursionError):
-        handler.send_json(dict(ok=False, message='Encryption action unavailable; check the required key and reopen the encrypted view.'), status=403)
+        action_logging.capture(error)
+        handler.send_json(dict(ok=False, message=getattr(handler, 'encryption_refusal', action_logging.safe_error(error))), status=403)
+    except (OSError,ValueError,TypeError,RecursionError) as error:
+        handler.send_json(dict(ok=False,message=action_logging.safe_error(error)),status=403)
     finally:
         import web
         web.release_action_slot(ctx, locked)

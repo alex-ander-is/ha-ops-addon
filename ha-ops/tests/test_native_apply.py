@@ -3404,3 +3404,17 @@ def test_skipped_ordinary_creation_preserves_storage_apply_policy(lovelace_fixtu
     assert (root / path).read_bytes() == result and not (root / skipped).exists()
     assert calls == ['stop', 'check', 'start']
     _confirm_storage(ctx)
+
+
+@pytest.mark.parametrize('storage',[False,True])
+def test_inspection_caught_readback_failure_has_safe_degraded_hierarchy(apply_fixture,storage):
+    import action_logging,json,uuid
+    from native_git import GitFailure
+    ctx,w,root,remote,calls=apply_fixture;engine=w.apply;owner=str(uuid.uuid4());secret='PRIVATE-INSPECT-ERROR-CANARY'
+    record={'paths':[],'storage':storage,'operation_id':owner}
+    with mock.patch.object(engine,'_storage_pending',return_value=None),mock.patch.object(engine,'_unstarted',return_value=False),mock.patch.object(engine,'_recovery',return_value=record),mock.patch.object(engine,'_recovery_inputs',side_effect=GitFailure(secret)),mock.patch.object(engine,'_capture',return_value={}),mock.patch.object(engine,'_public_state',return_value={}),mock.patch.object(engine,'recovery_status',return_value={}),mock.patch.object(engine,'_storage_rollback_allowed',side_effect=GitFailure(secret)):
+        with action_logging.scope(ctx,'native_inspect_apply') as action:
+            result=engine.inspect(ctx,owner);action.result={'ok':True}
+    assert result['rollback_available'] is False and secret not in json.dumps(result)
+    row=ctx.read_state()['action_events'][-1];assert row['outcome']=='degraded' and row['hierarchy'] and row['hierarchy'][0]['role']=='component'
+    assert secret not in json.dumps([ctx.read_state(),result])

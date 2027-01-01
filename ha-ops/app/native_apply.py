@@ -1,4 +1,5 @@
 """Native exact-patch Apply with explicit owned recovery; no startup effects."""
+import action_logging
 from copy import deepcopy
 import hashlib
 import json
@@ -286,6 +287,8 @@ class NativeApply:
         return raw
 
     def _phase(self, ctx, record, phase, recovery=False):
+        from action_logging import progress
+        progress(phase)
         self._guard(ctx, record, recovery)
         self._status_cache=None
         record['phase'] = phase
@@ -1723,6 +1726,7 @@ class NativeApply:
         return dict(message=message,configuration_verified=True,restart_count_verified=False)
 
     def inspect(self,ctx,operation_id):
+        action_logging.progress('inspect_recovery')
         self.clear_review()
         pending=self._storage_pending(ctx,operation_id)
         if pending is not None:
@@ -1737,18 +1741,21 @@ class NativeApply:
         if record.get('storage_tree'):
             status=self.storage_status(ctx,record);available=not status['rollback_blocked'];reason=status['reason']
             try:outcome,live,stage=StorageTree(ctx,record).observation()
-            except (GitFailure,OSError,ValueError) as error:available=False;reason='Private storage readback refused; Snapshot retained';outcome='unknown'
+            except (GitFailure,OSError,ValueError) as error:
+                action_logging.capture(error,fatal=False);available=False;reason=action_logging.safe_error(error,fatal=False);outcome='unknown'
             return dict(message='Roll Back rewinds ALL .storage changes since the stopped Snapshot, including credentials and integration settings. Core remains stopped. Private copies can be included in whole-config backups.',operation_id=operation_id,rollback_available=available,reason=reason,recovery_status=status,storage_tree_outcome=outcome,storage_entries=record['storage_tree']['entries'],storage_bytes=record['storage_tree']['bytes'])
         try:
             current,before,parents,captured=self._recovery_inputs(ctx,record);available=True;reason=''
         except GitFailure as error:
-            current=self._public_state(self._capture(record['paths']));available=False;reason=str(error)
+            action_logging.capture(error,fatal=False)
+            current=self._public_state(self._capture(record['paths']));available=False;reason=action_logging.safe_error(error,fatal=False)
         status=self.recovery_status(ctx,record)
         if record.get('storage'):
             try:
                 self._storage_rollback_allowed(ctx,record)
                 if ctx.core_disposition()!='stopped':raise GitFailure('Storage rollback requires positively stopped Core')
-            except (GitFailure,RuntimeError) as error:available=False;reason=str(error)
+            except (GitFailure,RuntimeError) as error:
+                action_logging.capture(error,fatal=False);available=False;reason=action_logging.safe_error(error,fatal=False)
         if status.get('rollback_blocked'):available=False;reason='Original restart may still execute on this host boot. Verify current configuration when Core is ready, or wait and explicitly reboot HA.'
         return dict(recovery_status=status,message=('Restore' if record.get('write_policy')=='restore' else 'Apply')+' recovery inspected; no writes performed',operation_id=operation_id,current=current,rollback_available=available,reason=reason)
 
@@ -1863,7 +1870,8 @@ class NativeApply:
         try:
             StorageTree(ctx,record).cleanup(started=(record.get('storage_lifecycle') or {}).get('configuration_verified') is True)
             settled=dict(proof,message=original+'; Snapshot discarded',private_checkpoint=dict(proof['private_checkpoint'],cleanup='removed'))
-        except Exception:
+        except Exception as error:
+            action_logging.capture(error,fatal=False)
             settled=dict(proof,message=original+'. Private Snapshot cleanup incomplete; protected copies retained for explicit inspection.',private_checkpoint=dict(proof['private_checkpoint'],cleanup='retained'))
         ctx.operation_store.update_command(record['operation_id'],'terminal',settled)
         return settled
@@ -1942,7 +1950,8 @@ class NativeApply:
                     and terminal.get('status')=='terminal' and terminal.get('result')==proof
                     and self._binding_matches(ctx,record,recovery)):
                 self.w.git._raw(('update-ref','-d',record['ref'],record['snapshot']))
-        except Exception:
+        except Exception as error:
+            action_logging.capture(error,fatal=False)
             pass  # Completed resolution remains durable; retained ref is safe.
 
 

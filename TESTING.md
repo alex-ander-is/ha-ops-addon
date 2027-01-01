@@ -160,6 +160,32 @@ stash, config and tracked/untracked/ignored bytes/modes across dirty descendant,
 detached and independently moved local-tag checkouts. `./publish-release observe`
 is one-shot saved-attempt diagnostics, never a successful publication claim.
 
+## Operational action diagnostics
+
+Operational HTTP, WebSocket, direct recovery and background work share the
+standard `logging` action context. Check one intent, sparse semantic milestones
+and the owning terminal result, including caught job failures. Queue acceptance
+is not completion. Canonical history is immediate; external stdout uses one bounded
+standard-library queue/listener and never gates business work. Queue saturation
+reports an observable omitted-output count, and shutdown/observation never waits
+unboundedly for a stalled sink. Error trees retain bounded registered application frames and
+cause/context relationships; raw exception text, arguments, source and provider
+streams must stay absent from stdout, stored history, responses and the Log.
+
+`test_jobs.py` exercises the protected HTTP boundary, ingress prefixes, quiet
+polls, manual status reads, all background job families and thread authority
+isolation. `test_state.py` checks atomic bounded history, sink failure, typed
+reprojection and malformed/cyclic metadata. The existing server, native Save,
+encryption, Apply and UI tests retain effect, ownership, draft and recovery
+invariants. For the rendered contour use the normal App: keep local draft edits
+request-free, preserve history through Preview/refresh, place component details
+before the owning terminal tree, and verify Clear Display only clears display
+history. Path replay requires a bounded runtime witness bound to the accepted
+command identity, generation and payload hash; after restart keep the cause and
+omit any unprovable optional path. Repeated Clear must also suppress unchanged
+legacy detail/status sources across reload while allowing fresh same-owner
+reports. Use isolated synthetic fixtures; these checks require no live HA calls.
+
 ## Release publication gates
 
 Enable the repository hook with `git config core.hooksPath .githooks`.

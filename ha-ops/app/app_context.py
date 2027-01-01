@@ -1,3 +1,5 @@
+
+import action_logging
 import io
 import os
 import re
@@ -25,7 +27,7 @@ _LIFECYCLE_WORKER_TOKEN=secrets.token_hex(16)
 
 
 def _(key, **values):
-    return i18n.t(key, **values)
+    return action_logging.translated(key,i18n.t(key, **values))
 
 
 class AppContext:
@@ -173,11 +175,12 @@ class AppContext:
 
 
     def clear_display_state(self):
+        from action_logging import progress
+        progress('clear_display')
         state = self.read_state()
-        return state_store.clear_display_state(
-            self.state_path,
-            preserve_save_retry=bool(state.get("save_push_retry_pending")),
-        )
+        result=state_store.clear_display_state(self.state_path,preserve_save_retry=bool(state.get("save_push_retry_pending")))
+        self.operation_store.clear_action_display(state_store.plain_report_identity(state))
+        return result
 
     def repair_startup_state(self):
         try:
@@ -192,6 +195,7 @@ class AppContext:
             self.operation_store.mark_repaired()
             return result
         except Exception as exc:
+            action_logging.capture(exc)
             self.operation_store.mark_blocked(exc)
             raise
 
@@ -309,7 +313,8 @@ class AppContext:
                 try:
                     pending_tree = self.deleted_devices_pending_tree(path)
                 except Exception as exc:
-                    pending_tree_error = str(exc)
+                    action_logging.capture(exc)
+                    pending_tree_error = action_logging.safe_error(exc)
                 return self.write_state(
                     {
                         "deleted_devices_pending_confirmation": True,
@@ -402,13 +407,15 @@ class AppContext:
                 }
             )
         except Exception as exc:
-            details.append(_("detail.startup_deleted_devices_recovery_failed", error=exc))
+            action_logging.capture(exc)
+            details.append(_("detail.startup_deleted_devices_recovery_failed", error=action_logging.safe_error(exc)))
             if core_stopped:
                 try:
                     self.core_start()
                     details.append(_("detail.started_core_after_startup_recovery_failure"))
                 except Exception as start_exc:
-                    details.append(_("detail.failed_start_core_after_startup_recovery_failure", error=start_exc))
+                    action_logging.capture(start_exc)
+                    details.append(_("detail.failed_start_core_after_startup_recovery_failure", error=action_logging.safe_error(start_exc)))
             updates = {
                 "last_run_at": self.utc_now(),
                 "last_status": "error",
@@ -465,8 +472,12 @@ class AppContext:
                 result.stderr = stderr.read()
         return result
 
+    def _log_stdout(self,message):
+        print(f'[ha-ops] {message}',flush=True)
+
     def log(self, message):
-        print(f"[ha-ops] {message}", flush=True)
+        from action_logging import compatibility_log
+        compatibility_log(self,message)
 
     def log_state_summary(self, prefix="State"):
         state = self.read_state()
@@ -538,9 +549,11 @@ class AppContext:
         return supervisor.addon_action(slug, action, self.call_supervisor)
 
     def core_stop(self):
+        action_logging.progress('core_stop')
         return supervisor.core_stop(self.call_supervisor)
 
     def core_start(self):
+        action_logging.progress('core_start')
         return supervisor.core_start(self.call_supervisor)
 
     @property
@@ -622,6 +635,7 @@ class AppContext:
         return supervisor.core_reload_themes(self.call_supervisor)
 
     def do_core_check(self):
+        action_logging.progress('validation')
         return supervisor.do_core_check(lambda method,path,payload=None:self.call_supervisor(method,path,payload,timeout=120))
 
     def backup_mount_info(self):
@@ -631,6 +645,7 @@ class AppContext:
         return supervisor.default_backup_mount(self.backup_mount_info)
 
     def create_ha_backup(self, name_prefix, backup_location=None):
+        action_logging.progress('backup')
         return supervisor.create_ha_backup(name_prefix, backup_location, self.call_supervisor, self.release_now)
 
     def backup_manager_info(self):
@@ -650,6 +665,7 @@ class AppContext:
         )
 
     def ensure_fresh_system_backup(self, options, details):
+        action_logging.progress('backup')
         return backup_policy.ensure_fresh_system_backup(
             options,
             details,
@@ -689,6 +705,7 @@ class AppContext:
             return dict(available=False,reason='Native registry history unavailable; prepare the Git source with Refresh')
 
     def build_deleted_devices_preview(self):
+        action_logging.progress('registry_read')
         current_slug = None
         try:
             slugs = [addon.get("slug") for addon in self.get_installed_addons() if isinstance(addon, dict) and self.addon_is_zigbee2mqtt(addon)]
@@ -696,28 +713,35 @@ class AppContext:
             if len(valid) == 1:
                 current_slug = valid[0]
         except Exception as exc:
-            self.log(f"deleted_devices App presentation disabled: {exc}")
+            action_logging.capture(exc,fatal=False)
+            self.log(f"deleted_devices App presentation disabled: {action_logging.safe_error(exc,fatal=False)}")
         return registry_cleanup.build_deleted_devices_preview(
             self.config_dir, self.deleted_devices_history_context(), current_slug
         )
 
     def list_retained_discovery_topics(self):
+        action_logging.progress('mqtt_read')
         return registry_cleanup.list_retained_discovery_topics(self.run_command, self.mqtt_service())
 
     def build_retained_devices_preview(self):
+        action_logging.progress('mqtt_classify')
         return registry_cleanup.build_stale_mqtt_discovery_preview(self.config_dir, self.list_retained_discovery_topics())
 
     def clear_retained_discovery_topic(self, topic):
+        action_logging.progress('mqtt_delete')
         return registry_cleanup.publish_empty_retained_topic(self.run_command, topic, self.mqtt_service())
 
 
     def device_registry_fingerprint(self):
+        action_logging.progress('registry_validate')
         return registry_cleanup.device_registry_fingerprint(self.config_dir)
 
     def clear_deleted_devices(self, expected_fingerprint):
+        action_logging.progress('write_live')
         return registry_cleanup.clear_deleted_devices(self.config_dir, expected_fingerprint)
 
     def create_deleted_devices_rollback(self, expected_fingerprint, enrichment=None):
+        action_logging.progress('backup')
         return registry_cleanup.create_deleted_devices_rollback(self.config_dir, self.work_dir, expected_fingerprint, enrichment)
 
     def set_deleted_devices_rollback_phase(self, rollback_path, phase):
@@ -727,15 +751,19 @@ class AppContext:
         return registry_cleanup.deleted_devices_cleanup_status(self.config_dir, rollback_path)
 
     def deleted_devices_pending_diff(self, rollback_path):
+        action_logging.progress('registry_diff')
         return registry_cleanup.deleted_devices_pending_diff(self.config_dir, rollback_path)
 
     def deleted_devices_pending_tree(self, rollback_path):
+        action_logging.progress('registry_read')
         return registry_cleanup.build_deleted_devices_pending_tree(self.config_dir, rollback_path)
 
     def restore_deleted_devices_rollback(self, rollback_path):
+        action_logging.progress('recovery')
         return registry_cleanup.restore_deleted_devices_rollback(self.config_dir, rollback_path)
 
     def discard_deleted_devices_rollback(self, rollback_path):
+        action_logging.progress('recovery')
         return registry_cleanup.discard_deleted_devices_rollback(rollback_path)
 
 
@@ -750,6 +778,7 @@ class AppContext:
 
 
     def build_disk_usage_summary(self):
+        action_logging.progress('filesystem_usage')
         docker_capability_status = self.docker_build_cache_capability()
         return disk_usage.build_disk_usage_summary(
             self.config_dir,

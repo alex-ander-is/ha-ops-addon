@@ -1,3 +1,5 @@
+
+import action_logging
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -21,7 +23,7 @@ import state as state_store
 
 
 def _(key, **values):
-    return i18n.t(key, **values)
+    return action_logging.translated(key,i18n.t(key, **values))
 
 
 def deleted_entries_label(device_count, entity_count):
@@ -213,7 +215,8 @@ def log_text_for_state(ctx, state, last_status, pending_deleted_devices, rollbac
             )
             entries = removed_entries
         except Exception as exc:
-            lines.append(_("text.rollback_status_unavailable", error=exc))
+            action_logging.capture(exc,fatal=False)
+            lines.append(_("text.rollback_status_unavailable", error=action_logging.safe_error(exc)))
         lines.extend(
             [
                 _("text.rollback_available"),
@@ -240,8 +243,13 @@ def render_page(ctx):
 
 def start_background(target, *args, lock_acquired=False):
     kwargs = {"lock_acquired": True} if lock_acquired else {}
-    thread = threading.Thread(target=target, args=args, kwargs=kwargs, daemon=True)
-    thread.start()
+    thread = threading.Thread(target=action_logging.copied_worker(target), args=args, kwargs=kwargs, daemon=True)
+    active=action_logging.CURRENT.get()
+    if active:active.queued=True;active.emit('queued');active.queue_emitted=True
+    try:thread.start()
+    except BaseException:
+        if active:active.queued=False
+        raise
     return thread
 
 
@@ -283,6 +291,8 @@ class _PreviewDiagnostics:
         self.seen = set()
 
     def emit(self, stage, outcome='', status='running', ui_outcome=None):
+        semantic={'start':'request_validation','validate_source_scope':'source_validation','compare_files':'read_data','response':'response','complete':'response'}.get(stage)
+        if semantic:action_logging.progress(semantic)
         try:
             if stage not in {'start', 'validate_source_scope', 'compare_files', 'complete', 'error'} or stage in self.seen:
                 return
@@ -332,6 +342,7 @@ class _PreviewDiagnostics:
                 ui_outcome += '; ' + ', '.join(warnings_shown)
         except Exception:
             warnings, outcome, ui_outcome = 0, ' counts=unavailable', 'Preview complete; counts unavailable'
+        action_logging.progress('response')
         self.emit('complete', outcome, 'warning' if warnings else 'success', ui_outcome)
 
     def fail(self, error):
@@ -362,7 +373,32 @@ class _EncryptionDiagnostics:
         self.ctx,self.command_id,self.generation,self.command=ctx,command_id,generation,command
         self.purpose=purpose
         if purpose=='selection':self.LABELS={**self.LABELS,'start':'Apply Selection Changes started.','validate':'Validating source, tracking, and encryption choices.','ready':'Selection review ready; applying requires confirmation.','issued':'Selection publication started.','published':'Selection changes applied to Git.','accepted':'Selection changes accepted; Git content is unchanged.','refused':'Selection preparation refused. No changes were published.'}
-        self.started=time.monotonic();self.seen=set();self.lines=[]
+        self.started=time.monotonic();self.seen=set();self.lines=[];self.stage='request_validation';self.path='';self.issued=False;self.local_effect=False;self.failure=None;self.captured_stage=None;self.published=False;self.operation_id=command_id;self.cause=None
+
+    def set_stage(self,stage,path=None):
+        from selection_diagnostics import STAGES,ALIASES,safe_path
+        candidate='reconcile_publication' if stage=='publication_confirmed' else ALIASES.get(stage,stage)
+        if stage=='publication_confirmed':self.published=True
+        if candidate in STAGES and self.captured_stage is None:self.stage=candidate;self.path=safe_path(path)
+        if stage=='issued':self.issued=True
+        if stage in ('staging_objects','child_commit'):self.local_effect=True
+
+    def capture(self,error):
+        if self.captured_stage is None:
+            from selection_diagnostics import project
+            self.captured_stage=self.stage
+            self.cause=project(error,self.stage,self.path)
+
+    def enrich(self,feedback):
+        """Best-effort same-owner result enrichment, never command settlement."""
+        try:
+            with self.ctx.operation_store._condition:
+                current=self.ctx.read_state();records=dict(current.get('command_records') or {});record=records.get(self.command_id) or {}
+                if current.get('operation_generation')!=self.generation or record.get('generation')!=self.generation or record.get('command')!=self.command:return
+                if any(other.get('accepted_at','')>record.get('accepted_at','') for other in records.values() if isinstance(other,dict)):return
+                result=dict(record.get('result') or {});result.update(message=feedback['message'],encryption_feedback=feedback,diagnostic_schema=1)
+                records[self.command_id]={**record,'result':result};self.ctx.write_state({'command_records':records})
+        except Exception:pass
 
     def emit(self, stage, detail=''):
         try:
@@ -374,10 +410,10 @@ class _EncryptionDiagnostics:
             operation=current.get('active_operation') or {}
             if operation and operation.get('command_id')!=self.command_id and self.command!='native_inspect_save':return
             self.seen.add(stage)
-            line=self.LABELS[stage]+detail
+            line=self.failure['message'] if self.failure and stage in ('refused','unknown') else self.LABELS[stage]+detail
             self.lines.append(line)
             elapsed=min(max(time.monotonic()-self.started,0),999999)
-            try:self.ctx.log(f'Apply {"Selection Changes" if self.purpose=="selection" else "Encryption"} id={self.command_id} command={self.command} stage={stage} elapsed={elapsed:.2f}s'+detail)
+            try:self.ctx.log(line if self.failure and stage in ('refused','unknown') else f'Apply {"Selection Changes" if self.purpose=="selection" else "Encryption"} id={self.command_id} command={self.command} stage={stage} elapsed={elapsed:.2f}s'+detail)
             except Exception:pass
             # Recheck under the existing state lock after a possibly blocking log sink.
             with self.ctx.operation_store._condition:
@@ -394,17 +430,41 @@ class _EncryptionDiagnostics:
         return dict(phase='published' if stage in {'published','accepted'} else 'reviewed' if stage=='ready' else 'unknown' if stage=='unknown' else 'pre_effect',message=self.LABELS[stage],command_id=self.command_id,generation=self.generation)
 
     def fail(self,error):
-        try:
-            operation=self.ctx.read_state().get('active_operation') or {};evidence=operation.get('evidence') or {}
-            unknown=self.command!='native_review_save' and evidence.get('phase')=='pushing'
-        except Exception:unknown=self.command!='native_review_save'
-        stage='unknown' if unknown else 'refused'
-        from native_encryption import EncryptionEligibilityFailure
-        path=error.encryption_path if isinstance(error,EncryptionEligibilityFailure) else ''
-        reason=error.encryption_reason if path else ''
-        detail=(' '+path+': '+reason) if path else ''
-        self.emit(stage,detail)
-        return dict(phase='unknown' if unknown else 'pre_effect',message=self.LABELS[stage]+detail,path=path,reason=reason,code=error.encryption_code if path else '',command_id=self.command_id,generation=self.generation)
+        from selection_diagnostics import project
+        from native_git import PublicationLeaseRejected
+        try:current=self.ctx.read_state()
+        except Exception:current={}
+        record=(current.get('command_records') or {}).get(self.command_id) or {}
+        operation=current.get('active_operation') or {};evidence=operation.get('evidence') or {}
+        owned=operation.get('command')=='native_save' and (operation.get('command_id')==self.operation_id)
+        if not owned:evidence={}
+        result=record.get('result') or {}
+        feedback=dict(self.cause) if self.cause is not None else project(error,self.stage,self.path)
+        feedback['schema']=1
+        if self.published or result.get('published') is True or evidence.get('publication_observed') is True:
+            phase='published_recovery_required';truth='Publication is confirmed; local finalization or recovery is required.'
+        elif result.get('published') is False and result.get('safe_terminal') is True:
+            phase='rolled_back';truth='No changes were published; the owned local preparation was restored.'
+        elif type(error) is PublicationLeaseRejected or evidence.get('phase')=='rejected_local':
+            phase='not_published';truth='Git proved the remote update was not sent; preserve any remaining local recovery fence.'
+        elif self.issued or evidence.get('publication_issued') is True or self.command=='native_inspect_save' and evidence.get('phase')=='pushing':
+            phase='unknown';truth='Publication may have been issued; its outcome is not confirmed.'
+        elif self.local_effect or evidence:
+            phase='local_effect';truth='Local Git preparation may have changed; no remote publication was issued by this attempt.'
+        else:
+            phase='pre_effect';truth='No changes were published.'
+        if phase in ('published_recovery_required','unknown','local_effect'):
+            feedback['action']='Use [Inspect Save publication]; do not retry publication or clear the recovery fence.'
+        feedback.update(phase=phase,command_id=self.command_id,generation=self.generation)
+        if owned:feedback['operation_id']=operation['command_id']
+        from selection_diagnostics import format_feedback
+        active_action=action_logging.CURRENT.get()
+        if active_action is not None:action_logging.bound_feedback_path(feedback,active_action.inputs)
+        format_feedback(feedback)
+        action_logging.capture(error,feedback)
+        self.failure=feedback
+        self.emit('refused' if phase in ('pre_effect','rolled_back','not_published') else 'unknown')
+        return feedback
 
 
 def body_first(body, key, default=""):
@@ -478,14 +538,16 @@ def start_reserved_background(ctx, target, *args, state_updates=None, lock_acqui
                 try:
                     outcome = target(*args, lock_acquired=reserved_lock, **({"command_id": command_id} if action == "deleted_devices_preview" else {}))
                     final_state = ctx.read_state()
-                    result = {"ok": final_state.get("last_status") not in {"error", "interrupted"}
+                    result = {"ok": outcome is not False and final_state.get("last_status") not in {"error", "interrupted"}
                               and not (action == "deleted_devices_delete" and final_state.get("last_status") == "warning"),
                         "status": final_state.get("last_status"), "message": final_state.get("last_message", "")}
                     if action == "deleted_devices_delete" and not result["ok"] and getattr(ctx, "deleted_devices_safe_failure", False):
                         result["safe_terminal"] = True
                     ctx.update_command(command_id, "terminal", result)
+                    return result
                 except BaseException as exc:
-                    ctx.update_command(command_id, "terminal", {"ok": False, "message": str(exc)})
+                    action_logging.capture(exc)
+                    ctx.update_command(command_id, "terminal", {"ok": False, "message": action_logging.safe_error(exc)})
                     raise
             start_background(run_claimed_command)
         else:
@@ -497,6 +559,9 @@ def start_reserved_background(ctx, target, *args, state_updates=None, lock_acqui
 
 
 def command_result(ok, message="", **extra):
+    active=action_logging.CURRENT.get()
+    if ok and active is not None and active.action in {'native_tree','native_folders','native_preview_file','native_reload_file','deleted_devices_preview_diff_get','pending_deleted_devices_diff_get','native_apply_logs'}:active.progress('response')
+    if not ok and action_logging.CURRENT.get() is not None and action_logging.CURRENT.get().primary is None:action_logging.refuse()
     payload = {"ok": bool(ok), "message": message}
     payload.update(extra)
     return payload
@@ -516,9 +581,10 @@ def _deleted_devices_transient_snapshot_fields(ctx, state):
                 "deleted_devices_pending_tree_error": "",
             }
         except Exception as exc:
+            action_logging.capture(exc,fatal=False)
             return {
                 "deleted_devices_pending_tree": None,
-                "deleted_devices_pending_tree_error": state_store.redact_sensitive_text(str(exc)),
+                "deleted_devices_pending_tree_error": state_store.redact_sensitive_text(action_logging.safe_error(exc,fatal=False)),
             }
     return {
         "deleted_devices_pending_tree": None,
@@ -527,6 +593,7 @@ def _deleted_devices_transient_snapshot_fields(ctx, state):
 
 
 UI_STATE_FIELDS = frozenset({
+    "action_events","action_events_evicted","action_display_epoch","action_stdout_dropped","action_plain_cleared","action_plain_report",
     "apply_backup_refusal", "preview_backup_refusal", "preview_backup_check",
     "last_seen_addon_version", "last_run_at", "last_status", "last_action", "last_message", "last_details",
     "last_release", "last_backup_slug", "last_diff_cursor", "last_diff_generated_at", "last_preview_commit", "last_preview_fingerprint",
@@ -551,7 +618,9 @@ def read_apply_logs(ctx,value):
     try:
         if not isinstance(value,dict) or set(value)!={'operation_id'} or not isinstance(value['operation_id'],str):raise ValueError('Exact current Apply operation required')
         return dict(ok=True,**ctx.native_workflow.apply.relevant_logs(ctx,value['operation_id']))
-    except Exception:return dict(ok=False,message='Relevant Supervisor logs unavailable for this current operation.')
+    except Exception as error:
+        feedback=action_logging.capture(error)
+        return dict(ok=False,message=feedback['message'] if feedback else action_logging.safe_error(error))
 
 
 def native_snapshot(ctx, options):
@@ -621,6 +690,20 @@ def _snapshot_payload(ctx):
     else:
         payload = {"state": state_store.redacted_state_snapshot(ctx.read_state())}
     raw_state = dict(payload.get("state") or {})
+    from selection_diagnostics import restore_owned_snapshot_diagnostic
+    observed=ctx.read_state()
+    # Bind legacy display text and its identity to the same observation.
+    legacy=state_store.redacted_state_snapshot(observed)
+    for key in ('last_action','last_run_at','last_status','last_message','last_details'):raw_state[key]=legacy.get(key)
+    try:restore_owned_snapshot_diagnostic(observed,raw_state,getattr(ctx,'operation_store',None))
+    except Exception:pass  # Invalid diagnostic metadata never bypasses the generic scrub or breaks state reads.
+    raw_state['action_events']=action_logging.snapshot_history(observed,getattr(ctx,'operation_store',None))
+    raw_state['action_events_evicted']=action_logging.safe_counter(observed.get('action_events_evicted'))
+    raw_state['action_display_epoch']=action_logging.safe_counter(observed.get('action_display_epoch'))
+    raw_state['action_stdout_dropped']=action_logging.safe_counter(observed.get('action_stdout_dropped'))
+    reports=observed.get('action_plain_cleared')
+    raw_state['action_plain_cleared']=[value for value in reports[-256:] if type(value) is str and re.fullmatch(r'[0-9a-f]{64}',value)] if type(reports) is list else []
+    raw_state['action_plain_report']=state_store.plain_report_identity(observed)
     raw_state.update(_deleted_devices_transient_snapshot_fields(ctx, raw_state))
     state = {key: raw_state.get(key) for key in UI_STATE_FIELDS}
     operation = raw_state.get(state_store.ACTIVE_OPERATION_KEY)
@@ -714,7 +797,17 @@ def unique_json_fields(pairs):
     return value
 
 
-def dispatch_command(ctx, command, body=None, start_job=None):
+def dispatch_command(ctx,command,body=None,start_job=None):
+    if command in ('state_get','replay','debug_snapshot'):return _dispatch_command(ctx,command,body,start_job)
+    envelope=body if isinstance(body,dict) else {}
+    with action_logging.scope(ctx,command,envelope.get('command_id'),envelope.get('generation')) as action:
+        action.progress('request_validation')
+        result=_dispatch_command(ctx,command,body,start_job)
+        action.result=result
+        return result
+
+
+def _dispatch_command(ctx, command, body=None, start_job=None):
     if command in RETIRED_GIT_COMMANDS:
         return command_result(False, RETIRED_GIT_MESSAGE, status=410)
     body = body or {}
@@ -735,13 +828,15 @@ def dispatch_command(ctx, command, body=None, start_job=None):
         try:
             ctx.assert_repaired_for_current_preview_read("native folders")
         except RuntimeError as error:
-            return command_result(False, str(error), status=409)
+            action_logging.capture(error)
+            return command_result(False, action_logging.safe_error(error), status=409)
         ok, _state, locked = reserve_action_slot(ctx, command)
         if not ok or command_in_flight(ctx.read_state()):
             release_action_slot(ctx, locked)
             return command_result(False, "Another command is active or requires recovery", status=409)
         try:
             workflow = ctx.native_workflow
+            action_logging.progress('read_data')
             if command == "native_tree":
                 deadline = time.monotonic() + 7
                 result = workflow.tree(body.get('path'), body['page'], body['page_size'], deadline=deadline)
@@ -749,7 +844,8 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 if not body.get('path') and body['page'] == 0:
                     try:
                         result['inventory'] = ctx.tree_inventory(deadline)
-                    except Exception:
+                    except Exception as error:
+                        action_logging.capture(error,fatal=False)
                         result['inventory'] = dict(complete=False, addons={}, repositories={})
                 return command_result(True, **result)
             if command == "native_reload_file":
@@ -766,11 +862,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     from native_candidate import snapshot
                     value['snapshot'] = snapshot(workflow, options, generation, version, body.get('ticket'), body.get('direction'), body.get('path'))
                 except (ValueError, RuntimeError, OSError) as error:
-                    value['cm6_reason'] = str(error)
+                    action_logging.capture(error,fatal=False)
+                    value['cm6_reason'] = action_logging.safe_error(error,fatal=False)
                 return command_result(True, **value)
             return command_result(True, folders=workflow.folders(body.get("path")))
         except Exception as error:
-            return command_result(False, str(error), status=409)
+            action_logging.capture(error)
+            return command_result(False, action_logging.safe_error(error), status=409)
         finally:
             release_action_slot(ctx, locked)
     if command == "replay" and hasattr(ctx, "native_workflow"):
@@ -806,7 +904,8 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 raise RuntimeError("Proposed diff is too large to display completely.")
             return result
         except Exception as exc:
-            return command_result(False, str(exc), status=409)
+            action_logging.capture(exc)
+            return command_result(False, action_logging.safe_error(exc), status=409)
         finally:
             release_action_slot(ctx, locked)
     if command == "pending_deleted_devices_diff_get":
@@ -822,7 +921,8 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 diff=ctx.deleted_devices_pending_diff(state["deleted_devices_rollback_path"]),
             )
         except Exception as exc:
-            return command_result(False, str(exc))
+            action_logging.capture(exc)
+            return command_result(False, action_logging.safe_error(exc))
     if command not in WS_MUTATING_COMMANDS:
         return command_result(False, "unknown command", status=404)
     if command in WS_MUTATING_COMMANDS:
@@ -859,6 +959,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     validate=validate_preview_at_claim, immediate=command in {"select_retained_device"},
                 )
             except Exception as exc:
+                action_logging.capture(exc)
                 record_duplicate_rejection(command)
                 snapshot = _snapshot_payload(ctx)
                 # Correlate only this App's unclaimed Roll Back refusal. The
@@ -877,7 +978,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                             generation=generation, state_revision=current['state_revision'])
                 except (ValueError, TypeError, KeyError, AttributeError):
                     pass
-                return command_result(False, str(exc), status=409, **snapshot, **unclaimed)
+                return command_result(False, action_logging.safe_error(exc), status=409, **snapshot, **unclaimed)
             if not claimed:
                 recorded_result = record.get("result") if isinstance(record.get("result"), dict) else None
                 return command_result(
@@ -886,6 +987,9 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     duplicate=True,
                     command_record=record,
                 )
+            active_action=action_logging.CURRENT.get()
+            if active_action is not None:
+                active_action.command_id=action_logging._id(record['command_id']);active_action.generation=action_logging._generation(record['generation']);active_action.payload_sha256=record.get('payload_sha256')
             # All subsequent native ownership/settlement uses the claim's
             # accepted identity, including supported UUID/generation coercions.
             if command.startswith("native_"):
@@ -905,10 +1009,13 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 preview_diagnostics = _PreviewDiagnostics(ctx, command_id, generation, envelope_payload)
                 preview_diagnostics.emit('start')
             workflow = ctx.native_workflow
+            active_action=action_logging.CURRENT.get()
+            if active_action is not None:active_action.inputs=action_logging.diagnostic_inputs(envelope_payload,workflow.save.reviewed if command=='native_save' else None)
             management_purpose=(envelope_payload.get('purpose') if command=='native_review_save' else (workflow.save.reviewed or {}).get('purpose') if command=='native_save' else ((ctx.read_state().get('active_operation') or {}).get('evidence') or {}).get('purpose') if command=='native_inspect_save' else None)
             if management_purpose in ('encryption','selection'):
                 encryption_diagnostics=_EncryptionDiagnostics(ctx,command_id,generation,command,management_purpose)
                 workflow.save.diagnostics=encryption_diagnostics
+                encryption_diagnostics.operation_id=envelope_payload.get('operation_id') if command=='native_inspect_save' else command_id
                 encryption_diagnostics.emit('start')
             if command == "native_review_save":
                 if not {"selected", "subject"} <= set(envelope_payload) <= {"selected", "subject", "preview_ticket", "selected_directories", "candidates", "purpose", "proposal"}:
@@ -916,6 +1023,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 if "selected_directories" in envelope_payload and not isinstance(envelope_payload["selected_directories"], list):raise ValueError("Exact selected directory list required")
                 if envelope_payload.get('purpose')=='selection' and (envelope_payload['selected']!=[] or 'proposal' not in envelope_payload):raise ValueError('Complete selection proposal required')
                 if envelope_payload.get('purpose')!='selection' and 'proposal' in envelope_payload:raise ValueError('Selection proposal has wrong purpose')
+                if encryption_diagnostics:encryption_diagnostics.set_stage('request_validation')
                 workflow.apply.clear_review()
                 options = ctx.load_options()
                 version = ctx.addon_version()
@@ -924,6 +1032,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                 result = workflow.save.review(options, envelope_payload["selected"], envelope_payload["subject"],
                                               ctx.read_state().get("operation_generation"), version, selected_directories=envelope_payload.get("selected_directories", []), candidates=envelope_payload.get("candidates"), purpose=envelope_payload.get("purpose", "save"), proposal=envelope_payload.get("proposal"), **display)
             elif command in {"native_history", "native_history_diff", "native_review_restore"}:
+                action_logging.progress('history_read')
                 workflow.save.clear_review(); workflow.apply.clear_review()
                 if command == "native_history":result=workflow.history.list(ctx,envelope_payload)
                 elif command == "native_history_diff":result=workflow.history.diff(ctx,envelope_payload)
@@ -956,6 +1065,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             elif command == "native_inspect_save":
                 if set(envelope_payload) != {"operation_id"}:
                     raise ValueError("Exact native Save operation required")
+                action_logging.progress('inspect_recovery')
                 result = workflow.save.inspect(ctx, ctx.load_options(), envelope_payload["operation_id"])
             elif command == "native_confirm_selection":
                 result = workflow.confirm(envelope_payload)
@@ -1003,6 +1113,7 @@ def dispatch_command(ctx, command, body=None, start_job=None):
                     pass  # Optional refreshed diagnostics cannot fail Preview.
             return response
         except Exception as error:
+            action_logging.capture(error)
             feedback=encryption_diagnostics.fail(error) if encryption_diagnostics else None
             if preview_diagnostics:
                 preview_diagnostics.fail(error)
@@ -1018,8 +1129,9 @@ def dispatch_command(ctx, command, body=None, start_job=None):
             # Save may already have atomically settled a proven rollback/success.
             # Do not erase its publication evidence with an outer diagnostic.
             if not lost_owner and not (command in {"native_save", "native_apply"} and settled.get("status") == "terminal"):
-                ctx.update_command(command_id, "terminal", {"ok": False, "message": feedback["message"] if feedback else str(error), "safe_terminal": safe})
-            return command_result(False, feedback["message"] if feedback else str(error), status=409, **({"encryption_feedback":feedback} if feedback else {}))
+                ctx.update_command(command_id, "terminal", {"ok": False, "message": feedback["message"] if feedback else action_logging.safe_error(error), "safe_terminal": safe})
+            if feedback:encryption_diagnostics.enrich(feedback)
+            return command_result(False, feedback["message"] if feedback else action_logging.safe_error(error), status=409, **({"encryption_feedback":feedback} if feedback else {}))
         finally:
             if encryption_diagnostics and getattr(ctx.native_workflow.save,"diagnostics",None) is encryption_diagnostics:ctx.native_workflow.save.diagnostics=None
             release_action_slot(ctx, locked)
@@ -1168,6 +1280,10 @@ def create_handler(ctx):
     import direct_access
     class Handler(BaseHTTPRequestHandler):
         def send_html(self, content, status=200):
+            active=action_logging.CURRENT.get()
+            if active is not None and status>=400:
+                active.result={'ok':False}
+                if active.primary is None:active.refuse(phase='operation_pre_effect' if status<500 else 'operation_unknown')
             if hasattr(ctx, "native_workflow"):
                 ctx.native_workflow.save.clear_review(); ctx.native_workflow.apply.clear_review()
             self.send_response(status)
@@ -1176,6 +1292,12 @@ def create_handler(ctx):
             self.wfile.write(content.encode("utf-8"))
 
         def send_json(self, payload, status=200):
+            active=action_logging.CURRENT.get()
+            if active is not None and not active.queued and isinstance(payload,dict) and (payload.get('ok') is False or status>=400):
+                active.result={'ok':False}
+                if status>=400 and active.primary is None:active.refuse(phase='operation_pre_effect' if status<500 else 'operation_unknown')
+            if active is not None and active.primary is not None and isinstance(payload,dict):
+                payload={**payload,'action_feedback':active.primary}
             encryption = (getattr(getattr(ctx, 'native_workflow', None), 'encryption', None)
                           if encrypted_http_route(self.path, getattr(self, 'command', None)) == 'native' else None)
             if encryption is not None and encryption.session is not None:
@@ -1258,6 +1380,41 @@ def create_handler(ctx):
             return False
 
         def do_GET(self):
+            return self._action_boundary('GET',self._do_GET)
+
+        def _action_boundary(self,method,perform):
+            raw_route=urlparse(self.path).path
+            route=ingress_route(raw_route,*GET_ENDPOINTS,*POST_ENDPOINTS)
+            if route.startswith('/__dev_harness__/'):return perform()
+            name=route.strip('/').replace('-','_')
+            import encryption_web
+            encryption_match=encryption_web.action_route(raw_route)
+            if encryption_match:
+                name='encryption_'+encryption_match[1]
+                if method=='GET' and name=='encryption_status' and self.headers.get('X-HA-Ops-User-Action')!='manual':name=None
+            elif '/api/direct-access/' in route:name='direct_'+route.rsplit('/',1)[-1]
+            elif method=='GET' and (route in ('/','/health','/api/v1/state','/debug-snapshot','/ws') or re.fullmatch(r'/api/hassio_ingress/[A-Za-z0-9_-]+/?',raw_route)):name=None
+            elif method=='GET' and ('/assets/' in route or route.endswith(('.js','.css','.ico'))):name=None
+            if method=='GET' and raw_route.endswith('/encryption-probe'):name=None
+            if route=='/native-apply-logs' and self.headers.get('X-HA-Ops-User-Action')!='manual':name=None
+            if name is None:
+                try:return perform()
+                except Exception as error:
+                    action_logging.quiet_failure(ctx,error)
+                    try:self.send_json({'ok':False,'message':action_logging.safe_error(error)},status=500)
+                    except Exception:pass
+                    return
+            with action_logging.scope(ctx,name) as action:
+                try:
+                    action.progress('authority_validation')
+                    return perform()
+                except Exception as error:
+                    message=action_logging.safe_error(error)
+                    try:self.send_json({'ok':False,'message':message},status=500)
+                    except Exception:pass
+                    action.result={'ok':False}
+
+        def _do_GET(self):
             import encryption_web
             if encryption_web.probe(self, ctx):
                 return
@@ -1398,7 +1555,8 @@ def create_handler(ctx):
                             payload = json.loads(message, object_pairs_hook=unique_json_fields)
                             if not isinstance(payload, dict):raise ValueError("Exact command object required")
                         except (ValueError, RecursionError) as exc:
-                            write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": str(exc)})
+                            action_logging.capture(exc)
+                            write_ws_frame(self.wfile, {"type": "result", "ok": False, "message": action_logging.safe_error(exc)})
                             continue
                         command = payload.get("command") or payload.get("type")
                         if isinstance(command, str) and command.startswith('native_'):
@@ -1447,6 +1605,9 @@ def create_handler(ctx):
             self.send_html(render_page(ctx))
 
         def do_POST(self):
+            return self._action_boundary('POST',self._do_POST)
+
+        def _do_POST(self):
             import encryption_web
             if encrypted_http_route(self.path, 'POST'):
                 with encryption_web.scope(self, ctx):
@@ -1472,7 +1633,9 @@ def create_handler(ctx):
                     value=direct_access.body(self)
                     result=read_apply_logs(ctx,value)
                     self.send_json(result,status=200 if result['ok'] else 409)
-                except (ValueError,TypeError,direct_access.Refused):self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
+                except (ValueError,TypeError,direct_access.Refused) as error:
+                    action_logging.capture_pre_effect(error)
+                    self.send_json(dict(ok=False,message='Exact bounded log request required'),status=400)
                 return
             if route in {"/__dev_harness__/cm6-review", "/__dev_harness__/cm6-scenario", "/native-review-save", "/native-review-apply"}:
                 # Fence this exact fixture route before the generic unbounded body reader.
@@ -1526,7 +1689,8 @@ def create_handler(ctx):
                             raise ValueError('Exact bounded native review envelope required')
                     result = (dispatch_command(ctx, route[1:].replace("-", "_"), body) if route.startswith("/native-") else ctx.dev_harness_handle_post(route, body))
                     self.send_json(result, status=200 if result.get('ok') else int(result.get('status', 400)))
-                except (ValueError, TypeError, UnicodeError, RecursionError, OSError):
+                except (ValueError, TypeError, UnicodeError, RecursionError, OSError) as error:
+                    action_logging.capture_pre_effect(error)
                     self.close_connection = True
                     self.send_json(dict(ok=False, message='Invalid bounded draft review request.'), status=400)
                 return
@@ -1536,7 +1700,8 @@ def create_handler(ctx):
                 try:
                     body = json.loads(raw_body.decode()) if raw_body else {}
                 except json.JSONDecodeError as exc:
-                    self.send_json({"ok": False, "message": str(exc)}, status=400)
+                    action_logging.capture_pre_effect(exc)
+                    self.send_json({"ok": False, "message": action_logging.safe_error(exc)}, status=400)
                     return
             else:
                 body = parse_qs(raw_body.decode()) if raw_body else {}
@@ -1588,7 +1753,8 @@ def create_handler(ctx):
                         payload,
                     )
                 except Exception as exc:
-                    self.send_json({"ok": False, "message": str(exc)}, status=409)
+                    action_logging.capture(exc)
+                    self.send_json({"ok": False, "message": action_logging.safe_error(exc)}, status=409)
                     return
                 if not claimed:
                     self.send_json({"ok": True, "message": _("message.duplicate_command"), "duplicate": True, "command_record": record})
@@ -1623,6 +1789,7 @@ def create_handler(ctx):
 
             if route == "/generate-key":
                 try:
+                    action_logging.progress('key_catalog')
                     public_key = ctx.generate_deploy_key()
                     ctx.write_state(
                         {
@@ -1644,24 +1811,26 @@ def create_handler(ctx):
                         )
                         return
                 except Exception as exc:
-                    ctx.log(f"Generate Deploy Key failed: {exc}")
+                    action_logging.capture(exc)
+                    ctx.log(f"Generate Deploy Key failed: {action_logging.safe_error(exc)}")
                     ctx.write_state(
                         {
                             "last_run_at": ctx.utc_now(),
                             "last_status": "error",
                             "last_action": "generate_key",
-                            "last_message": str(exc),
-                            "last_details": [str(exc)],
+                            "last_message": action_logging.safe_error(exc),
+                            "last_details": [action_logging.safe_error(exc)],
                         }
                     )
                     if self.wants_json():
-                        self.send_json({"ok": False, "message": str(exc)}, status=500)
+                        self.send_json({"ok": False, "message": action_logging.safe_error(exc)}, status=500)
                         return
                 self.send_html(render_page(ctx))
                 return
 
             if route == "/clear-display-state":
                 ctx.clear_display_state()
+                action_logging.progress('clear_display')
                 if self.wants_json():
                     self.send_json({"ok": True, "message": _("message.display_state_cleared")})
                 else:
@@ -1670,6 +1839,7 @@ def create_handler(ctx):
                 return
 
             if route == "/clear-preview":
+                action_logging.progress('selection_update')
                 direction = body.get("direction", [""])[0]
                 ok, _state, lock_acquired = reserve_mutation_slot(ctx, "clear_preview")
                 if not ok:
@@ -1743,31 +1913,35 @@ def create_handler(ctx):
                             if command_id:
                                 ctx.update_command(command_id, "running")
                             try:
-                                ctx.run_docker_build_cache_prune_job(operation_id, lock_acquired=True)
+                                outcome=ctx.run_docker_build_cache_prune_job(operation_id, lock_acquired=True)
                                 final_state = ctx.read_state()
                                 if command_id:
                                     ctx.update_command(command_id, "terminal", {
-                                        "ok": final_state.get("last_status") == "success",
+                                        "ok": outcome is not False and final_state.get("last_status") == "success",
                                         "message": final_state.get("last_message", ""),
                                     })
+                                return {"ok":outcome is not False and final_state.get("last_status")=="success"}
                             except BaseException as exc:
+                                action_logging.capture(exc)
                                 if command_id:
-                                    ctx.update_command(command_id, "terminal", {"ok": False, "message": str(exc)})
+                                    ctx.update_command(command_id, "terminal", {"ok": False, "message": action_logging.safe_error(exc)})
                                 raise
                         start_background(run_claimed_prune)
                         self.command_scheduled = True
                         transferred = True
                     except Exception as exc:
+                        action_logging.capture(exc)
                         ctx.transition_docker_prune_fence(
                             operation_id,
                             {"accepted"},
                             "resolution_required",
-                            {"context": _("message.docker_prune_thread_failed"), "error": str(exc)[:2000]},
+                            {"context": _("message.docker_prune_thread_failed"), "error": action_logging.safe_error(exc)[:2000]},
                         )
                         raise
                 except Exception as exc:
+                    action_logging.capture(exc)
                     if self.wants_json():
-                        self.send_json({"ok": False, "message": str(exc)}, status=500)
+                        self.send_json({"ok": False, "message": action_logging.safe_error(exc)}, status=500)
                     else:
                         self.send_html(render_page(ctx), status=500)
                     return

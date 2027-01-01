@@ -1,4 +1,6 @@
 
+import action_logging
+
 import secrets
 
 import backups
@@ -9,7 +11,7 @@ import state as state_store
 
 
 def _(key, **values):
-    return i18n.t(key, **values)
+    return action_logging.translated(key,i18n.t(key, **values))
 
 
 def enter_run_lock(ctx, action, lock_acquired=False):
@@ -26,12 +28,14 @@ def enter_run_lock(ctx, action, lock_acquired=False):
                 "last_message": _("error.running_action"),
             }
         )
+        action_logging.refuse('operation_changed',pre_effect=True)
         return False
     # This guard is intentionally here, after both normal and pre-reserved
     # lock acquisition paths converge.  A web caller cannot bypass it by
     # passing lock_acquired=True.
     if not recovery_action_allowed(ctx.read_state(), action):
         ctx.run_lock.release()
+        action_logging.refuse('operation_changed',pre_effect=True)
         return False
     state = ctx.read_state()
     if not state_store.cleanup_action_allowed(state, action):
@@ -45,6 +49,7 @@ def enter_run_lock(ctx, action, lock_acquired=False):
             }
         )
         ctx.run_lock.release()
+        action_logging.refuse('operation_changed',pre_effect=True)
         return False
     return True
 
@@ -128,6 +133,7 @@ def write_pending_deleted_devices(ctx, action, details=None, targets=None):
 
 
 def refresh_deleted_devices_preview_updates(ctx):
+    action_logging.progress('registry_read')
     preview = ctx.build_deleted_devices_preview()
     return {
         "last_deleted_devices_preview": preview["summary"],
@@ -163,6 +169,7 @@ def run_disk_usage_job(ctx, lock_acquired=False):
     )
 
     try:
+        action_logging.progress('filesystem_usage')
         details.extend(ctx.build_disk_usage_summary())
         write_state(
             {
@@ -175,13 +182,14 @@ def run_disk_usage_job(ctx, lock_acquired=False):
         )
         return True
     except Exception as exc:
-        details.append(str(exc))
+        action_logging.capture(exc)
+        details.append(action_logging.safe_error(exc))
         write_state(
             {
                 "last_run_at": utc_now(),
                 "last_status": "error",
                 "last_action": "disk_usage",
-                "last_message": str(exc),
+                "last_message": action_logging.safe_error(exc),
                 "last_details": details,
             }
         )
@@ -210,6 +218,7 @@ def run_docker_build_cache_prune_job(operation_id, ctx, lock_acquired=False):
             {"context": _("message.docker_prune_dispatching")},
         ) is None:
             return False
+        action_logging.progress('docker_prune')
         result = ctx.prune_docker_build_cache()
         reclaimed = result["space_reclaimed"]
         message = (
@@ -231,12 +240,13 @@ def run_docker_build_cache_prune_job(operation_id, ctx, lock_acquired=False):
             raise RuntimeError(_("message.docker_prune_terminal_write_failed"))
         return True
     except Exception as exc:
+        action_logging.capture(exc)
         try:
             ctx.transition_docker_prune_fence(
                 operation_id,
                 state_store.DOCKER_PRUNE_ACTIVE_PHASES,
                 "resolution_required",
-                {"context": _("message.docker_prune_ambiguous"), "error": str(exc)[:2000]},
+                {"context": _("message.docker_prune_ambiguous"), "error": action_logging.safe_error(exc)[:2000]},
             )
         except Exception:
             pass
@@ -271,6 +281,7 @@ def run_deleted_devices_preview_job(ctx, lock_acquired=False, command_id=None):
         state = ctx.read_state()
         if state.get("deleted_devices_pending_confirmation"):
             raise i18n.error("error.deleted_devices_pending_before_check")
+        action_logging.progress('registry_read')
         preview = ctx.build_deleted_devices_preview()
         count = preview["count"]
         entries = deleted_entries_label(preview.get("device_count", 0), preview.get("entity_count", 0))
@@ -298,19 +309,20 @@ def run_deleted_devices_preview_job(ctx, lock_acquired=False, command_id=None):
         )
         return True
     except Exception as exc:
-        details.append(str(exc))
-        log_action(ctx, f"deleted_devices preview: failed: {exc}")
+        action_logging.capture(exc)
+        details.append(action_logging.safe_error(exc))
+        log_action(ctx, f"deleted_devices preview: failed: {action_logging.safe_error(exc)}")
         write_state(
             {
                 "last_run_at": utc_now(),
                 "last_status": "error",
                 "last_action": "deleted_devices_preview",
-                "last_message": str(exc),
+                "last_message": action_logging.safe_error(exc),
                 "last_details": details,
                 "last_deleted_devices_preview": "",
                 "last_deleted_devices_rows": [],
                 "last_deleted_devices_tree": None,
-                "last_deleted_devices_tree_error": str(exc),
+                "last_deleted_devices_tree_error": action_logging.safe_error(exc),
                 "last_deleted_devices_enrichment": None,
                 "last_deleted_devices_count": 0,
                 "last_deleted_devices_device_count": 0,
@@ -368,6 +380,7 @@ def run_retained_devices_preview_job(ctx, lock_acquired=False):
         state = ctx.read_state()
         if state.get("deleted_devices_pending_confirmation"):
             raise i18n.error("error.deleted_devices_pending_before_retained")
+        action_logging.progress('mqtt_read')
         preview = ctx.build_retained_devices_preview()
         rows = retained_device_rows(preview["candidates"])
         count = len(rows)
@@ -391,14 +404,15 @@ def run_retained_devices_preview_job(ctx, lock_acquired=False):
         )
         return True
     except Exception as exc:
-        details.append(str(exc))
-        log_action(ctx, f"retained devices preview: failed: {exc}")
+        action_logging.capture(exc)
+        details.append(action_logging.safe_error(exc))
+        log_action(ctx, f"retained devices preview: failed: {action_logging.safe_error(exc)}")
         write_state(
             {
                 "last_run_at": utc_now(),
                 "last_status": "error",
                 "last_action": "retained_devices_preview",
-                "last_message": str(exc),
+                "last_message": action_logging.safe_error(exc),
                 "last_details": details,
                 **state_store.RETAINED_DEVICES_PREVIEW_CLEAR_UPDATES,
             }
@@ -495,14 +509,15 @@ def run_retained_devices_delete_job(selected, ctx, lock_acquired=False):
         log_action(ctx, f"retained devices delete: cleared {len(cleared)} topic(s)")
         return True
     except Exception as exc:
-        details.append(str(exc))
-        log_action(ctx, f"retained devices delete: failed: {exc}")
+        action_logging.capture(exc)
+        details.append(action_logging.safe_error(exc))
+        log_action(ctx, f"retained devices delete: failed: {action_logging.safe_error(exc)}")
         write_state(
             {
                 "last_run_at": utc_now(),
                 "last_status": "error",
                 "last_action": "retained_devices_delete",
-                "last_message": str(exc),
+                "last_message": action_logging.safe_error(exc),
                 "last_details": details,
             }
         )
@@ -583,18 +598,22 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
                 ctx.add_detail(details, _("detail.deleted_devices_backup_acknowledged_once"))
             elif backup_status == "fresh":
                 backup_operation_started = True
+                action_logging.progress('backup')
                 backup_slug = ctx.ensure_fresh_system_backup(options, details)
             else:
                 raise i18n.error("error.deleted_devices_backup_unavailable")
         else:
             backup_operation_started = True
+            action_logging.progress('backup')
             backup_slug = ctx.ensure_fresh_system_backup(options, details)
         if ctx.device_registry_fingerprint() != fingerprint:
             raise i18n.error("error.deleted_devices_preview_changed", entries=entries)
         ctx.add_detail(details, _("detail.stopping_core_for_deleted_devices"))
         mutation_started = True
+        action_logging.progress('core_stop')
         ctx.core_stop()
         core_stopped = True
+        action_logging.progress('backup')
         rollback = ctx.create_deleted_devices_rollback(fingerprint, state.get("last_deleted_devices_enrichment"))
         write_state(
             {
@@ -611,6 +630,7 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
             }
         )
         ctx.add_detail(details, _("detail.saved_deleted_devices_rollback"))
+        action_logging.progress('write_live')
         result = ctx.clear_deleted_devices(fingerprint)
         registry_changed = True
         removed = result["removed"]
@@ -618,19 +638,26 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
         ctx.add_detail(details, _("detail.removed_deleted_devices", count=removed, entries=entries))
         ctx.add_detail(details, _("detail.starting_core"))
         try:
+            action_logging.progress('core_start')
             ctx.core_start()
-        except Exception:
+        except Exception as start_error:
+            action_logging.capture(start_error)
+            action_logging.progress('recovery')
             if rollback:
                 ctx.add_detail(details, _("detail.homeassistant_core_failed_reverting_deleted_devices"))
                 try:
+                    action_logging.progress('recovery')
                     ctx.restore_deleted_devices_rollback(rollback["path"])
                     restored_preview = refresh_deleted_devices_preview_updates(ctx)
-                except Exception:
+                except Exception as recovery_error:
+                    action_logging.capture(recovery_error)
                     rollback_restore_failed = True
                     raise
                 try:
+                    action_logging.progress('core_start')
                     ctx.core_start()
-                except Exception:
+                except Exception as recovery_error:
+                    action_logging.capture(recovery_error)
                     # The snapshot is still needed until a later Revert can
                     # complete a fully quiesced recovery.
                     rollback_restore_failed = True
@@ -638,6 +665,7 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
                 core_stopped = False
                 if rollback.get("format") == "manifest_v1":
                     ctx.set_deleted_devices_rollback_phase(rollback["path"], "reverted")
+                action_logging.progress('finalize_controls')
                 ctx.discard_deleted_devices_rollback(rollback["path"])
                 details.append(_("detail.reverted_deleted_devices_after_core_failure"))
                 registry_changed = False
@@ -652,7 +680,8 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
         try:
             pending_tree = ctx.deleted_devices_pending_tree(rollback["path"])
         except Exception as tree_exc:
-            pending_tree_error = str(tree_exc)
+            action_logging.capture(tree_exc,fatal=False)
+            pending_tree_error = action_logging.safe_error(tree_exc,fatal=False)
 
         write_state(
             {
@@ -690,6 +719,7 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
         )
         return True
     except Exception as exc:
+        action_logging.capture(exc)
         ctx.deleted_devices_safe_failure = not mutation_started and (
             not backup_operation_started or not ctx.option_bool(options, "create_ha_backup", True)
         )
@@ -699,25 +729,29 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
                 "fingerprint": fingerprint,
                 "generated_at": state.get("last_deleted_devices_generated_at"),
                 "policy_identity": backups.policy_identity(options, ctx.option_bool),
-                "message": str(exc),
+                "message": action_logging.safe_error(exc),
             }
             if isinstance(exc, backups.FreshBackupRequired) and not approval and not core_stopped
             else None
         )
         rollback_restore_failed = rollback_restore_failed or bool(getattr(exc, "manual_recovery", False))
-        details.append(str(exc))
-        log_action(ctx, f"deleted_devices delete: failed: {exc}")
+        details.append(action_logging.safe_error(exc))
+        log_action(ctx, f"deleted_devices delete: failed: {action_logging.safe_error(exc)}")
         if core_stopped:
             try:
+                action_logging.progress('core_start')
                 ctx.core_start()
                 details.append(_("detail.started_core_after_deletion_failure"))
             except Exception as start_exc:
-                details.append(_("detail.failed_start_core_after_deletion_failure", error=start_exc))
+                action_logging.capture(start_exc)
+                details.append(_("detail.failed_start_core_after_deletion_failure", error=action_logging.safe_error(start_exc)))
         if rollback and not registry_changed and not restored_preview and not rollback_restore_failed:
             try:
+                action_logging.progress('finalize_controls')
                 ctx.discard_deleted_devices_rollback(rollback["path"])
             except Exception as rollback_exc:
-                details.append(_("detail.failed_discard_deleted_devices_rollback", error=rollback_exc))
+                action_logging.capture(rollback_exc)
+                details.append(_("detail.failed_discard_deleted_devices_rollback", error=action_logging.safe_error(rollback_exc)))
         write_state(
             {
                 "deleted_devices_backup_refusal": backup_refusal,
@@ -727,7 +761,7 @@ def run_deleted_devices_delete_job(ctx, approval=None, lock_acquired=False):
                 "last_message": (
                     _("message.deleted_devices_cleanup_manual_recovery")
                     if rollback_restore_failed
-                    else str(exc)
+                    else action_logging.safe_error(exc)
                 ),
                 "last_details": details,
                 "last_backup_slug": backup_slug,
@@ -864,6 +898,7 @@ def run_deleted_devices_confirm_job(ctx, lock_acquired=False):
             # This must succeed before state cleanup or artifact removal. A
             # failed durable terminal write leaves the pending source intact.
             ctx.set_deleted_devices_rollback_phase(rollback_path, "confirmed")
+        action_logging.progress('finalize_controls')
         ctx.discard_deleted_devices_rollback(rollback_path)
         log_action(ctx, "deleted_devices confirm: confirmed and discarded rollback")
         details.append(_("detail.save_deleted_registry_cleanup"))
@@ -889,9 +924,10 @@ def run_deleted_devices_confirm_job(ctx, lock_acquired=False):
         )
         return True
     except Exception as exc:
-        message = i18n.user_message(exc)
+        action_logging.capture(exc)
+        message = action_logging.safe_error(exc)
         details.append(message)
-        log_action(ctx, f"deleted_devices confirm: failed: {exc}")
+        log_action(ctx, f"deleted_devices confirm: failed: {action_logging.safe_error(exc)}")
         write_state(
             {
                 "last_run_at": utc_now(),
@@ -955,6 +991,7 @@ def run_deleted_devices_revert_job(ctx, lock_acquired=False):
         if terminal_phase:
             if terminal_phase != registry_cleanup.ROLLBACK_PHASE_REVERTED:
                 raise i18n.error("error.deleted_devices_already_confirmed", entries=entries)
+            action_logging.progress('finalize_controls')
             ctx.discard_deleted_devices_rollback(rollback_path)
             preview_updates = refresh_deleted_devices_preview_updates(ctx)
             write_state(
@@ -979,6 +1016,7 @@ def run_deleted_devices_revert_job(ctx, lock_acquired=False):
             )
             return True
 
+        action_logging.progress('backup')
         backup_slug = ctx.ensure_fresh_system_backup(options, details)
         # A process loss after this point must be recovered as a quiesced
         # rollback, even if Core has already restarted by the next App start.
@@ -987,8 +1025,10 @@ def run_deleted_devices_revert_job(ctx, lock_acquired=False):
             ctx.set_deleted_devices_rollback_phase(rollback_path, "restore_required")
         recovery_armed = True
         ctx.add_detail(details, _("detail.stopping_core_for_deleted_devices_restore"))
+        action_logging.progress('core_stop')
         ctx.core_stop()
         core_stopped = True
+        action_logging.progress('recovery')
         result = ctx.restore_deleted_devices_rollback(rollback_path)
         restore_applied = True
         ctx.add_detail(details, _("detail.restored_deleted_devices", count=result.get("restored", 0), entries=entries))
@@ -997,14 +1037,17 @@ def run_deleted_devices_revert_job(ctx, lock_acquired=False):
         ctx.add_detail(details, _("detail.preserved_other_registry_changes"))
         ctx.add_detail(details, _("detail.starting_core"))
         try:
+            action_logging.progress('core_start')
             ctx.core_start()
-        except Exception:
+        except Exception as start_error:
+            action_logging.capture(start_error)
             core_start_failed_after_restore = True
             raise
         core_stopped = False
         preview_updates = refresh_deleted_devices_preview_updates(ctx)
         if registry_cleanup.rollback_manifest_is_v1(rollback_path):
             ctx.set_deleted_devices_rollback_phase(rollback_path, "reverted")
+        action_logging.progress('finalize_controls')
         ctx.discard_deleted_devices_rollback(rollback_path)
         log_action(ctx, "deleted_devices revert: restored deleted_devices and restarted Core")
 
@@ -1031,20 +1074,23 @@ def run_deleted_devices_revert_job(ctx, lock_acquired=False):
         )
         return True
     except Exception as exc:
-        details.append(str(exc))
-        log_action(ctx, f"deleted_devices revert: failed: {exc}")
+        action_logging.capture(exc)
+        details.append(action_logging.safe_error(exc))
+        log_action(ctx, f"deleted_devices revert: failed: {action_logging.safe_error(exc)}")
         if core_stopped:
             try:
+                action_logging.progress('core_start')
                 ctx.core_start()
                 details.append(_("detail.started_core_after_revert_failure"))
             except Exception as start_exc:
-                details.append(_("detail.failed_start_core_after_revert_failure", error=start_exc))
+                action_logging.capture(start_exc)
+                details.append(_("detail.failed_start_core_after_revert_failure", error=action_logging.safe_error(start_exc)))
         write_state(
             {
                 "last_run_at": utc_now(),
                 "last_status": "error",
                 "last_action": "deleted_devices_revert",
-                "last_message": str(exc),
+                "last_message": action_logging.safe_error(exc),
                 "last_details": details,
                 "last_backup_slug": backup_slug,
                 **(

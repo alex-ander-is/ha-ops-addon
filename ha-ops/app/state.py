@@ -1,4 +1,5 @@
 import json
+from collections import OrderedDict
 import os
 import hashlib
 import re
@@ -756,6 +757,7 @@ class OperationStore:
         self._readiness_generation = self._persisted_generation()
         self._change_sequence = 0
         self._blocked_message = ""
+        self._diagnostic_paths=OrderedDict()
 
     def _persisted_generation(self):
         try:
@@ -998,6 +1000,75 @@ class OperationStore:
             self._change_sequence += 1
             self._condition.notify_all()
             return current
+
+    def remember_diagnostic_path(self,command_id,generation,payload_hash,path):
+        """Runtime-only witness from actual accepted inputs; never authority."""
+        from selection_diagnostics import safe_path
+        if (type(command_id) is not str or type(generation) is not int or type(payload_hash) is not str
+                or not re.fullmatch(r'[0-9a-f]{64}',payload_hash) or safe_path(path)!=path or not path):return
+        with self._condition:
+            record=(read_state(self.path,hydrate_diffs=False).get('command_records') or {}).get(command_id)
+            if not isinstance(record,dict) or record.get('generation')!=generation or record.get('payload_sha256')!=payload_hash:return
+            key=(command_id,generation,payload_hash,path)
+            self._diagnostic_paths[key]=True;self._diagnostic_paths.move_to_end(key)
+            while len(self._diagnostic_paths)>128:self._diagnostic_paths.popitem(last=False)
+
+    def diagnostic_path_matches(self,command_id,record,path):
+        if (type(record) is not dict or record.get('command_id')!=command_id
+                or type(record.get('generation')) is not int or type(record.get('payload_sha256')) is not str
+                or not re.fullmatch(r'[0-9a-f]{64}',record['payload_sha256'])):return False
+        key=(command_id,record['generation'],record['payload_sha256'],path)
+        try:
+            with self._condition:return key in self._diagnostic_paths
+        except (TypeError,AttributeError):return False
+
+    def append_action_event(self,event):
+        """Atomically append bounded display history without replacing owner state."""
+        from action_logging import validate_event,safe_counter
+        safe=validate_event(event)
+        if safe is None:return None
+        with self._condition:
+            current=read_state(self.path,hydrate_diffs=False)
+            prior=current.get('action_events')
+            history=[]
+            for row in prior[-256:] if isinstance(prior,list) else []:
+                try:checked=validate_event(row)
+                except Exception:checked=None
+                if checked is not None:history.append(checked)
+            if any(row.get('event_id')==safe['event_id'] for row in history if isinstance(row,dict)):return None
+            sequence=safe_counter(current.get('action_event_sequence'))+1
+            safe=dict(safe,sequence=sequence);history.append(safe)
+            evicted=safe_counter(current.get('action_events_evicted'))
+            while len(history)>256 or len(json.dumps(history).encode())>262144:
+                history.pop(0);evicted+=1
+            current.update(action_events=history,action_event_sequence=sequence,action_events_evicted=evicted)
+            current['state_revision']=int(current.get('state_revision') or 0)+1
+            _replace_state(self.path,current)
+            self._change_sequence+=1;self._condition.notify_all()
+            return safe
+
+    def note_action_sink_drop(self):
+        with self._condition:
+            current=read_state(self.path,hydrate_diffs=False)
+            from action_logging import safe_counter
+            current['action_stdout_dropped']=safe_counter(current.get('action_stdout_dropped'))+1
+            current['state_revision']=int(current.get('state_revision') or 0)+1
+            _replace_state(self.path,current);self._change_sequence+=1;self._condition.notify_all()
+
+    def clear_action_display(self,previous_report=None):
+        from action_logging import safe_counter
+        with self._condition:
+            current=read_state(self.path,hydrate_diffs=False)
+            reports=current.get('action_plain_cleared')
+            reports=[value for value in reports[-256:] if type(value) is str and re.fullmatch(r'[0-9a-f]{64}',value)] if type(reports) is list else []
+            if type(previous_report) is str and re.fullmatch(r'[0-9a-f]{64}',previous_report):reports=[value for value in reports if value!=previous_report]+[previous_report]
+            if current.get('last_message') or current.get('last_details'):
+                identity=plain_report_identity(current)
+                reports=[value for value in reports if value!=identity]+[identity]
+            current['action_plain_cleared']=reports[-256:]
+            current.update(action_events=[],action_events_evicted=0,action_stdout_dropped=0,action_display_epoch=safe_counter(current.get('action_display_epoch'))+1)
+            current['state_revision']=int(current.get('state_revision') or 0)+1
+            _replace_state(self.path,current);self._change_sequence+=1;self._condition.notify_all()
 
     def claim_command(self, command_id, command, generation, payload, validate=None, immediate=False):
         """Durably claim one browser mutation before any work is scheduled."""
@@ -1351,3 +1422,9 @@ def repair_startup_state(path, now, addon_version=None, preserve_save_retry=Fals
         }
     )
     return write_state(path, current)
+
+
+def plain_report_identity(value):
+    """Bounded display identity, not authentication or a security witness."""
+    fields={key:value.get(key) for key in ('last_action','last_run_at','last_status','last_message','last_details')}
+    return hashlib.sha256(json.dumps(fields,sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()).hexdigest()

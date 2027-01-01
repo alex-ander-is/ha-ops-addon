@@ -1,4 +1,5 @@
 """Bounded native Git orchestration for the local display-only pilot."""
+import action_logging
 from dataclasses import asdict
 from contextlib import contextmanager
 import hashlib
@@ -87,17 +88,17 @@ class NativeWorkflow:
                 try:
                     info = os.fstat(leaf)
                     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                        raise GitFailure('Bounded regular file required')
+                        raise GitFailure('Bounded regular file required', diagnostic_code='file_kind')
                     raw=bytearray()
                     while len(raw)<=limit:
                         part=os.read(leaf,min(65536,limit+1-len(raw)))
                         if not part:break
                         raw.extend(part)
                     if len(raw) > limit:
-                        raise GitFailure('File limit exceeded')
+                        raise GitFailure('File limit exceeded', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'file_bytes','limit':limit})
                     fields=lambda value:(value.st_dev,value.st_ino,value.st_mode,value.st_size,value.st_mtime_ns,value.st_ctime_ns,value.st_uid,value.st_gid,value.st_nlink)
                     if fields(info)!=fields(os.fstat(leaf)) or fields(info)!=fields(os.stat(name,dir_fd=fd,follow_symlinks=False)):
-                        raise GitFailure('Native input changed during bounded read')
+                        raise GitFailure('Native input changed during bounded read', diagnostic_code='input_changed')
                     return bytes(raw)
                 finally:
                     os.close(leaf)
@@ -119,13 +120,13 @@ class NativeWorkflow:
                 raise ValueError()
             return value
         except (ValueError, TypeError):
-            raise GitFailure('Invalid native preparation state; inspect it before retrying')
+            raise GitFailure('Invalid native preparation state; inspect it before retrying', diagnostic_code='prepared_missing')
 
     def snapshot(self, options=None):
         try:
             selection = self.scope.load()
         except Exception as error:
-            return dict(confirmed=False, prepared=False, source=None, selection=None, error=str(error))
+            return dict(confirmed=False, prepared=False, source=None, selection=None, error=action_logging.safe_error(error,fatal=False))
         result = dict(confirmed=(self.data / 'selection.json').is_file(),
                       selection=json.loads(selection.encode()), exact_file_selection=True, selection_proposal=True, credential_plaintext_available=not bool(refusal(b'homeassistant/.storage/core.config_entries')), source=None, prepared=False, error='')
         try:
@@ -145,7 +146,7 @@ class NativeWorkflow:
                 result['encryption_enabled'] = True
             if not prepared and self.setup_error:result['error']=self.setup_error
         except Exception as error:
-            result['error'] = str(error)
+            result['error'] = action_logging.safe_error(error,fatal=False)
         return result
 
     def folders(self, path=None):
@@ -298,7 +299,7 @@ class NativeWorkflow:
                     failure_code = 'policy_unreadable'
                     observed = _observe(self.git.root, raw)
                     if not observed[1]:
-                        if path not in source_entries: answer[path] = result('kind')
+                        if path not in source_entries: answer[path] = dict(result('kind'),diagnostic_code='file_missing')
                         continue
                     parts, code = raw.split(b'/')[:-1], ''
                     for length in range(len(parts) + 1):
@@ -379,7 +380,7 @@ class NativeWorkflow:
     def require_encryption_eligible(self, source, paths, tree=None, *, selection=None):
         from native_encryption import EncryptionEligibilityFailure, EncryptionFailure
         selection=self.scope.load() if selection is None else selection
-        if any(not selection.selected(path) for path in paths): raise EncryptionFailure('Confirm Track selection before enabling encryption')
+        if any(not selection.selected(path) for path in paths): raise EncryptionFailure('Confirm Track selection before enabling encryption', diagnostic_code='subset_invalid')
         values = self.encryption_eligibility(source, paths, tree)
         for path in paths:
             if not values[path]['encryption_eligible']:
@@ -607,12 +608,15 @@ class NativeWorkflow:
                 raise GitFailure(STALE_PREVIEW)
 
     def confirm(self, payload):
+        from action_logging import progress
+        progress('scope_validation')
         self.save.clear_review()
         self.apply.clear_review()
         if set(payload) not in ({'include','exclude'},{'include','exclude','file_include','file_exclude'}):
             raise ValueError('Only include and exclude folder lists are accepted')
         selection = Selection(payload['include'],payload['exclude'],payload.get('file_include',()),payload.get('file_exclude',()))
         self.validate_selection(selection)
+        progress('selection_update')
         self.scope.confirm(selection)
         self.encryption.plaintext_ack.clear()
         for pending in self.encryption.pending.values():
@@ -652,10 +656,10 @@ class NativeWorkflow:
         additions=[path for path in selection.file_include if not self.scope.load().selected(path)]
         if additions:
             prepared=self._prepared()
-            if not prepared: raise GitFailure('Refresh Git Source first')
+            if not prepared: raise GitFailure('Refresh Git Source first', diagnostic_code='scope_invalid')
             values=self.encryption_eligibility(prepared['source'],additions)
             for path,state in values.items():
-                if not state['encryption_eligible']: raise GitFailure(path+': '+state['encryption_reason'])
+                if not state['encryption_eligible']: raise GitFailure(path+': '+state['encryption_reason'], diagnostic_code='scope_invalid')
         return selection
 
     def _tree(self, source):
@@ -681,10 +685,10 @@ class NativeWorkflow:
             header, sep, path = row.partition(b'\t')
             fields = header.split(b' ')
             if not sep or len(fields) != 4 or fields[0] != (b'S' if path in skip else b'H') or fields[3] != b'0':
-                raise GitFailure('Unknown or conflicted native index; Refresh refused')
+                raise GitFailure('Unknown or conflicted native index; Refresh refused', diagnostic_code='index_changed')
             seen[path] = (fields[1], fields[2])
         if seen != expected or not skip <= set(expected) or any(p.rsplit(b'/', 1)[-1] != b'.gitignore' for p in skip):
-            raise GitFailure('Native index contains staged or unknown entries; Refresh refused')
+            raise GitFailure('Native index contains staged or unknown entries; Refresh refused', diagnostic_code='index_changed')
 
     def _preparation_skips(self, tree):
         skips = []
@@ -706,6 +710,8 @@ class NativeWorkflow:
         return skips
 
     def prepare(self, options, freshness=None, allow_unprepared_index=False):
+        from action_logging import progress
+        progress('source_validation')
         if allow_unprepared_index and freshness is None:raise GitFailure("Trusted startup freshness required")
         guard=freshness or (lambda:None)
         self.prepared_authority=None
@@ -718,6 +724,7 @@ class NativeWorkflow:
         if is_ssh:
             validate_ssh_remote(remote)
         self.git._branch(branch)
+        progress('bind_repository')
         self.git.initialize()
         index_before=self._index_snapshot()
         prepared_before=self._read_file(self.data,b'prepared.json',missing=True)
@@ -743,6 +750,7 @@ class NativeWorkflow:
             if self._index_snapshot()!=index or self._read_file(self.data,b'prepared.json',missing=True)!=prepared_before:
                 raise GitFailure('Native preparation inputs changed; preserve unknown staging')
         inputs_unchanged(index_before)
+        progress('fetch_source')
         if is_ssh:
             if self.auth is None:
                 raise GitFailure('Configured native SSH identity required')
@@ -760,6 +768,7 @@ class NativeWorkflow:
         skips = self._preparation_skips(tree)
         guard()
         inputs_unchanged(index_before)
+        progress('prepare_index')
         self.git._raw(('read-tree', source))
         guard()
         own_index=self._index_snapshot()
@@ -800,7 +809,7 @@ class NativeWorkflow:
     def _check_configuration(self, prepared, options):
         if options is not None and (prepared['remote'] != (self.local_remote or options.get('repo_url', ''))
                                     or prepared['branch'] != str(options.get('repo_branch') or 'main')):
-            raise GitFailure('Configured Git source changed; Refresh Git Source required')
+            raise GitFailure('Configured Git source changed; Refresh Git Source required', diagnostic_code='route_changed')
 
     def _parent_observation(self, path):
         try:
@@ -845,7 +854,7 @@ class NativeWorkflow:
                     if _observe(self.git.root, path)[1]:
                         candidates.append(os.fsdecode(path))
                 except (OSError, GitFailure) as error:
-                    issues.append(CandidateIssue(os.fsdecode(path), str(error)))
+                    issues.append(CandidateIssue(os.fsdecode(path), action_logging.safe_error(error,fatal=False)))
             inventory = LiveCandidates(tuple(candidates), tuple(issues))
         issues = [asdict(issue) for issue in inventory.issues]
         tracked, blocked = set(), []
@@ -902,7 +911,7 @@ class NativeWorkflow:
                     policies.append(dict(path=path.decode(), source=source if path in tree else None, status=status))
             except (OSError, GitFailure) as error:
                 policies.append(dict(path=path.decode(), source=source if path in tree else None,
-                                     status='unavailable', reason=str(error)))
+                                     status='unavailable', reason=action_logging.safe_error(error,fatal=False)))
         exclude_before = self._read_file(self.git.git_dir, b'info/exclude', missing=True)
         if exclude_before:
             policies.append(dict(path='info/exclude', source=None, status='native metadata policy'))
@@ -936,7 +945,7 @@ class NativeWorkflow:
                 before[path] = observed
                 exact.append(path)
             except (OSError, InvalidPath, UnicodeError, GitFailure) as error:
-                blocked.append(dict(path=os.fsdecode(path), reason=str(error)))
+                blocked.append(dict(path=os.fsdecode(path), reason=action_logging.safe_error(error,fatal=False)))
         manifest = Manifest.parse(self.git._raw(('show', source + ':.ha-ops/permissions.json'))) if b'.ha-ops/permissions.json' in tree else None
         historical = {entry.path: entry for entry in manifest.entries} if manifest else {}
         existing = [path for path in exact if before[path][1]]

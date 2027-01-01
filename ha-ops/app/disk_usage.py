@@ -1,3 +1,5 @@
+
+import action_logging
 import http.client
 import inspect
 import json
@@ -13,7 +15,7 @@ import i18n
 
 
 def _(key, **values):
-    return i18n.t(key, **values)
+    return action_logging.translated(key,i18n.t(key, **values))
 
 
 def format_size(size):
@@ -227,6 +229,7 @@ def _path_summary(
 
 
 def _filesystem_rows(paths, run_command, timeout):
+    action_logging.progress('filesystem_usage')
     if not paths:
         return [], _("detail.disk_usage_no_mapped_paths")
     output, error = _command_lines(run_command, ["df", "-B1", "-P", *[str(path) for path in paths]], timeout)
@@ -368,9 +371,14 @@ def _call_with_timeout(func, args=(), kwargs=None, timeout=OPTIONAL_COMMAND_TIME
         try:
             result_queue.put((True, func(*args, **kwargs)))
         except Exception as exc:
+            action_logging.capture(exc,fatal=False)
             result_queue.put((False, exc))
 
-    thread = threading.Thread(target=target, daemon=True)
+    thread_context=action_logging.copy_context()
+    def isolated_target():
+        from native_encryption import detached_request_authority
+        with detached_request_authority():return target()
+    thread = threading.Thread(target=lambda:thread_context.run(isolated_target), daemon=True)
     thread.start()
     thread.join(timeout)
     if thread.is_alive():
@@ -397,6 +405,7 @@ def _run_command_with_timeout(run_command, command, timeout):
             return run_command(command, timeout=timeout)
         return _call_with_timeout(run_command, (command,), timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        action_logging.capture(exc,fatal=False)
         raise TimeoutError(_("detail.disk_usage_section_timed_out", seconds=timeout)) from exc
 
 
@@ -406,6 +415,7 @@ def _call_supervisor_with_timeout(call_supervisor, method, path, timeout):
             return call_supervisor(method, path, timeout=timeout)
         return _call_with_timeout(call_supervisor, (method, path), timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        action_logging.capture(exc,fatal=False)
         raise TimeoutError(_("detail.disk_usage_section_timed_out", seconds=timeout)) from exc
 
 
@@ -415,21 +425,23 @@ def _command_lines(run_command, command, timeout=OPTIONAL_COMMAND_TIMEOUT_SECOND
     try:
         result = _run_command_with_timeout(run_command, command, timeout)
     except Exception as exc:
-        return None, str(exc)
-    output = "\n".join(part for part in (getattr(result, "stdout", ""), getattr(result, "stderr", "")) if part)
-    lines = [line.rstrip() for line in output.splitlines() if line.strip()]
-    if getattr(result, "returncode", 1) == 0:
-        return lines, None
-    return None, lines[0] if lines else _("detail.disk_usage_command_failed")
+        action_logging.capture(exc,fatal=False)
+        return None, action_logging.safe_error(exc,fatal=False)
+    if getattr(result, "returncode", 1) != 0:
+        return None, action_logging.component_returncode(getattr(result,'returncode',None))
+    output = getattr(result, "stdout", "")
+    return [line.rstrip() for line in output.splitlines() if line.strip()], None
 
 
 def _host_info_lines(call_supervisor, timeout=OPTIONAL_COMMAND_TIMEOUT_SECONDS):
+    action_logging.progress('supervisor_usage')
     if call_supervisor is None:
         return None, _("detail.disk_usage_supervisor_unavailable")
     try:
         payload = _call_supervisor_with_timeout(call_supervisor, "GET", "/host/info", timeout)
     except Exception as exc:
-        return None, str(exc)
+        action_logging.capture(exc,fatal=False)
+        return None, action_logging.safe_error(exc,fatal=False)
     data = payload.get("data", payload) if isinstance(payload, dict) else {}
     if not isinstance(data, dict):
         return None, _("detail.disk_usage_supervisor_unavailable")
@@ -457,7 +469,8 @@ def _docker_system_df(socket_path, timeout=5):
     try:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return None, str(exc)
+        action_logging.capture(exc,fatal=False)
+        return None, action_logging.safe_error(exc,fatal=False)
     return payload, None
 
 
@@ -469,6 +482,7 @@ def _docker_ref(image):
 
 
 def _docker_usage_lines(socket_path, docker_system_df=None, timeout=OPTIONAL_COMMAND_TIMEOUT_SECONDS):
+    action_logging.progress('docker_usage')
     if docker_system_df is None:
         try:
             if _supports_timeout_argument(_docker_system_df):
@@ -476,7 +490,8 @@ def _docker_usage_lines(socket_path, docker_system_df=None, timeout=OPTIONAL_COM
             else:
                 payload, error = _call_with_timeout(_docker_system_df, (socket_path,), timeout=timeout)
         except Exception as exc:
-            payload, error = None, str(exc)
+            action_logging.capture(exc,fatal=False)
+            payload, error = None, action_logging.safe_error(exc,fatal=False)
     else:
         try:
             result = _call_with_timeout(docker_system_df, timeout=timeout)
@@ -486,7 +501,8 @@ def _docker_usage_lines(socket_path, docker_system_df=None, timeout=OPTIONAL_COM
                 payload, cache_usage = result, None
             error = None
         except Exception as exc:
-            payload, error = None, str(exc)
+            action_logging.capture(exc,fatal=False)
+            payload, error = None, action_logging.safe_error(exc,fatal=False)
     if payload is None:
         return None, error
     try:
@@ -553,7 +569,8 @@ def _docker_usage_lines(socket_path, docker_system_df=None, timeout=OPTIONAL_COM
             ))
         return lines, None
     except Exception as exc:
-        return None, str(exc)
+        action_logging.capture(exc,fatal=False)
+        return None, action_logging.safe_error(exc,fatal=False)
 
 
 def build_disk_usage_summary(

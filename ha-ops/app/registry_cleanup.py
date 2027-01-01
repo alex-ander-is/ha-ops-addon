@@ -1,3 +1,5 @@
+
+import action_logging
 import hashlib
 import difflib
 import json
@@ -10,7 +12,7 @@ import i18n
 
 
 def _(key, **values):
-    return i18n.t(key, **values)
+    return action_logging.translated(key,i18n.t(key, **values))
 
 
 def device_registry_path(config_dir):
@@ -49,6 +51,7 @@ def fingerprint_json(value):
 
 
 def read_device_registry(config_dir):
+    action_logging.progress('registry_read')
     path = device_registry_path(config_dir)
     if not path.exists():
         raise RuntimeError(f"Home Assistant device registry not found: {path}")
@@ -181,6 +184,7 @@ def stale_mqtt_discovery_candidates(config_dir, retained_topics=None):
 
 
 def build_stale_mqtt_discovery_preview(config_dir, retained_topics=None):
+    action_logging.progress('mqtt_classify')
     preview = stale_mqtt_discovery_candidates(config_dir, retained_topics)
     lines = [_("preview.retained_title", count=preview["count"])]
     lines.append(_("preview.retained_description"))
@@ -230,6 +234,7 @@ def mosquitto_command(base, mqtt_config, args):
 
 
 def list_retained_discovery_topics(run_command, mqtt_config, timeout_seconds=8):
+    action_logging.progress('mqtt_connect')
     command = [
         "timeout",
         str(int(timeout_seconds)),
@@ -248,6 +253,7 @@ def list_retained_discovery_topics(run_command, mqtt_config, timeout_seconds=8):
 
 
 def publish_empty_retained_topic(run_command, topic, mqtt_config):
+    action_logging.progress('mqtt_delete')
     command = [
         "mosquitto_pub",
     ]
@@ -454,6 +460,7 @@ def _parse_registry_text(registry_name, text):
 
 
 def registry_collection(data, registry_name, collection_name):
+    action_logging.progress('registry_validate')
     if not isinstance(data, dict):
         raise i18n.error("error.registry_json_must_be_object", registry=registry_name)
     registry_data = data.get("data")
@@ -496,6 +503,7 @@ def _registry_text(path, max_bytes=None):
 
 
 def read_validated_device_registry(config_dir, max_bytes=None):
+    action_logging.progress('registry_read')
     path = device_registry_path(config_dir)
     if not path.exists():
         raise RuntimeError(f"Home Assistant device registry not found: {path}")
@@ -507,6 +515,7 @@ def read_validated_device_registry(config_dir, max_bytes=None):
 
 
 def read_validated_entity_registry(config_dir, max_bytes=None):
+    action_logging.progress('registry_read')
     path = entity_registry_path(config_dir)
     if not path.exists():
         return path, None, None
@@ -533,6 +542,7 @@ def registry_fingerprint(device_text, entity_text):
 
 
 def create_deleted_devices_rollback(config_dir, work_dir, expected_fingerprint, enrichment=None):
+    action_logging.progress('backup')
     path, text, _data = read_validated_device_registry(config_dir)
     _entity_path, entity_text, _entity_data = read_validated_entity_registry(config_dir)
     current_fingerprint = registry_fingerprint(text, entity_text)
@@ -746,6 +756,7 @@ def build_deleted_devices_pending_tree(config_dir, rollback_file):
 
 
 def restore_deleted_devices_rollback(config_dir, rollback_file):
+    action_logging.progress('recovery')
     source = Path(rollback_file)
     if source.name == ROLLBACK_MANIFEST_NAME:
         manifest, payloads = load_rollback_manifest(source)
@@ -1708,6 +1719,7 @@ def sanitize_deleted_devices_enrichment(enrichment):
 
 
 def build_deleted_devices_preview(config_dir, history_context=None, current_zigbee2mqtt_slug=None):
+    action_logging.progress('registry_diff')
     _path, text, data = read_validated_device_registry(config_dir)
     _entity_path, entity_text, entity_data = read_validated_entity_registry(config_dir)
     _area_path, _area_text, area_data = read_validated_area_registry(config_dir)
@@ -1790,6 +1802,7 @@ def proposed_deleted_devices_diff(config_dir, expected_fingerprint):
 
 
 def clear_deleted_devices(config_dir, expected_fingerprint):
+    action_logging.progress('write_live')
     path, text, data = read_validated_device_registry(config_dir)
     entity_path, entity_text, entity_data = read_validated_entity_registry(config_dir)
     current_fingerprint = registry_fingerprint(text, entity_text)

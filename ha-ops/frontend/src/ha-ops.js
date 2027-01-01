@@ -351,14 +351,14 @@ class HaOpsStatusBadge extends LitElement {
 customElements.define("ha-ops-status-badge", HaOpsStatusBadge);
 
 class HaOpsLog extends LitElement {
-  static properties = { lines: { type: Array }, previewLog:{type:Boolean}, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
+  static properties = { lineAction:{type:String}, plainReport:{type:String}, clearedPlainReports:{attribute:false}, actionEvents:{attribute:false}, historyEvicted:{type:Number}, stdoutDropped:{type:Number}, displayEpoch:{type:Number}, lines: { type: Array }, previewLog:{type:Boolean}, status: { type: String }, operation:{type:Object}, journal:{type:Array}, applyOutcome:{attribute:false}, lineContext:{type:String}, writeWarnings:{attribute:false}, connection:{type:String}, csrf:{type:String}, supervisorLines:{state:true}, logNotice:{state:true}, logsEnabled:{state:true}, logLoading:{state:true} };
   static styles = css`
     :host { display: contents; }
-    pre { box-sizing: border-box; min-height:160px; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; }
+    pre { box-sizing: border-box; min-height:160px; height: 100%; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap:anywhere; }
   `;
   constructor() {
     super();
-    this.lines = [];
+    this.lines = [];this.actionEvents=[];this.historyEvicted=0;
     this.status = "idle"; this.supervisorLines=[];this.logNotice="";this.logsEnabled=false;this.logLoading=false;this.logEpoch=0;this.seenLogIds=new Set();
     this.logEntries = [];
     this.seenEntries = new Set();
@@ -366,12 +366,32 @@ class HaOpsLog extends LitElement {
   }
 
   appendEntry(entry) {
-    if (this.seenEntries.has(entry.key)) return;
+    if (this.seenEntries.has(entry.key) || this.suppressedEntries?.has(entry.key)) return;
     this.seenEntries.add(entry.key);
-    this.logEntries.push(entry);
+    const terminal=entry.beforeEvent?this.logEntries.findIndex(row=>row.actionEvent===entry.beforeEvent):-1;
+    if(terminal>=0)this.logEntries.splice(terminal,0,entry);else this.logEntries.push(entry);
   }
 
   willUpdate() {
+    if(this.lastDisplayEpoch!==undefined && this.displayEpoch!==undefined && this.lastDisplayEpoch!==this.displayEpoch){
+      if(this.lines?.length)this.clearedPlainKeys=new Set(this.lines.map((line,index)=>JSON.stringify(['plain',this.lineContext,index,line])).slice(-256));
+      this.clearedActionSequence=Math.max(this.clearedActionSequence || 0,...(this.actionEvents || []).map(row=>Number.isSafeInteger(row.sequence)?row.sequence:0));
+      this.clearedActionIds=new Set((this.actionEvents || []).map(row=>row.event_id).slice(-256));
+      this.clearedJournalOwner=this.operation?.operation_id || this.applyOutcome?.command_id;
+      this.clearedJournalAt=(this.journal || []).reduce((last,row)=>row.at>last?row.at:last,this.clearedJournalOwner===this.previousClearedOwner?(this.clearedJournalAt || ''):'');
+      this.clearedJournalBoundary=new Set((this.journal || []).filter(row=>row.at===this.clearedJournalAt).map(row=>JSON.stringify(['phase',this.clearedJournalOwner,row.at,row.phase])).slice(-256));
+      this.clearedWarningIds=new Set((this.writeWarnings || []).map(row=>row.operation_id).slice(-256));
+      this.previousClearedOwner=this.clearedJournalOwner;this.clearedOutcomeKey=JSON.stringify(['outcome',this.applyOutcome?.command_id,this.applyOutcome?.message]);
+      this.suppressedEntries=new Set(this.seenEntries);this.logEntries=[];this.seenEntries=new Set();
+    }
+    this.lastDisplayEpoch=this.displayEpoch;
+    const completed=new Set((this.actionEvents || []).filter(row=>['succeeded','failed','degraded','unknown','refused','awaiting_confirmation'].includes(row.outcome)).map(row=>row.action));
+    this.logEntries=this.logEntries.filter(entry=>{if(entry.plain && entry.lineStatus==='running' && completed.has(entry.lineAction)){this.seenEntries.delete(entry.key);return false;}return true;});
+    if(Array.isArray(this.actionEvents)){
+      const ids=new Set(this.actionEvents.map(row=>row.event_id));
+      this.logEntries=this.logEntries.filter(entry=>{if(entry.actionEvent && !ids.has(entry.actionEvent)){this.seenEntries.delete(entry.key);return false;}return true;});
+      for(const row of this.actionEvents)if(typeof row.event_id==='string' && typeof row.message==='string' && !this.clearedActionIds?.has(row.event_id) && !(Number.isSafeInteger(row.sequence) && row.sequence<=this.clearedActionSequence))this.appendEntry({key:JSON.stringify(['action',row.event_id]),actionEvent:row.event_id,text:row.message});
+    }
     // Preview is a current-operation projection, never a growing history.
     // Keep independent Apply phases and live-write warnings intact.
     if (this.previewLog || this.previousPreviewLog) {
@@ -396,18 +416,19 @@ class HaOpsLog extends LitElement {
       text: `${row.at} Apply: ${row.phase.replaceAll('_',' ')}`,
     }));
     for (const row of warnings) {
-      if (!this.historicalWarnings.has(row.operation_id)) {
+      if (!this.historicalWarnings.has(row.operation_id) && !this.clearedWarningIds?.has(row.operation_id)) {
         events.push({key: JSON.stringify(['write', row.operation_id]), at: row.at, warning: row});
       }
     }
     events.sort((left, right) => left.at.localeCompare(right.at));
-    for (const entry of events) this.appendEntry(entry);
+    for (const entry of events)if(!(entry.key.startsWith('["phase"') && owner===this.clearedJournalOwner && (entry.at<this.clearedJournalAt || entry.at===this.clearedJournalAt && this.clearedJournalBoundary?.has(entry.key))))this.appendEntry(entry);
     const outcome = this.applyOutcome;
-    if (outcome?.message) this.appendEntry({
+    if (outcome?.message && JSON.stringify(['outcome',outcome.command_id,outcome.message])!==this.clearedOutcomeKey) this.appendEntry({
       key: JSON.stringify(['outcome', outcome.command_id, outcome.message]), text: outcome.message,
     });
+    const owningTerminal=[...(this.actionEvents || [])].reverse().find(row=>row.action===this.lineAction && ['succeeded','failed','degraded','unknown','refused','awaiting_confirmation'].includes(row.outcome));
     for (const [index, line] of this.lines.entries()) {
-      if (line) this.appendEntry({key: JSON.stringify(['plain', this.lineContext, index, line]), text: line, plain:true, preview:!!this.previewLog});
+      if (line && !(this.plainReport && this.clearedPlainReports?.includes(this.plainReport)) && !(!this.plainReport && this.clearedPlainKeys?.has(JSON.stringify(['plain',this.lineContext,index,line]))) && !(this.status==='running' && completed.has(this.lineAction)) && !(this.actionEvents || []).some(row=>row.feedback?.message===line)) this.appendEntry({lineAction:this.lineAction,lineStatus:this.status,beforeEvent:owningTerminal?.event_id,key: JSON.stringify(['plain', this.lineContext, index, line]), text: line, plain:true, preview:!!this.previewLog});
     }
   }
 
@@ -418,6 +439,8 @@ class HaOpsLog extends LitElement {
   render() {
     return html`${this.operation ? html`<vaadin-button theme="secondary" data-testid="load-supervisor-logs" ?disabled=${!['connected','http'].includes(this.connection) || this.logLoading} @click=${()=>this.toggleRelevantLogs()}>${this.logsEnabled ? 'Stop refreshing Supervisor Logs' : 'Load relevant Supervisor Logs'}</vaadin-button>`:nothing}
       ${this.logNotice ? html`<p role="status">${this.logNotice}</p>`:nothing}
+      ${this.historyEvicted?html`<p role="status">Bounded action history: ${this.historyEvicted} earlier events omitted.</p>`:nothing}
+      ${this.stdoutDropped?html`<p role="status">External log output: ${this.stdoutDropped} events omitted because the bounded output queue was full. Stored action history remains available.</p>`:nothing}
       <pre data-testid="operation-log" aria-label="Operation log">${this.logEntries.map((entry, index) =>
         html`${index ? '\n' : ''}${entry.warning ? this.writeWarning(entry.warning) : entry.text}`)}</pre>`;
   }
@@ -428,14 +451,14 @@ class HaOpsLog extends LitElement {
   toggleRelevantLogs() {
     if (!this.operation || !['connected','http'].includes(this.connection) || this.logLoading) return;
     if(this.logsEnabled){this.stopRelevantLogs();return;}
-    this.logsEnabled=true;this.fetchRelevantLogs();
+    this.logsEnabled=true;this.fetchRelevantLogs(true);
   }
-  async fetchRelevantLogs() {
+  async fetchRelevantLogs(manual=false) {
     if(!this.logsEnabled || this.logLoading || !this.operation || !['connected','http'].includes(this.connection))return;
     const id=this.operation.operation_id,epoch=this.logEpoch;this.logLoading=true;
     const controller=new AbortController();this.logController=controller;const timeout=setTimeout(()=>controller.abort(),12000);
     try {
-      const response=await fetch(new URL('native-apply-logs',baseUrl()),{method:'POST',headers:{'Content-Type':'application/json',...(window.haOpsDirect?{'X-CSRF-Token':this.csrf || ''}:{})},body:JSON.stringify({operation_id:id}),signal:controller.signal});
+      const response=await fetch(new URL('native-apply-logs',baseUrl()),{method:'POST',headers:{'Content-Type':'application/json',...(manual?{'X-HA-Ops-User-Action':'manual'}:{}),...(window.haOpsDirect?{'X-CSRF-Token':this.csrf || ''}:{})},body:JSON.stringify({operation_id:id}),signal:controller.signal});
       const value=await response.json();
       if(epoch!==this.logEpoch || id!==this.operation?.operation_id || !this.logsEnabled || !['connected','http'].includes(this.connection))return;
       if([401,403].includes(response.status)){this.stopRelevantLogs();this.logNotice='Supervisor log refresh stopped. Reopen protected authorization before loading logs again.';return;}
@@ -1873,7 +1896,7 @@ class HaOpsNativePreview extends LitElement {
     try {
       const value=await this.runCommand('native_review_save',{purpose:'selection',selected:[],subject:this.saveSubject,proposal});
       if(revision===this.localSelectionRevision && source===this.config?.source && value?.native_result?.purpose==='selection')this.saveReview=value.native_result;
-    } catch(error){this.error=error.message;this.applyEncryptionRefusal(error.encryptionFeedback);}
+    } catch(error){this.encryptionFeedback=error.encryptionFeedback || null;this.error=this.encryptionFeedback?'':error.message;this.applyEncryptionRefusal(this.encryptionFeedback);}
     finally{this.pending=false;if(this.saveReview?.purpose==='selection'){await this.updateComplete;this.openSaveConfirmation();}}
   }
   async revertLocalSelection(approved=false) {
@@ -1997,7 +2020,7 @@ class HaOpsNativePreview extends LitElement {
     finally {this.pending=false;if(this.saveReview?.purpose==='encryption'){await this.updateComplete;this.openSaveConfirmation();}}
   }
   applyEncryptionRefusal(feedback) {
-    if(feedback?.phase!=='pre_effect' || !['ignored','policy_changed','policy_missing','unsafe','kind','unavailable','source_changed','budget','malformed','policy_race','policy_unreadable','git_failed'].includes(feedback.code)
+    if(feedback?.eligibility===false || feedback?.phase!=='pre_effect' || !['ignored','policy_changed','policy_missing','unsafe','kind','unavailable','source_changed','budget','malformed','policy_race','policy_unreadable','git_failed'].includes(feedback.code)
       || typeof feedback.path!=='string' || typeof feedback.reason!=='string')return;
     const origins=new Map([['Ignored by .gitignore','gitignore'],['Ignored by Git info/exclude','info_exclude'],['Ignored by Git exclude policy','other']]);
     const origin=feedback.code==='ignored'?origins.get(feedback.reason):undefined;
@@ -2009,7 +2032,7 @@ class HaOpsNativePreview extends LitElement {
   publishEncryptionStatus(value) {
     if(!Array.isArray(value?.files) || value.source!==this.config?.source)return;
     this.observeLocalSelection(value);this.syncEncryptionRows(value.files,value.source,true);
-    if(this.encryptionFeedback?.phase==='pre_effect' && this.encryptionFeedback.path && value.files.some(row=>row.path===this.encryptionFeedback.path && row.encryption_eligible===true))this.encryptionFeedback=null;
+    if(this.encryptionFeedback?.eligibility!==false && this.encryptionFeedback?.phase==='pre_effect' && this.encryptionFeedback.path && value.files.some(row=>row.path===this.encryptionFeedback.path && row.encryption_eligible===true))this.encryptionFeedback=null;
     globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-state',{detail:{source:value.source,rows:value.files,complete:true}}));
   }
   async reviewSave() {
@@ -2436,7 +2459,7 @@ class HaOpsNativePreview extends LitElement {
     this.encryptionIntentUncertain=true;
     this.encryptionManagementError='Encryption change was accepted, but current status is unavailable. Reload encryption status before continuing.';
   }
-  async encryptionAction(action, body, download=false, approved=false) {
+  async encryptionAction(action, body, download=false, approved=false, manual=false) {
     const effect=['create','import','active','intention'].includes(action);
     if(this.pending || this.blocked || this.encryptionOwner || this.treeRead || this.treeRefreshing || [...this.treeBranches.values()].some(branch=>branch.loading) || effect && (!['loaded','empty'].includes(this.encryptionLoad) || this.encryptionIntentUncertain))return;
     const destructive=action==='create' || action==='intention' || action==='active' && body?.key_id!==this.encryptionStatus?.active
@@ -2452,7 +2475,7 @@ class HaOpsNativePreview extends LitElement {
     const current=()=>epoch===this.encryptionEpoch && source===this.config?.source && this.encryptionOwner===owner && this.isConnected!==false;
     try {
       effectIssued=effect;
-      const {response,value}=await this.encryptionRequest(`encryption/${action}`,{method:body===undefined?'GET':'POST',headers:{'Accept':'application/json','Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},download?'blob':'json');
+      const {response,value}=await this.encryptionRequest(`encryption/${action}`,{method:body===undefined?'GET':'POST',headers:{'Accept':'application/json','Content-Type':'application/json',...(manual?{'X-HA-Ops-User-Action':'manual'}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})},download?'blob':'json');
       if(download && response.ok){const blob=value;if(!current())return;const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download=`ha-ops-recovery-${body.key_id}.txt`;link.click();}finally{URL.revokeObjectURL(url);}return;}
       if(!current())return;
       if(!response.ok || !value.ok){effectRefused=effect && response.status===409 && value?.ok===false && typeof value.message==='string';if([401,403].includes(response.status))globalThis.dispatchEvent?.(new CustomEvent('ha-ops-encryption-lock'));throw Error(value.message || 'Encryption action unavailable');}
@@ -2606,7 +2629,7 @@ class HaOpsNativePreview extends LitElement {
       <div class="encryption-content">
         <p>Encrypt and decrypt selected files.</p>
         ${this.encryptionLoad==='loading'?html`<p role="status">Loading Encryption Keys…</p>`:this.encryptionLoad==='empty'?html`<p role="status">No Stored Keys</p>`:nothing}
-        ${this.encryptionError?html`<p role="alert" class="error">${this.encryptionError}</p><vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.encryptionAction('status')}>Retry Loading Keys</vaadin-button>`:nothing}
+        ${this.encryptionError?html`<p role="alert" class="error">${this.encryptionError}</p><vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>this.encryptionAction('status',undefined,false,false,true)}>Retry Loading Keys</vaadin-button>`:nothing}
         <div class="actions"><vaadin-button theme="secondary" ?disabled=${effectBlocked} @click=${()=>this.encryptionAction('create',{})}>Create Key</vaadin-button>
         <vaadin-button theme="secondary" ?disabled=${busy} @click=${()=>{this.encryptionForm=true;}}>Use Custom Key</vaadin-button></div>
         ${this.encryptionForm?html`<div role="group" aria-label="Custom Key">
@@ -2679,7 +2702,7 @@ class HaOpsNativePreview extends LitElement {
           ${columnBodyRenderer(row => this.treeCheckbox(row, blocked), [blocked, this.draft,this.config,this.selectionResetState,this.encryptionIntentUncertain])}></vaadin-grid-column>
       </vaadin-grid>
       <div class="tree-selection-footer" data-testid="tree-selection-footer"><section class="encrypted-files" aria-labelledby="encrypted-files-heading">
-        ${this.encryptionFeedback?html`<p role=${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?'alert':'status'} data-testid="encryption-publication-feedback">${['pre_effect','unknown'].includes(this.encryptionFeedback.phase)?html`<ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge>`:nothing} ${this.encryptionFeedback.message}</p>`:nothing}
+        ${this.encryptionFeedback?html`<p role=${['pre_effect','unknown','local_effect','published_recovery_required','rolled_back','not_published'].includes(this.encryptionFeedback.phase)?'alert':'status'} data-testid="encryption-publication-feedback">${['pre_effect','unknown','local_effect','published_recovery_required','rolled_back','not_published'].includes(this.encryptionFeedback.phase)?html`<ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge>`:nothing} ${this.encryptionFeedback.message}</p>`:nothing}
         ${this.encryptionNotice?html`<p role="status">${this.encryptionNotice}</p>`:nothing}
         ${this.encryptionManagementError?html`<p role="alert"><ha-ops-status-badge severity="warning" label="Warning"></ha-ops-status-badge> ${this.encryptionManagementError}</p>`:nothing}<h3 id="encrypted-files-heading">Encrypted</h3>
         ${this.selectionEncryptionRows().length?html`<ul>${this.selectionEncryptionRows().map(row=>html`<li><code>${row.path}</code> — ${this.localSelectionEnabled()?this.localEncryptionLabel(row):row.intention_acknowledged?row.acknowledged_action+'; Status Unavailable':row.encryption_pending?row.intended_encrypt?'Encryption Pending':'Plaintext Pending':row.encrypted?'Encrypted':'Unencrypted'}${row.encryption_eligible===false?html` — ${row.encryption_reason}`:nothing}</li>`)}</ul>`:html`<p>No encrypted files.</p>`}
@@ -2692,7 +2715,7 @@ class HaOpsNativePreview extends LitElement {
         ${this.localSelectionEnabled()?html`<vaadin-button theme="primary" data-testid="apply-selection" ?disabled=${this.selectionHardBlocked() || !this.dirty || Boolean(this.localSelectionError) || !this.localSelectionBaseline} @click=${()=>this.reviewLocalSelection()}>Apply Selection Changes</vaadin-button><vaadin-button theme="secondary" data-testid="revert-selection" ?disabled=${!this.canRevertSelection()} @click=${()=>this.revertLocalSelection()}>Revert Selection Changes</vaadin-button>`:html`        <vaadin-button theme="secondary" data-testid="apply-encryption" ?disabled=${this.selectionHardBlocked() || this.dirty || this.scopeDirty || this.encryptionLoad!=='loaded' || this.encryptionIntentUncertain || !(this.encryptionStatus?.files || []).some(row=>row.encryption_pending)} @click=${()=>this.reviewEncryption()}>Apply Selected Encryption</vaadin-button>
         <vaadin-button theme="secondary" data-testid="revert-selection" ?disabled=${!this.canRevertSelection()} @click=${()=>this.revertSelectionChanges()}>Revert Selection Changes</vaadin-button>
         <vaadin-button theme="secondary" data-testid="native-confirm" ?disabled=${this.selectionHardBlocked() || this.encryptionIntentUncertain || (!this.dirty && this.config?.confirmed)} @click=${()=>{this.confirmOpen=true;}}>Confirm Selection Changes</vaadin-button>
-        ${this.encryptionManagementError || this.selectionResetError || ['uncertain','error'].includes(this.selectionResetState)?html`<vaadin-button theme="secondary" data-testid="reload-selection-status" ?disabled=${this.selectionHardBlocked()} @click=${()=>this.encryptionAction('status')}>Reload Encryption Status</vaadin-button>`:nothing}`}
+        ${this.encryptionManagementError || this.selectionResetError || ['uncertain','error'].includes(this.selectionResetState)?html`<vaadin-button theme="secondary" data-testid="reload-selection-status" ?disabled=${this.selectionHardBlocked()} @click=${()=>this.encryptionAction('status',undefined,false,false,true)}>Reload Encryption Status</vaadin-button>`:nothing}`}
       </div>
       ${this.saveTemplate(this.blocked || this.pending)}
       ${this.localSelectionEnabled()?nothing:html`<vaadin-confirm-dialog confirm-theme="primary" cancel-theme="secondary" reject-theme="secondary" class="folder-selection-dialog" .accessibleDescriptionRef=${'folder-selection-description'} .opened=${this.confirmOpen && !blocked} header="Confirm Tracking Selection" confirm-text="Confirm Selection Changes" cancel-button-visible @confirm=${() => this.act('native_confirm_selection')} @cancel=${() => {this.confirmOpen = false;}}>
@@ -3012,7 +3035,7 @@ class HaOpsApp extends LitElement {
             </div>
           </section>
           <section ?inert=${fixtureFilePreview} class="card details-card"><div class="details-header"><h2>${t("heading.log")}</h2></div>
-            <ha-ops-log .writeWarnings=${this.view.native_live_write_warnings || []} .journal=${native?.apply_operation?.journal || native?.apply_status?.journal || []}
+            <ha-ops-log .plainReport=${this.state.action_plain_report} .clearedPlainReports=${this.state.action_plain_cleared || []} .lineAction=${this.state.last_action} .actionEvents=${this.state.action_events || []} .historyEvicted=${this.state.action_events_evicted || 0} .stdoutDropped=${this.state.action_stdout_dropped || 0} .displayEpoch=${this.state.action_display_epoch || 0} .writeWarnings=${this.view.native_live_write_warnings || []} .journal=${native?.apply_operation?.journal || native?.apply_status?.journal || []}
               .operation=${native?.apply_operation} .applyOutcome=${native?.apply_status} .connection=${this.connection} .csrf=${this.directCsrf}
               .previewLog=${this.state.last_action === 'native_preview'}
               .lineContext=${JSON.stringify([this.state.last_action, this.state.last_run_at])} .lines=${[...(this.state.last_details || []),

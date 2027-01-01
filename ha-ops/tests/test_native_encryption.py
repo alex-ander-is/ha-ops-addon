@@ -1631,3 +1631,98 @@ def test_local_selection_track_only_rechecks_ignore_before_first_object_write(sa
     with mock.patch.object(w.git,'_raw',side_effect=observe):outcome=save(ctx,response['native_result'])
     assert not outcome['ok'],outcome;assert not writes
     assert (w._index(),git(remote,'show-ref'),w.scope.load().encode(),w.encryption.pending,w.encryption.plaintext_ack)==before
+
+
+@pytest.mark.parametrize('fault,expected',[('source','source_changed'),('scope','scope_changed'),('key','key_changed'),('unknown','unexpected_error'),('permission','io_permission'),('path','file_missing')])
+def test_selection_diagnostic_real_http_preserves_cause_and_quarantines_unknown(save_fixture,fault,expected):
+    import http.client,threading,uuid,errno
+    from http.server import ThreadingHTTPServer
+    from contextlib import nullcontext
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    import web
+    ctx,w,root,remote=save_fixture;source=tip(remote);logs=[];ctx.log=logs.append
+    proposal=selection_proposal(w,source,w.scope.load())
+    if fault=='source':proposal['source']='0'*40
+    elif fault=='scope':proposal['baseline_scope']=json.loads(Selection().encode())
+    elif fault=='key':proposal['key_generation']+=1
+    secret='DO-NOT-PERSIST-PLAINTEXT-KEY-OR-PROVIDER-STREAM'
+    error=PermissionError(errno.EACCES,secret,'/private/'+secret) if fault=='permission' else GitFailure(secret,diagnostic_code='file_missing',diagnostic_context={'path':'homeassistant/configuration.yaml'}) if fault=='path' else RuntimeError(secret)
+    if fault=='path':proposal['encryption']=[dict(path='homeassistant/configuration.yaml',encrypted=False,key_id=None)]
+    patch=mock.patch.object(w.save,'_selection_inputs',side_effect=error) if fault in ('unknown','permission','path') else nullcontext()
+    Base=web.create_handler(ctx)
+    class Handler(Base):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            with request_scope('diagnostic-http',lambda:None):return super().do_POST()
+    before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),dict(w.encryption.plaintext_ack))
+    command_id=str(uuid.uuid4());envelope=dict(command='native_review_save',command_id=command_id,generation=ctx.read_state()['operation_generation'],payload=dict(purpose='selection',selected=[],subject='Safe diagnostic HTTP checkpoint',proposal=proposal))
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        with patch:
+            connection=http.client.HTTPConnection(*server.server_address,timeout=10);connection.request('POST','/native-review-save',json.dumps(envelope),{'Content-Type':'application/json','Accept':'application/json'});response=connection.getresponse();value=json.loads(response.read());connection.close()
+        assert response.status==409 and not value['ok'];feedback=value['encryption_feedback'];assert feedback['code']==expected,value
+        assert feedback['phase']=='pre_effect' and feedback['command_id']==command_id and feedback['action'] and feedback['stage']
+        state=ctx.read_state();record=state['command_records'][command_id]['result']
+        assert record['message']==value['message']==feedback['message']==state['last_message']
+        import action_logging
+        assert action_logging.wait_for_stdout()
+        assert feedback['message'] in logs[-1]
+        assert state['action_events'][-1]['feedback']['message']==feedback['message']
+        assert record['encryption_feedback']==feedback
+        snapshot=web._snapshot_payload(ctx)['state'];assert snapshot['last_message']==feedback['message'];assert snapshot['command_records'][command_id]['result']['encryption_feedback']==feedback
+        serialized=json.dumps([value,state,logs]);assert secret not in serialized and '/private/' not in serialized
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),w.encryption.plaintext_ack)==before
+        if fault=='unknown':assert feedback['context']['error_type']=='RuntimeError' and feedback['context']['locations']
+        if fault=='permission':assert feedback['context']['errno']==errno.EACCES and feedback['context']['errno_name']=='EACCES'
+    finally:server.shutdown();server.server_close();thread.join(timeout=3)
+
+
+@pytest.mark.parametrize('point,phase',[('issued','unknown'),('finalization','published_recovery_required')])
+def test_selection_diagnostic_issued_and_finalization_truth(save_fixture,age,point,phase):
+    with request_scope('diagnostic-effect',lambda:None):
+        ctx,w,root,remote=save_fixture;w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent);path='homeassistant/new.yaml';logs=[];ctx.log=logs.append
+        proposal=selection_proposal(w,tip(remote),w.scope.load(),[dict(path=path,encrypted=True,key_id=key['key_id'])])
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Diagnostic effect truth',proposal=proposal));assert response['ok'],response
+        secret='NEVER-SHOW-POST-ISSUE-PRIVATE-DATA'
+        if point=='issued':
+            w.save.checkpoint=lambda stage:(_ for _ in ()).throw(RuntimeError(secret)) if stage=='published' else None
+            outcome=save(ctx,response['native_result'])
+        else:
+            with mock.patch.object(w.save,'_finalize_encryption',side_effect=RuntimeError(secret)):outcome=save(ctx,response['native_result'])
+        assert not outcome['ok'];feedback=outcome['encryption_feedback'];assert feedback['phase']==phase,outcome
+        assert 'No changes were published' not in feedback['message'] and '[Inspect Save publication]' in feedback['message']
+        state=ctx.read_state();assert state['active_operation'];record=state['command_records'][feedback['command_id']]['result'];assert record['encryption_feedback']==feedback and record['message']==feedback['message']==outcome['message']
+        import action_logging
+        assert action_logging.wait_for_stdout()
+        assert feedback['message'] in logs[-1]
+        assert state['action_events'][-1]['feedback']['message']==feedback['message']
+        assert secret not in json.dumps([outcome,state,logs])
+        if point=='finalization':assert feedback['stage']=='finalize_controls'
+
+
+@pytest.mark.parametrize('fault,code',[('missing','file_missing'),('syntax','syntax_invalid'),('provider','provider_failed'),('lease','lease_rejected')])
+def test_selection_diagnostic_path_provider_syntax_and_settled_failure(save_fixture,age,fault,code):
+    from contextlib import nullcontext
+    from native_encryption import ProviderUnavailable
+    from native_git import PublicationLeaseRejected
+    with request_scope('diagnostic-boundaries',lambda:None):
+        ctx,w,root,remote=save_fixture;w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent);path='homeassistant/new.yaml';source=tip(remote)
+        secret='DO-NOT-EXPOSE-CONTENT-PROVIDER-OR-PARSER'
+        if fault=='missing':(root/path).unlink()
+        if fault=='syntax':path='homeassistant/invalid.json';(root/path).write_text('{"private":"'+secret+'",broken:}')
+        proposal=selection_proposal(w,source,w.scope.load(),[dict(path=path,encrypted=True,key_id=key['key_id'])])
+        patch=mock.patch.object(age,'encrypt',side_effect=ProviderUnavailable(secret)) if fault=='provider' else nullcontext()
+        before=(w._index(),git(remote,'show-ref'),w.scope.load().encode(),dict(w.encryption.pending))
+        with patch:outcome=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Precise typed producer boundary',proposal=proposal))
+        if fault=='lease':
+            assert outcome['ok'],outcome
+            with mock.patch.object(w.git,'publish_child',side_effect=PublicationLeaseRejected(secret)):outcome=save(ctx,outcome['native_result'])
+        assert not outcome['ok'];feedback=outcome['encryption_feedback'];assert feedback['code']==code,outcome
+        assert secret not in json.dumps([outcome,ctx.read_state()]);assert (w._index(),git(remote,'show-ref'),w.scope.load().encode(),w.encryption.pending)==before
+        if fault=='missing':
+            assert feedback['path']==path and feedback['stage']=='admission';assert w.encryption_eligibility(source,[path])[path]['encryption_code']=='kind'
+            assert __import__('web')._snapshot_payload(ctx)['state']['last_message']==feedback['message']
+        if fault=='syntax':assert feedback['context']['line']==1 and feedback['context']['column']>1 and feedback['path']==path
+        if fault=='lease':
+            result=ctx.read_state()['command_records'][feedback['command_id']]['result'];assert result['published'] is False and result['safe_terminal'] is True and result['lease_rejected'] is True;assert feedback['phase']=='rolled_back';assert 'No changes were published' in feedback['message']

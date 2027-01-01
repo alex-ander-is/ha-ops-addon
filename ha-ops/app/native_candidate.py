@@ -80,7 +80,7 @@ def syntax(path, value):
         if isinstance(error, json.JSONDecodeError):
             line, column = error.lineno - 1, error.colno - 1
         location = f' at line {line + 1}, column {column + 1}' if type(line) is int and type(column) is int and 0 <= line <= 4096 and 0 <= column <= LIMIT else ''
-        raise GitFailure(f'Candidate syntax validation failed for {path}{location}; draft preserved') from error
+        raise GitFailure(f'Candidate syntax validation failed for {path}{location}; draft preserved', diagnostic_code='syntax_invalid', diagnostic_context={'path':path,'line':line+1 if type(line) is int else None,'column':column+1 if type(column) is int else None}) from error
 
 
 def file_proof(display, path):

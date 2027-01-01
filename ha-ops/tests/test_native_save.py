@@ -1366,3 +1366,66 @@ def test_exact_exclusion_owns_existing_source_file_without_legacy_scope(save_fix
     result=review(ctx,[]);assert path in result['exclusions'];assert save(ctx,result)['ok']
     assert path.encode() not in git(remote,'ls-tree','-r','--name-only',tip(remote)).splitlines()
     assert fingerprint(root)==before
+
+
+@pytest.mark.parametrize('fault,code',[('schema','proposal_invalid'),('duplicate','proposal_invalid'),('subset','subset_invalid'),('plain-key','proposal_invalid'),('key-choice','key_invalid'),('ack','proposal_invalid'),('budget','budget_exceeded')])
+def test_selection_diagnostic_expected_producers_keep_distinct_safe_contract(save_fixture,fault,code):
+    from test_native_encryption import selection_proposal
+    from native_encryption import request_scope
+    ctx,w,root,remote=save_fixture;source=tip(remote);logs=[];ctx.log=logs.append;path='homeassistant/new.yaml'
+    with request_scope('expected-diagnostic',lambda:None):
+        proposal=selection_proposal(w,source,w.scope.load())
+        if fault=='schema':proposal['extra']='DO-NOT-LOG-REQUEST-CONTENT'
+        elif fault=='duplicate':proposal['encryption']=[dict(path=path,encrypted=False,key_id=None)]*2
+        elif fault=='subset':proposal['encryption']=[dict(path='addon_configs/fixture/file.yaml',encrypted=False,key_id=None)]
+        elif fault=='plain-key':proposal['encryption']=[dict(path=path,encrypted=False,key_id='DO-NOT-LOG-KEY-IDENTITY')]
+        elif fault=='key-choice':proposal['encryption']=[dict(path=path,encrypted=True,key_id='DO-NOT-LOG-KEY-IDENTITY')]
+        elif fault=='ack':proposal['plaintext']=[path]
+        before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),dict(w.encryption.pending),dict(w.encryption.plaintext_ack))
+        from contextlib import nullcontext
+        patch=mock.patch('native_save.MAX_REVIEW',64) if fault=='budget' else nullcontext()
+        with patch:result=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Expected diagnostic producer',proposal=proposal))
+        assert not result['ok'];feedback=result['encryption_feedback'];assert feedback['code']==code,result
+        assert feedback['phase']=='pre_effect' and feedback['stage'] and feedback['action']
+        state=ctx.read_state();record=state['command_records'][feedback['command_id']]['result'];assert result['message']==feedback['message']==record['message']
+        import action_logging
+        assert action_logging.wait_for_stdout()
+        assert feedback['message'] in logs[-1]
+        assert ctx.read_state()['action_events'][-1]['feedback']['message']==feedback['message']
+        assert 'DO-NOT-LOG' not in json.dumps([result,state,logs])
+        assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),w.encryption.pending,w.encryption.plaintext_ack)==before
+        if fault=='budget':assert feedback['context']['resource']=='proposal_bytes' and feedback['context']['limit']==64
+
+
+def test_selection_diagnostic_snapshot_reprojects_only_current_strict_metadata(save_fixture):
+    import copy
+    import state as state_store
+    from native_encryption import request_scope
+    from test_native_encryption import selection_proposal
+    ctx,w,root,remote=save_fixture;path='homeassistant/configuration.yaml'
+    with request_scope('snapshot-projection',lambda:None):
+        failure=GitFailure('DO-NOT-RESTORE-RAW-MESSAGE',diagnostic_code='file_missing',diagnostic_context={'path':path})
+        with mock.patch.object(w.save,'_selection_inputs',side_effect=failure):outcome=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Snapshot diagnostic boundary',proposal=selection_proposal(w,tip(remote),w.scope.load(),[dict(path=path,encrypted=False,key_id=None)])))
+    feedback=outcome['encryption_feedback'];owner=feedback['command_id'];original=ctx.read_state()
+    def snapshot(raw):
+        with mock.patch.object(ctx,'read_state',return_value=raw),mock.patch.object(ctx,'debug_snapshot',return_value={'state':state_store.redacted_state_snapshot(copy.deepcopy(raw))}):return web._snapshot_payload(ctx)['state']
+    clean=snapshot(copy.deepcopy(original));assert clean['last_message']==feedback['message'];assert clean['command_records'][owner]['result']['encryption_feedback']==feedback;assert path in clean['last_message'] and '[REDACTED_HOST]' not in clean['last_message']
+    with mock.patch.object(ctx,'operation_store',state_store.OperationStore(ctx.state_path)):
+        restarted=snapshot(copy.deepcopy(original))
+    assert restarted['command_records'][owner]['result']['encryption_feedback']['path']==''
+    assert restarted['command_records'][owner]['result']['encryption_feedback']['context']['locations']
+    raw=copy.deepcopy(original);record=raw['command_records'][owner]['result'];record['message']='password: DO-NOT-RESTORE-RAW-MESSAGE';record['encryption_feedback'].update(message=record['message'],summary='DO-NOT-RESTORE-RAW-SUMMARY',action='DO-NOT-RESTORE-RAW-ACTION');raw.update(last_message=record['message'],last_details=[record['message']]);restored=snapshot(raw);assert restored['last_message']==feedback['message'];assert 'DO-NOT-RESTORE' not in json.dumps(restored)
+    for tamper in ['code','path','context','frame','correlation']:
+        raw=copy.deepcopy(original);saved=raw['command_records'][owner]['result']['encryption_feedback']
+        if tamper=='code':saved['code']='DO-NOT-TRUST-CODE'
+        elif tamper=='path':saved['path']='/private/DO-NOT-EXPOSE-SECRET-PATH'
+        elif tamper=='context':saved['context']['provider_stderr']='DO-NOT-EXPOSE-PROVIDER'
+        elif tamper=='frame':saved['context']['locations']=[{'module':'native_save','function':'DO-NOT-TRUST-FRAME','line':1}]
+        else:saved['command_id']='foreign'
+        invalid=snapshot(raw);projected=invalid['command_records'][owner]['result']['encryption_feedback'];assert projected['code']=='diagnostic_invalid';assert projected['path']=='';assert 'DO-NOT-' not in json.dumps(invalid)
+    for stale in ['generation','newer','foreign-operation']:
+        raw=copy.deepcopy(original)
+        if stale=='generation':raw['operation_generation']+=1
+        elif stale=='newer':raw['command_records']['newer']={**raw['command_records'][owner],'command_id':'newer','accepted_at':'9999-12-31T23:59:59Z'}
+        else:raw['active_operation']={'command':'native_save','command_id':'foreign','evidence':{'phase':'pushing'}}
+        stale_snapshot=snapshot(raw);assert path not in stale_snapshot['command_records'][owner]['result']['message'];assert '[REDACTED_HOST]' in stale_snapshot['command_records'][owner]['result']['message']

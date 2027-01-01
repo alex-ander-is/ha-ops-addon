@@ -2,13 +2,13 @@
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import sys
-import traceback
 
 APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import app_context
+import action_logging
 import web
 import native_transition
 import direct_access
@@ -32,12 +32,19 @@ def main(ctx=None):
         cleanup_scratch(ctx.native_workflow.data)
         direct_access.start(ctx)
         ctx.log_state_summary("Startup state")
-        httpd = ThreadingHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
+        class SafeHTTPServer(ThreadingHTTPServer):
+            def handle_error(self,*_):
+                error=sys.exc_info()[1]
+                if error is not None:action_logging.quiet_failure(ctx,error)
+        httpd = SafeHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
         httpd.serve_forever()
     except Exception:
-        traceback.print_exc()
+        error=sys.exc_info()[1]
+        with action_logging.scope(ctx,'server_startup') as action:
+            action.capture(error);action.result=False
         raise
 
 
 if __name__ == "__main__":
-    main()
+    try:main()
+    except Exception:raise SystemExit(1) from None

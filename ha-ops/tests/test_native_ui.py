@@ -2580,3 +2580,57 @@ def test_local_selection_inspect_releases_owned_pending_before_real_status_and_t
   if(outcome==='late-status-draft'){assert(n.fileSelected('homeassistant/later.yaml'));assert(n.localSelectionError);assert.equal(n.localAcceptedCommit,null);}
  }
  """)
+
+
+def test_selection_diagnostic_review_keeps_safe_feedback_draft_and_admission_distinct():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.columnBodyRenderer=()=>null;
+ for(const phase of ['pre_effect','local_effect','unknown','published_recovery_required']){
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'s',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'s',active:null,key_generation:0,files:[]});const path='homeassistant/new.yaml';n.toggleTrackingFile(path,true);
+  const row={path,kind:'file',eligible:true,tracking_eligible:true,encryption_eligible:true};n.treeBranches=new Map([['homeassistant',{items:[row]}]]);
+  const feedback={schema:1,phase,code:'policy_changed',eligibility:false,path,reason:'Policy changed',action:'Reload the App, then reselect pending choices.',stage:'proposal_validation',command_id:'ref',context:{error_type:'RuntimeError'},message:'The confirmed baseline changed. Reload the App, then reselect pending choices. Code: policy_changed. Stage: proposal_validation. Reference: ref.'};
+  n.runCommand=async()=>{const error=Error(feedback.message);error.encryptionFeedback=feedback;throw error;};const draft=JSON.stringify(n.draft);await n.reviewLocalSelection();
+  assert.equal(n.encryptionFeedback,feedback);assert.equal(n.error,'');assert.equal(JSON.stringify(n.draft),draft);assert(n.dirty);assert.equal(n.treeBranches.get('homeassistant').items[0],row);assert.equal(row.encryption_eligible,true);
+  const rendered=allTemplates(n.structureTemplate(false));const warning=rendered.find(t=>t.strings.some(part=>part.includes('data-testid="encryption-publication-feedback"')));assert(warning);assert(warning.values.includes(feedback.message));assert(rendered.some(t=>t.strings.some(part=>part.includes('severity="warning"'))));
+ }
+ """)
+
+
+def test_action_log_orders_legacy_component_details_before_owned_terminal():
+    source=SOURCE.read_text();log=source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script="const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;\n"+log+"""
+const page=new HaOpsLog();page.writeWarnings=[];page.lineAction='disk_usage';page.status='running';page.lineContext='owned';page.lines=['Checking disk usage.'];
+page.actionEvents=[{event_id:'intent',action_id:'action',action:'disk_usage',outcome:'intent',message:'Intent'}];page.willUpdate();
+const failure={event_id:'failed',action_id:'action',action:'disk_usage',outcome:'failed',message:'Failed\\nFailure hierarchy',feedback:{message:'Safe failure'}};
+page.actionEvents.push(failure);page.status='error';page.lines=['Checking disk usage.','Optional component result','Safe failure'];page.willUpdate();page.willUpdate();
+const texts=page.logEntries.map(row=>row.text);assert(texts.indexOf('Checking disk usage.')<texts.indexOf(failure.message));assert(texts.indexOf('Optional component result')<texts.indexOf(failure.message));assert(!texts.includes('Safe failure'));assert.equal(texts.filter(row=>row===failure.message).length,1);
+page.previewLog=true;page.lines=['New Preview'];page.lineAction='native_preview';page.willUpdate();assert(page.logEntries.some(row=>row.actionEvent==='failed'));
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=5)
+    assert result.returncode==0,result.stderr
+
+
+def test_repeated_clear_retains_bounded_provenance_and_shows_new_same_owner_rows():
+    source=SOURCE.read_text();log=source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script="const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;\n"+log+"""
+const page=new HaOpsLog();page.lines=[];page.displayEpoch=0;page.writeWarnings=[{operation_id:'old',at:'2027-01-01T10:00:00Z',active:true}];page.operation={operation_id:'old'};page.journal=[{at:'2027-01-01T10:00:01Z',phase:'done'}];page.applyOutcome={command_id:'old',message:'Earlier Apply completed'};page.actionEvents=[{event_id:'old-event',sequence:1,action:'native_apply',outcome:'succeeded',message:'Old canonical result'}];page.willUpdate();assert.equal(page.logEntries.length,4);
+page.displayEpoch=1;page.willUpdate();assert.equal(page.logEntries.length,0);page.displayEpoch=2;page.willUpdate();assert.equal(page.logEntries.length,0);
+page.journal.push({at:'2027-01-01T10:00:01Z',phase:'configuration_verified'});page.applyOutcome={command_id:'old',message:'New actual inspection result'};page.actionEvents.push({event_id:'new-event',sequence:2,action:'native_inspect_apply',outcome:'succeeded',message:'New canonical result'});page.willUpdate();assert.equal(page.logEntries.length,3);assert(page.logEntries.some(row=>row.text==='New canonical result'));
+for(let index=3;index<100;index++){page.displayEpoch=index;page.willUpdate();assert.equal(page.logEntries.length,0);assert(page.clearedActionIds.size<=256);assert(page.clearedJournalBoundary.size<=256);assert(page.clearedWarningIds.size<=256);}
+page.journal.push({at:'2027-01-01T10:00:02Z',phase:'ready'});page.willUpdate();assert.equal(page.logEntries.length,1);
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=5)
+    assert result.returncode==0,result.stderr
+
+
+def test_plain_clear_repeated_absent_reappeared_and_reload_provenance():
+    source=SOURCE.read_text();log=source[source.index('class HaOpsLog extends'):source.index('customElements.define("ha-ops-log"')]
+    script="const assert=require('node:assert/strict');class LitElement{};const css=()=>'',html=()=>'',nothing=null;\n"+log+"""
+const page=new HaOpsLog();page.writeWarnings=[];page.lines=['Previous component failure detail'];page.lineContext='same owner';page.lineAction='disk_usage';page.status='error';page.displayEpoch=0;page.willUpdate();assert.equal(page.logEntries.length,1);
+page.displayEpoch=1;page.willUpdate();assert.equal(page.logEntries.length,0);page.displayEpoch=2;page.willUpdate();assert.equal(page.logEntries.length,0);
+page.lines=[];page.displayEpoch=3;page.willUpdate();page.lines=['Previous component failure detail'];page.willUpdate();assert.equal(page.logEntries.length,0);
+page.lines.push('Genuinely new same-owner detail');page.willUpdate();assert.deepEqual(page.logEntries.map(row=>row.text),['Genuinely new same-owner detail']);
+const reload=new HaOpsLog();reload.lines=['Previous component failure detail'];reload.writeWarnings=[];reload.plainReport='a'.repeat(64);reload.clearedPlainReports=['a'.repeat(64)];reload.displayEpoch=3;reload.willUpdate();assert.equal(reload.logEntries.length,0);reload.plainReport='b'.repeat(64);reload.lines=['Fresh same-owner business report'];reload.willUpdate();assert.equal(reload.logEntries[0].text,'Fresh same-owner business report');
+"""
+    result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=5)
+    assert result.returncode==0,result.stderr

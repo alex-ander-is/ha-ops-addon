@@ -48,6 +48,14 @@ def request_scope(session, guard):
 
 
 @contextmanager
+def detached_request_authority():
+    """New worker threads retain their original no-request-authority boundary."""
+    authority=_AUTHORITY.set(None);recovery=_RECOVERY.set(None)
+    try:yield
+    finally:_RECOVERY.reset(recovery);_AUTHORITY.reset(authority)
+
+
+@contextmanager
 def operation_scope(paths, guard):
     token = _RECOVERY.set((frozenset(paths), guard))
     try:
@@ -82,7 +90,7 @@ class EncryptionEligibilityFailure(EncryptionFailure):
         except (ValueError,UnicodeError):safe='(unavailable path)'
         self.encryption_path, self.encryption_code = safe, result['encryption_code']
         self.encryption_reason = result['encryption_reason']
-        super().__init__(self.encryption_path + ': ' + self.encryption_reason)
+        super().__init__(self.encryption_path + ': ' + self.encryption_reason,diagnostic_code='file_missing' if result.get('diagnostic_code')=='file_missing' else None)
 
 
 class ProviderUnavailable(EncryptionFailure):
@@ -95,14 +103,14 @@ class InvalidIdentity(EncryptionFailure):
 
 def normalized_identity(raw):
     if not isinstance(raw, bytes) or len(raw) > KEY_LIMIT:
-        raise InvalidIdentity('Invalid key format')
+        raise InvalidIdentity('Invalid key format', diagnostic_code='key_invalid')
     try:
         lines = [line.strip() for line in raw.decode('ascii').splitlines()
                  if line.strip() and not line.lstrip().startswith('#')]
     except UnicodeError:
-        raise InvalidIdentity('Invalid key format') from None
+        raise InvalidIdentity('Invalid key format', diagnostic_code='key_invalid') from None
     if len(lines) != 1 or not re.fullmatch(r'AGE-SECRET-KEY-(?:PQ-1|1)[A-Z0-9]+', lines[0]):
-        raise InvalidIdentity('Invalid key format')
+        raise InvalidIdentity('Invalid key format', diagnostic_code='key_invalid')
     return (lines[0] + '\n').encode()
 
 
@@ -110,7 +118,7 @@ def unique(pairs):
     value = {}
     for key, item in pairs:
         if key in value:
-            raise EncryptionFailure('Duplicate encryption document field')
+            raise EncryptionFailure('Duplicate encryption document field', diagnostic_code='proposal_invalid')
         value[key] = item
     return value
 
@@ -125,7 +133,7 @@ def encryptable_path(value):
         return path
     reason = refusal(path)
     if reason:
-        raise EncryptionFailure('File is outside the qualified encryption scope')
+        raise EncryptionFailure('File is outside the qualified encryption scope', diagnostic_code='path_unsafe')
     return path
 
 
@@ -137,8 +145,10 @@ class EncryptionPolicy:
     def parse(cls, raw, validate_recipient=None):
         if raw is None:
             return cls({})
-        if not isinstance(raw, bytes) or len(raw) > POLICY_LIMIT:
-            raise EncryptionFailure('Bounded encryption policy required')
+        if isinstance(raw,bytes) and len(raw)>POLICY_LIMIT:
+            raise EncryptionFailure('Encryption policy exceeds budget',diagnostic_code='budget_exceeded',diagnostic_context={'resource':'policy_bytes','limit':POLICY_LIMIT})
+        if not isinstance(raw, bytes):
+            raise EncryptionFailure('Bounded encryption policy required', diagnostic_code='policy_invalid')
         try:
             value = json.loads(raw.decode('utf8', 'strict'), object_pairs_hook=unique)
             if (not isinstance(value, dict) or set(value) != {'schema', 'files'}
@@ -158,7 +168,7 @@ class EncryptionPolicy:
                 files[path] = dict(entry)
             return cls(files)
         except (ValueError, TypeError, UnicodeError, RecursionError):
-            raise EncryptionFailure('Invalid schema 1 encryption policy') from None
+            raise EncryptionFailure('Invalid schema 1 encryption policy', diagnostic_code='policy_invalid') from None
 
     def encode(self):
         raw = (json.dumps({'schema': 1, 'files': self.files}, sort_keys=True, indent=2) + '\n').encode()
@@ -178,7 +188,7 @@ class Age:
     def _run(self, argv, raw=b'', limit=CIPHERTEXT_LIMIT, guard=lambda: None, pass_fds=(), rejection=EncryptionFailure):
         """Drain bounded stdout/stderr without ever admitting partial output."""
         if not isinstance(raw, bytes) or len(raw) > CIPHERTEXT_LIMIT:
-            raise EncryptionFailure('Encryption input exceeds the file budget')
+            raise EncryptionFailure('Encryption input exceeds the file budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'file_bytes','limit':FILE_CONTENT_LIMIT})
         guard()
         deadline = time.monotonic() + self.timeout
         process = None
@@ -201,7 +211,7 @@ class Age:
                 while selector.get_map():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise ProviderUnavailable('Encryption operation timed out')
+                        raise ProviderUnavailable('Encryption operation timed out', diagnostic_code='provider_timeout', diagnostic_context={'resource':'provider_seconds','limit':self.timeout})
                     guard()
                     for key, _ in selector.select(min(remaining, 0.1)):
                         if key.data == 'stdin':
@@ -220,21 +230,21 @@ class Age:
                             if key.data == 'stdout':
                                 output.extend(chunk)
                                 if len(output) > limit:
-                                    raise ProviderUnavailable('Encryption output exceeds the file budget')
+                                    raise ProviderUnavailable('Encryption output exceeds the file budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'provider_output_bytes','limit':limit})
                             else:
                                 errors += len(chunk)
                                 if errors > 65536:
-                                    raise ProviderUnavailable('Encryption diagnostic budget exceeded')
+                                    raise ProviderUnavailable('Encryption diagnostic budget exceeded', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'provider_diagnostic_bytes','limit':65536})
             process.wait(timeout=max(0.001, deadline - time.monotonic()))
             guard()
             if process.returncode < 0:
-                raise ProviderUnavailable('Encryption executable interrupted')
+                raise ProviderUnavailable('Encryption executable interrupted', diagnostic_code='provider_failed')
             if process.returncode != 0:
-                raise rejection('Invalid key format' if rejection is InvalidIdentity else 'Encryption operation failed; check the required key and complete file')
+                raise rejection('Invalid key format' if rejection is InvalidIdentity else 'Encryption operation failed; check the required key and complete file',diagnostic_code='key_invalid' if rejection is InvalidIdentity else 'provider_failed')
             guard()
             return bytes(output)
         except (OSError, subprocess.SubprocessError):
-            raise ProviderUnavailable('Encryption executable unavailable or operation interrupted') from None
+            raise ProviderUnavailable('Encryption executable unavailable or operation interrupted', diagnostic_code='provider_unavailable') from None
         finally:
             if process is not None:
                 if process.returncode is None:
@@ -249,22 +259,22 @@ class Age:
 
     def validate_recipient(self, recipient, historical=False):
         if not isinstance(recipient, str) or not (RECIPIENT.fullmatch(recipient) or historical and CLASSIC_RECIPIENT.fullmatch(recipient)):
-            raise EncryptionFailure('A native hybrid age recipient is required')
+            raise EncryptionFailure('A native hybrid age recipient is required', diagnostic_code='key_required')
         self._run([self.executable, '--encrypt', '--recipient', recipient], limit=128 * 1024)
         return recipient
 
     def encrypt(self, raw, recipient, guard=lambda: None):
         if not isinstance(raw, bytes) or len(raw) > FILE_CONTENT_LIMIT:
-            raise EncryptionFailure('Native file exceeds the encryption budget')
+            raise EncryptionFailure('Native file exceeds the encryption budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'file_bytes','limit':FILE_CONTENT_LIMIT})
         if not isinstance(recipient, str) or not RECIPIENT.fullmatch(recipient):
-            raise EncryptionFailure('A native hybrid age recipient is required')
+            raise EncryptionFailure('A native hybrid age recipient is required', diagnostic_code='key_required')
         return self._run([self.executable, '--encrypt', '--recipient', recipient], raw, guard=guard)
 
     def decrypt(self, raw, identity, guard=lambda: None):
         if not raw.startswith(b'age-encryption.org/v1\n'):
-            raise EncryptionFailure('Encrypted policy requires a native age ciphertext')
+            raise EncryptionFailure('Encrypted policy requires a native age ciphertext', diagnostic_code='policy_invalid')
         if type(identity) is not int:
-            raise EncryptionFailure('A verified private identity descriptor is required')
+            raise EncryptionFailure('A verified private identity descriptor is required', diagnostic_code='key_required')
         return self._run([self.executable, '--decrypt', '--identity', '/dev/fd/' + str(identity)], raw,
                          limit=FILE_CONTENT_LIMIT, guard=guard, pass_fds=(identity,))
 
@@ -272,15 +282,15 @@ class Age:
         guard()
         identity = normalized_identity(raw)
         if expected_key_id is not None and (not isinstance(expected_key_id, str) or not KEY_ID.fullmatch(expected_key_id)):
-            raise EncryptionFailure('Exact public key ID required')
+            raise EncryptionFailure('Exact public key ID required', diagnostic_code='key_required')
         output = self._run([self.keygen, '-y'], identity, limit=KEY_LIMIT,
                            guard=guard, rejection=InvalidIdentity)
         try:
             recipient = output.decode('ascii').removesuffix('\n')
         except UnicodeError:
-            raise InvalidIdentity('Invalid key format') from None
+            raise InvalidIdentity('Invalid key format', diagnostic_code='key_invalid') from None
         if not (RECIPIENT.fullmatch(recipient) or CLASSIC_RECIPIENT.fullmatch(recipient)):
-            raise InvalidIdentity('Invalid key format')
+            raise InvalidIdentity('Invalid key format', diagnostic_code='key_invalid')
         guard()
         key_id = public_key_id(recipient)
         result = dict(valid=True, key_id=key_id, can_select=bool(RECIPIENT.fullmatch(recipient)))
@@ -290,14 +300,14 @@ class Age:
 
     def recipient(self, identity, guard=lambda: None):
         if type(identity) is not int:
-            raise EncryptionFailure('A verified private identity descriptor is required')
+            raise EncryptionFailure('A verified private identity descriptor is required', diagnostic_code='key_required')
         raw = self._run([self.keygen, '-y', '/dev/fd/' + str(identity)], limit=KEY_LIMIT, guard=guard, pass_fds=(identity,))
         try:
             value = raw.decode('ascii').removesuffix('\n')
         except UnicodeError:
-            raise EncryptionFailure('Invalid native encryption identity') from None
+            raise EncryptionFailure('Invalid native encryption identity', diagnostic_code='key_invalid') from None
         if not (RECIPIENT.fullmatch(value) or CLASSIC_RECIPIENT.fullmatch(value)):
-            raise EncryptionFailure('Unsupported native encryption identity')
+            raise EncryptionFailure('Unsupported native encryption identity', diagnostic_code='key_invalid')
         return value
 
 
@@ -328,17 +338,17 @@ class KeyStore:
                     info = os.fstat(child)
                     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
                         os.close(child)
-                        raise EncryptionFailure('Unsafe private encryption directory')
+                        raise EncryptionFailure('Unsafe private encryption directory', diagnostic_code='key_store_invalid')
                     observed = os.stat(name, dir_fd=current, follow_symlinks=False)
                     if (info.st_dev, info.st_ino) != (observed.st_dev, observed.st_ino):
                         os.close(child)
-                        raise EncryptionFailure('Private encryption directory changed')
+                        raise EncryptionFailure('Private encryption directory changed', diagnostic_code='key_store_invalid')
                     os.close(current)
                     current = child
                 fcntl.flock(current, fcntl.LOCK_EX)
                 with directory_at(self.directory) as check:
                     if _identity(os.fstat(check))[:2] != _identity(os.fstat(current))[:2]:
-                        raise EncryptionFailure('Private encryption directory changed')
+                        raise EncryptionFailure('Private encryption directory changed', diagnostic_code='key_store_invalid')
                 yield current
             finally:
                 os.close(current)
@@ -349,17 +359,17 @@ class KeyStore:
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600
-                    or info.st_size > limit):
-                raise EncryptionFailure('Unsafe private encryption file')
+                    or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+                raise EncryptionFailure('Unsafe private encryption file', diagnostic_code='key_store_invalid')
+            if info.st_size>limit:raise EncryptionFailure('Private encryption file exceeds budget',diagnostic_code='budget_exceeded',diagnostic_context={'resource':'private_key_bytes','limit':limit})
             value = os.read(fd, limit + 1)
             if len(value) > limit:
-                raise EncryptionFailure('Private encryption file exceeds budget')
+                raise EncryptionFailure('Private encryption file exceeds budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'private_key_bytes','limit':limit})
             os.lseek(fd, 0, os.SEEK_SET)
             yield fd, value
             if (_identity(os.fstat(fd)) != _identity(info)
                     or _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != _identity(info)):
-                raise EncryptionFailure('Private encryption file changed')
+                raise EncryptionFailure('Private encryption file changed', diagnostic_code='key_store_invalid')
         finally:
             os.close(fd)
 
@@ -370,10 +380,10 @@ class KeyStore:
     def _atomic(self, directory, name, raw):
         with directory_at(self.directory) as current:
             if _identity(os.fstat(current))[:2] != _identity(os.fstat(directory))[:2]:
-                raise EncryptionFailure('Private encryption directory changed before write')
+                raise EncryptionFailure('Private encryption directory changed before write', diagnostic_code='key_store_invalid')
         limit = CATALOG_LIMIT if name == 'catalog.json' else KEY_LIMIT
         if len(raw) > limit:
-            raise EncryptionFailure('Private encryption store byte budget exceeded; retained keys are preserved')
+            raise EncryptionFailure('Private encryption store byte budget exceeded; retained keys are preserved', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'key_catalog_bytes','limit':CATALOG_LIMIT})
         temporary = '.pending-' + secrets.token_hex(16)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         try:
@@ -413,7 +423,7 @@ class KeyStore:
                 raise ValueError()
             return value
         except (ValueError, TypeError, RecursionError):
-            raise EncryptionFailure('Invalid private encryption catalog') from None
+            raise EncryptionFailure('Invalid private encryption catalog', diagnostic_code='key_store_invalid') from None
 
     def public(self):
         try:
@@ -434,17 +444,17 @@ class KeyStore:
             try:
                 with self._descriptor(directory, name) as (fd, imported):
                     if imported != identity:
-                        raise EncryptionFailure('Private encryption import changed')
+                        raise EncryptionFailure('Private encryption import changed', diagnostic_code='key_store_invalid')
                     recipient = self.age.recipient(fd, guard)
                 if active and not RECIPIENT.fullmatch(recipient):
-                    raise EncryptionFailure('Historical classic keys support decryption only')
+                    raise EncryptionFailure('Historical classic keys support decryption only', diagnostic_code='key_invalid')
                 key_id = public_key_id(recipient)
                 catalog['keys'][key_id] = recipient
                 if active:
                     catalog['active'] = key_id
                 encoded_catalog = json.dumps(catalog, sort_keys=True).encode()
                 if len(encoded_catalog) > CATALOG_LIMIT:
-                    raise EncryptionFailure('Private encryption catalog byte budget exceeded; retained keys are preserved')
+                    raise EncryptionFailure('Private encryption catalog byte budget exceeded; retained keys are preserved', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'key_catalog_bytes','limit':CATALOG_LIMIT})
                 guard()
                 try:
                     previous = self._read(directory, key_id + '.txt')
@@ -452,7 +462,7 @@ class KeyStore:
                     self._atomic(directory, key_id + '.txt', identity)
                 else:
                     if previous != identity:
-                        raise EncryptionFailure('Encryption identity differs from retained key')
+                        raise EncryptionFailure('Encryption identity differs from retained key', diagnostic_code='key_invalid')
                 guard()
                 changed = before_active != catalog['active']
                 stored = key_id not in before_keys
@@ -483,10 +493,10 @@ class KeyStore:
             catalog = self._catalog(directory)
             recipient = catalog['keys'].get(key_id)
             if not isinstance(recipient, str) or not RECIPIENT.fullmatch(recipient):
-                raise EncryptionFailure('Select an imported native hybrid key')
+                raise EncryptionFailure('Select an imported native hybrid key', diagnostic_code='key_required')
             with self._descriptor(directory, key_id + '.txt') as (fd, _):
                 if self.age.recipient(fd, guard) != recipient:
-                    raise EncryptionFailure('Encryption identity differs from retained key')
+                    raise EncryptionFailure('Encryption identity differs from retained key', diagnostic_code='key_invalid')
             guard()
             changed = catalog['active'] != key_id
             if changed:
@@ -497,11 +507,11 @@ class KeyStore:
     @contextmanager
     def identity(self, key_id):
         if not isinstance(key_id, str) or not KEY_ID.fullmatch(key_id):
-            raise EncryptionFailure('Required encryption key is unavailable')
+            raise EncryptionFailure('Required encryption key is unavailable', diagnostic_code='key_required')
         with self.disk() as directory:
             catalog = self._catalog(directory)
             if key_id not in catalog['keys']:
-                raise EncryptionFailure('Import the recovery key required by this version')
+                raise EncryptionFailure('Import the recovery key required by this version', diagnostic_code='key_required')
             with self._descriptor(directory, key_id + '.txt') as (fd, _):
                 yield fd
 
@@ -510,7 +520,7 @@ class KeyStore:
         with self.disk() as directory:
             catalog = self._catalog(directory)
             if key_id not in catalog['keys']:
-                raise EncryptionFailure('Required encryption key is unavailable')
+                raise EncryptionFailure('Required encryption key is unavailable', diagnostic_code='key_required')
             raw = self._read(directory, key_id + '.txt')
             guard()
             return raw
@@ -543,7 +553,7 @@ class Encryption:
 
     def require(self):
         if self.authority is None or self.session is None:
-            raise EncryptionFailure('Reopen encrypted files through administrator ingress')
+            raise EncryptionFailure('Reopen encrypted files through administrator ingress', diagnostic_code='authority_changed')
         self.authority()
 
     def fresh(self):
@@ -563,13 +573,13 @@ class Encryption:
         if entry is None:
             return EncryptionPolicy({})
         if entry[0] != b'100644':
-            raise EncryptionFailure('Encryption policy must be a regular index-only file')
+            raise EncryptionFailure('Encryption policy must be a regular index-only file', diagnostic_code='policy_invalid')
         raw = self.workflow.git._raw(('cat-file', 'blob', entry[1].decode()))
         policy = EncryptionPolicy.parse(raw)
         for path, metadata in policy.files.items():
             target = tree.get(path_bytes(path))
             if target is None or target[0] not in (b'100644', b'100755'):
-                raise EncryptionFailure('Encryption policy refers to a missing or nonregular Git file')
+                raise EncryptionFailure('Encryption policy refers to a missing or nonregular Git file', diagnostic_code='policy_invalid')
             recipient = metadata['recipient']
             if recipient not in self.validated_recipients:
                 self.store.age.validate_recipient(recipient, historical=True)
@@ -587,7 +597,7 @@ class Encryption:
         raw = self.workflow.git._raw(('cat-file', 'blob', entry[1].decode()), ciphertext_io_limit=CIPHERTEXT_LIMIT)
         if metadata is None:
             if raw.startswith(b'age-encryption.org/v1\n'):
-                raise EncryptionFailure('Native age ciphertext has no matching encryption policy')
+                raise EncryptionFailure('Native age ciphertext has no matching encryption policy', diagnostic_code='policy_invalid')
             return raw
         self.require()
         self.fresh()
@@ -599,19 +609,19 @@ class Encryption:
                 decoded = self.store.age.decrypt(raw, identity, self.require)
         except OSError:
             self.decrypted.discard(marker)
-            raise EncryptionFailure('Import the recovery key required by this encrypted version') from None
+            raise EncryptionFailure('Import the recovery key required by this encrypted version', diagnostic_code='key_required') from None
         except EncryptionFailure:
             self.decrypted.discard(marker)
             raise
         self.fresh()
         if self.binding() != before:
-            raise EncryptionFailure('Encrypted view changed during decryption')
+            raise EncryptionFailure('Encrypted view changed during decryption', diagnostic_code='input_changed')
         try:
             decoded.decode('utf8', 'strict')
         except UnicodeError:
-            raise EncryptionFailure('Decrypted file requires lossless UTF-8') from None
+            raise EncryptionFailure('Decrypted file requires lossless UTF-8', diagnostic_code='text_invalid') from None
         if b'\0' in decoded:
-            raise EncryptionFailure('Decrypted file is outside the native text capability')
+            raise EncryptionFailure('Decrypted file is outside the native text capability', diagnostic_code='text_invalid')
         self.decrypted.add((self.session, commit, os.fsdecode(path), entry[1], self.generation))
         if len(self.decrypted) > 8000:
             self.decrypted = {(self.session, commit, os.fsdecode(path), entry[1], self.generation)}
@@ -662,7 +672,7 @@ class Encryption:
     def reset_selection(self, expected_source):
         # Discard current-session file intentions without touching durable state.
         if not isinstance(expected_source,str) or not re.fullmatch('[0-9a-f]{40}',expected_source):
-            raise EncryptionFailure('Exact prepared source required for selection reset')
+            raise EncryptionFailure('Exact prepared source required for selection reset', diagnostic_code='prepared_missing')
         self.fresh()
         session=self.session
         marker=(expected_source,self.generation,self.session_epochs.get(session,0))
@@ -673,11 +683,11 @@ class Encryption:
                        and self.workflow.git.remote_commit(prepared['branch'])==expected_source
                        and self.session==session and marker==(expected_source,self.generation,self.session_epochs.get(session,0)))
         except (OSError,ValueError,GitFailure):
-            raise EncryptionFailure('Git source inspection unavailable; reload before reverting selection') from None
-        if not unchanged: raise EncryptionFailure('Git source changed; reload before reverting selection')
+            raise EncryptionFailure('Git source inspection unavailable; reload before reverting selection', diagnostic_code='source_changed') from None
+        if not unchanged: raise EncryptionFailure('Git source changed; reload before reverting selection', diagnostic_code='source_changed')
         self.fresh()
         if self.session!=session or marker!=(expected_source,self.generation,self.session_epochs.get(session,0)):
-            raise EncryptionFailure('Selection reset authority changed; reload and retry')
+            raise EncryptionFailure('Selection reset authority changed; reload and retry', diagnostic_code='authority_changed')
         # All blocking inspection is complete. These session-local mutations
         # publish no file bytes, selection document, key change or Git operation.
         self.pending.pop(session,None)
@@ -698,24 +708,24 @@ class Encryption:
         self.require()
         path = encryptable_path(path).decode('utf8', 'strict')
         if type(enabled) is not bool or type(confirmed) is not bool:
-            raise EncryptionFailure('Exact file encryption intention required')
+            raise EncryptionFailure('Exact file encryption intention required', diagnostic_code='batch_incomplete')
         current = self.policy(commit).files.get(path)
         if enabled or path=='homeassistant/.storage/core.config_entries':
             self.workflow.require_encryption_eligible(commit, [path])
         if not enabled and current is None and path=='homeassistant/.storage/core.config_entries':
-            if not confirmed: raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit')
+            if not confirmed: raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit', diagnostic_code='warning_required')
             self.fresh()
             self.plaintext_ack[self.session]=(commit,path,self.generation,self.session_epochs.get(self.session,0),self.workflow.scope.load().encode())
         elif enabled:
             self.plaintext_ack.pop(self.session,None)
         if not enabled and current is not None and not confirmed:
-            raise EncryptionFailure('Confirm storing this file without encryption')
+            raise EncryptionFailure('Confirm storing this file without encryption', diagnostic_code='warning_required')
         entry = None
         if enabled:
             catalog = self.store.public()
             active = catalog['active']
             if active is None:
-                raise EncryptionFailure('Create or import an active encryption key first')
+                raise EncryptionFailure('Create or import an active encryption key first', diagnostic_code='key_required')
             entry = dict(format='age-v1', recipient=catalog['keys'][active], key_id=active)
         self.require()
         pending = self.pending.setdefault(self.session, {})
@@ -735,7 +745,7 @@ class Encryption:
         current = self.policy(commit, tree)
         paths = sorted(set(current.files) | set(self.pending.get(self.session, {})))
         if len(paths) > 2000:
-            raise EncryptionFailure('Encryption management path limit exceeded')
+            raise EncryptionFailure('Encryption management path limit exceeded', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'path_count','limit':2000})
         catalog=self.store.public()
         selection=self.workflow.scope.load()
         rows = []
@@ -763,13 +773,13 @@ class Encryption:
             if path_bytes(path) in tree:
                 continue
             if time.monotonic() > deadline:
-                raise EncryptionFailure('Protected deletion history exceeded its review budget')
+                raise EncryptionFailure('Protected deletion history exceeded its review budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'operation_seconds','limit':self.workflow.git.timeout})
             revisions = self.workflow.git._raw(('log', '--format=%H', commit, '--', path)).splitlines()
             for revision in revisions:
                 if time.monotonic() > deadline:
-                    raise EncryptionFailure('Protected deletion history exceeded its review budget')
+                    raise EncryptionFailure('Protected deletion history exceeded its review budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'operation_seconds','limit':self.workflow.git.timeout})
                 if not re.fullmatch(b'[0-9a-f]{40}', revision):
-                    raise EncryptionFailure('Invalid protected deletion history')
+                    raise EncryptionFailure('Invalid protected deletion history', diagnostic_code='proposal_invalid')
                 source = revision.decode()
                 historical_tree = self.workflow._tree(source)
                 if path_bytes(path) not in historical_tree:
@@ -785,7 +795,7 @@ class Encryption:
                 catalog = self.store.public()
                 active = catalog['active']
                 if active is None:
-                    raise EncryptionFailure('Select a native hybrid key for new protected recovery snapshots')
+                    raise EncryptionFailure('Select a native hybrid key for new protected recovery snapshots', diagnostic_code='key_required')
                 result[path] = dict(format='age-v1', recipient=catalog['keys'][active], key_id=active)
         if result:
             self.require()
@@ -801,7 +811,7 @@ class Encryption:
             if previous is not None or path == 'homeassistant/.storage/core.config_entries':
                 self.require()
                 if (explicit and not plaintext_confirmed) or (not explicit and (not management or path not in self.pending.get(self.session, {}))):
-                    raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit')
+                    raise EncryptionFailure('Confirm plaintext storage for this credential file before Commit', diagnostic_code='warning_required')
             return raw
         self.require()
         if previous == desired and path_bytes(path) in tree and self.read(commit, path, tree) == raw:
@@ -850,7 +860,7 @@ def private_scratch(data_root):
         try:
             info = os.fstat(child)
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise EncryptionFailure('Unsafe private encryption scratch directory')
+                raise EncryptionFailure('Unsafe private encryption scratch directory', diagnostic_code='key_store_invalid')
             root = Path(tempfile.mkdtemp(prefix='operation-', dir=parent))
             identity = _identity(root.lstat())[:2]
             marker = root / 'owner.json'
@@ -863,7 +873,7 @@ def private_scratch(data_root):
                 current = root.lstat()
                 if (not stat.S_ISDIR(current.st_mode) or _identity(current)[:2] != identity
                         or current.st_uid != os.geteuid() or stat.S_IMODE(current.st_mode) != 0o700):
-                    raise EncryptionFailure('Private scratch changed; cleanup refused')
+                    raise EncryptionFailure('Private scratch changed; cleanup refused', diagnostic_code='key_store_invalid')
                 shutil.rmtree(root)
         finally:
             os.close(child)
@@ -904,7 +914,7 @@ def cleanup_scratch(data_root):
         with directory_at(parent) as fd:
             info = os.fstat(fd)
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise EncryptionFailure('Unsafe private encryption scratch directory')
+                raise EncryptionFailure('Unsafe private encryption scratch directory', diagnostic_code='key_store_invalid')
             for name in os.listdir(fd):
                 if not re.fullmatch(r'operation-[A-Za-z0-9_-]+', name):
                     continue
@@ -932,7 +942,7 @@ def cleanup_scratch(data_root):
                         continue
                     observed = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if (observed.st_dev, observed.st_ino) != (current.st_dev, current.st_ino):
-                        raise EncryptionFailure('Private scratch changed before startup cleanup')
+                        raise EncryptionFailure('Private scratch changed before startup cleanup', diagnostic_code='key_store_invalid')
                     shutil.rmtree(parent / name)
                 except (OSError, ValueError, UnicodeError, EncryptionFailure):
                     continue

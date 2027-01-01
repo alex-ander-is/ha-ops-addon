@@ -1,4 +1,6 @@
 """Opt-in TLS transport for the current native status/explicit recovery only."""
+
+import action_logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -48,9 +50,16 @@ def ingress_context(handler):
 
 
 def ingress_request(handler,ctx):
+    if '/api/direct-access/' not in handler.path:return False
+    name='direct_setup' if handler.path.endswith('/setup') else 'direct_allow' if handler.path.endswith('/allow') else 'direct_authorization'
+    with action_logging.scope(ctx,name):return _ingress_request(handler,ctx)
+
+
+def _ingress_request(handler,ctx):
     # Exact raw paths; encoded aliases/queries never fall through to setup.
     if '/api/direct-access/' not in handler.path:return False
     try:
+        action_logging.progress('authority_validation')
         match=re.fullmatch(r'(?:/api/hassio_ingress/[A-Za-z0-9_-]+)?/api/direct-access/(setup|allow)',handler.path)
         if not match:raise Refused('Exact route required')
         context=ingress_context(handler);channel=getattr(ctx,'direct_channel',None)
@@ -66,7 +75,7 @@ def ingress_request(handler,ctx):
             result=dict(url=channel.authority.issue(value['nonce'],context,channel.address))
         else:raise Refused('Method refused')
         handler.send_json(dict(ok=True,**result))
-    except (Refused,OSError,ValueError,TypeError):handler.send_json(dict(ok=False,message='Direct HTTPS authorization unavailable.'),status=403)
+    except (Refused,OSError,ValueError,TypeError) as error:handler.send_json(dict(ok=False,message=action_logging.safe_error(error)),status=403)
     return True
 
 
@@ -112,7 +121,11 @@ class DirectServer(ThreadingHTTPServer):
         finally:
             if secured is not None:secured.close()
             request.close();self.slots.release()
-    def handle_error(self,*_):pass
+    def handle_error(self,*_):
+        import sys
+        ctx=getattr(self,'action_ctx',None)
+        error=sys.exc_info()[1]
+        if ctx is not None and error is not None:action_logging.quiet_failure(ctx,error)
 
 
 class Channel:
@@ -166,7 +179,22 @@ def create_handler(channel):
             if cookie:self.send_header('Set-Cookie',cookie)
             self.end_headers();self.wfile.write(raw)
         def dispatch(self):
+            path=self.path
+            if path in ('/direct/','/direct/api/v1/state') or path.startswith('/direct/assets/') or path=='/direct/native-apply-logs' and self.headers.get('X-HA-Ops-User-Action')!='manual':
+                try:return self._dispatch()
+                except Exception as error:action_logging.quiet_failure(channel.ctx,error);return
+            name='direct_bootstrap' if path=='/direct/bootstrap' else 'direct_session' if path=='/direct/api/session' else path.removeprefix('/direct/').replace('-','_')
+            if name not in action_logging.ACTIONS:name='direct_authorization'
+            with action_logging.scope(channel.ctx,name) as action:
+                try:return self._dispatch()
+                except Exception as error:
+                    message=action_logging.safe_error(error);action.result=False
+                    try:self.send(500,dict(ok=False,message=message))
+                    except Exception:pass
+
+        def _dispatch(self):
             try:
+                action_logging.progress('authority_validation')
                 channel.fresh()
                 rawpath=self.raw_requestline.split()[1].decode('ascii')
                 if rawpath!=self.path or '%' in rawpath or '//' in rawpath or self.headers.get('Upgrade') or len(self.headers.get_all('Host',[]))!=1 or sum(len(k)+len(v) for k,v in self.headers.items())>16384:raise Refused('Invalid route')
@@ -220,7 +248,9 @@ def create_handler(channel):
                 else:
                     result=web.dispatch_command(channel.ctx,allowed[path],value)
                 self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
-            except (Refused,OSError,ValueError,TypeError,KeyError):self.send(403,dict(ok=False,message='Direct HTTPS access refused; reopen authorization from Home Assistant.'))
+            except (Refused,OSError,ValueError,TypeError,KeyError) as error:
+                message=action_logging.safe_error(error)
+                self.send(403,dict(ok=False,message=message))
         do_GET=dispatch;do_POST=dispatch;do_HEAD=dispatch;do_OPTIONS=dispatch;do_PUT=dispatch;do_DELETE=dispatch;do_PATCH=dispatch
     return Handler
 
@@ -239,7 +269,7 @@ def start(ctx):
         if type(mapping) is not int or not 1<=mapping<=65535 or ctx.operation_store.readiness_snapshot().get('status')!='repaired':raise Refused('Explicit host mapping/readiness required')
         channel=Channel(ctx,options,root,tls,witnesses)
         server=DirectServer(('0.0.0.0',8100),create_handler(channel),tls)
-        ctx.direct_channel=channel;ctx.direct_server=server;ctx.direct_error=''
+        server.action_ctx=ctx;ctx.direct_channel=channel;ctx.direct_server=server;ctx.direct_error=''
         threading.Thread(target=server.serve_forever,daemon=True).start()
     except (OSError,ValueError,KeyError,TypeError,RuntimeError):
         if server:server.server_close()

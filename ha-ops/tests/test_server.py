@@ -1,4 +1,5 @@
 import ast
+import pytest
 import importlib.util
 import io
 import json
@@ -77,6 +78,11 @@ def load_dev_harness():
     sys.modules["dev_harness"] = module
     spec.loader.exec_module(module)
     return server, module
+
+
+def business_state(value):
+    observational={'action_events','action_events_evicted','action_event_sequence','action_display_epoch','state_revision'}
+    return {key:item for key,item in value.items() if key not in observational}
 
 
 class ServerTests(unittest.TestCase):
@@ -248,8 +254,8 @@ class ServerTests(unittest.TestCase):
                 server.write_state({"deleted_devices_pending_confirmation": False})
                 self.assertFalse(server.run_deleted_devices_confirm_job())
                 state = server.read_state()
-                self.assertEqual(state["last_message"], "CATALOG: no deleted_devices confirmation pending.")
-                self.assertEqual(state["last_details"][-1], "CATALOG: no deleted_devices confirmation pending.")
+                self.assertIn("CATALOG: no deleted_devices confirmation pending.", state["last_message"])
+                self.assertIn("CATALOG: no deleted_devices confirmation pending.", state["last_details"][-1])
                 self.assertNotIn("No deleted_devices cleanup is pending confirmation.", state["last_details"])
         finally:
             i18n.EN_TEXT[key] = original
@@ -325,8 +331,8 @@ class ServerTests(unittest.TestCase):
                 with self.subTest(label=label):
                     ctx = JobContext(state)
                     self.assertFalse(action(ctx))
-                    self.assertEqual(ctx.updates[-1]["last_message"], expected)
-                    self.assertEqual(ctx.updates[-1]["last_details"][-1], expected)
+                    self.assertIn(expected, ctx.updates[-1]["last_message"])
+                    self.assertIn(expected, ctx.updates[-1]["last_details"][-1])
                     self.assertNotIn(forbidden, ctx.updates[-1]["last_details"])
         finally:
             i18n.EN_TEXT.update(originals)
@@ -1909,9 +1915,9 @@ class ServerTests(unittest.TestCase):
             details = "\n".join(lines)
 
             self.assertLess(elapsed, 0.15)
-            self.assertIn("Storage: unavailable from HA Ops App (timed out after 0.01s).", details)
-            self.assertIn("Host: unavailable from HA Ops App (timed out after 0.01s).", details)
-            self.assertIn("Docker: unavailable from HA Ops App (timed out after 0.01s).", details)
+            self.assertIn("Storage: unavailable from HA Ops App (The operation exceeded its configured time budget.", details)
+            self.assertIn("Host: unavailable from HA Ops App (The operation exceeded its configured time budget.", details)
+            self.assertIn("Docker: unavailable from HA Ops App (The operation exceeded its configured time budget.", details)
             self.assertNotIn("System journal:", details)
 
     def test_disk_usage_treats_docker_socket_errors_as_optional(self):
@@ -1945,7 +1951,7 @@ class ServerTests(unittest.TestCase):
             details = "\n".join(lines)
 
             self.assertIn("Disk usage summary (read-only).", details)
-            self.assertIn("Docker: unavailable from HA Ops App (socket denied).", details)
+            self.assertIn("Docker: unavailable from HA Ops App (A required file operation was denied.", details)
 
     def test_disk_usage_treats_unexpected_docker_payload_as_optional(self):
         server = load_server()
@@ -1973,7 +1979,7 @@ class ServerTests(unittest.TestCase):
 
             self.assertIn("Disk usage summary (read-only).", details)
             self.assertIn(
-                "Docker: unavailable from HA Ops App (Docker API response has an unexpected schema.).",
+                "Docker: unavailable from HA Ops App (The command envelope or review arguments are invalid.",
                 details,
             )
 
@@ -2010,7 +2016,7 @@ class ServerTests(unittest.TestCase):
             before = ctx.read_state()
             response = self.post_json(server, "/disk-usage")
             self.assertEqual(response.responses[-1], 409)
-            self.assertEqual(ctx.read_state(), before)
+            self.assertEqual(business_state(ctx.read_state()), business_state(before))
             self.assertFalse(json.loads(response.wfile.getvalue().decode())["ok"])
 
     def test_maintenance_actions_are_disabled_during_pending_deleted_devices(self):
@@ -2321,7 +2327,7 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(server._CTX.run_retained_devices_delete_job(submitted))
             state = server.read_state()
             self.assertEqual(cleared, [])
-            self.assertEqual(state["last_message"], "Retained devices preview changed. Run Check retained devices again.")
+            self.assertIn("Retained devices preview changed. Run Check retained devices again.", state["last_message"])
             self.assertEqual(state["last_retained_devices_rows"], [row_b])
 
     def test_retained_devices_delete_uses_stable_identity_not_row_index(self):
@@ -3105,7 +3111,8 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(state["deleted_devices_pending_confirmation"])
             self.assertTrue(rollback_path.exists())
             self.assertIn("Manual recovery is required", state["last_message"])
-            self.assertTrue(any("device compensation failed" in detail for detail in state["last_details"]))
+            self.assertTrue(any("Context: error_type=" in detail for detail in state["last_details"]))
+            self.assertNotIn("device compensation failed", "\n".join(state["last_details"]))
 
     def test_deleted_entities_absent_and_legacy_rollback_leave_entity_registry_untouched(self):
         server = load_server()
@@ -3299,7 +3306,8 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(state.get("deleted_devices_pending_confirmation", False))
             self.assertEqual(state["last_deleted_devices_count"], 1)
             self.assertIn("Old Button", state["last_deleted_devices_preview"])
-            self.assertIn("start failed", state["last_message"])
+            self.assertIn("error_type=RuntimeError", state["last_message"])
+            self.assertNotIn("start failed", state["last_message"])
 
     def test_refresh_clears_deleted_devices_preview_without_pending_cleanup(self):
         server = load_server()
@@ -3729,7 +3737,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(state["last_deleted_devices_count"], 1)
             self.assertIn("Old Button", state["last_deleted_devices_preview"])
             self.assertEqual(state["deleted_devices_recovery_phase"], "manual_recovery")
-            self.assertIn("start failed", "\n".join(state["last_details"]))
+            self.assertIn("error_type=RuntimeError", "\n".join(state["last_details"]))
 
     def test_deleted_devices_failed_restore_preserves_manual_recovery_state(self):
         server = load_server()
@@ -4110,7 +4118,8 @@ class ServerTests(unittest.TestCase):
             self.assertIsNone(state["deleted_devices_applied_fingerprint"])
             self.assertEqual(state["last_deleted_devices_count"], 1)
             self.assertIn("Old Button", state["last_deleted_devices_preview"])
-            self.assertIn("start failed", state["last_message"])
+            self.assertIn("error_type=RuntimeError", state["last_message"])
+            self.assertNotIn("start failed", state["last_message"])
 
 
     def test_docker_api_negotiation_uses_numeric_versions_and_bounds(self):
@@ -4353,7 +4362,7 @@ class ServerTests(unittest.TestCase):
             before = server.read_state()
             response = self.post_json(server, "/docker-build-cache-prune")
             self.assertEqual(response.responses[-1], 409)
-            self.assertEqual(server.read_state(), before)
+            self.assertEqual(business_state(server.read_state()), business_state(before))
             payload = json.loads(response.wfile.getvalue().decode())
             self.assertFalse(payload["ok"])
             self.assertIn("Protection mode is enabled", payload["message"])
@@ -4902,7 +4911,8 @@ class ServerTests(unittest.TestCase):
                     current=ctx.read_state()
                     self.assertIsNone(current["active_operation"])
                     self.assertEqual(current["last_status"], "error")
-                    self.assertEqual(current["last_message"], "fixture exception" if raises else "fixture refusal")
+                    self.assertIn("Code: unexpected_error" if raises else "fixture refusal", current["last_message"])
+                    if raises:self.assertNotIn("fixture exception", current["last_message"])
                     self.assertEqual(current["command_records"][command_id]["status"], "terminal")
                     self.assertTrue(ctx.operation_store.claim_command(str(uuid.uuid4()), action, current["operation_generation"], {})[0])
 
@@ -4922,7 +4932,8 @@ class ServerTests(unittest.TestCase):
                 current=ctx.read_state()
                 self.assertGreater(current["operation_generation"], generation)
                 self.assertEqual(current["last_status"], "error")
-                self.assertEqual(current["last_message"], "injected read-thread exit")
+                self.assertIn("Code: unexpected_error", current["last_message"])
+                self.assertNotIn("injected read-thread exit", current["last_message"])
                 self.assertEqual(current["command_records"][command_id]["status"], "terminal")
                 # A duplicate late completion cannot replace newer same-action diagnostics.
                 ctx.write_state(dict(last_action=action, last_status="running", last_message="newer preparation"))
@@ -5103,7 +5114,7 @@ class ServerTests(unittest.TestCase):
             })
 
             self.assertFalse(result["ok"])
-            self.assertEqual(result["message"], server.app_context.state_store.READINESS_BLOCKED_MESSAGE)
+            self.assertIn("Code: unexpected_error", result["message"])
 
     def test_ws_mvp_has_no_reload_dependency_for_running_or_command_results(self):
         server = load_server()
@@ -5350,7 +5361,10 @@ def test_native_preview_diagnostics_bounded_both_directions_and_never_repeat(tmp
         value = command(ctx, 'native_preview', {'direction': direction}, command_id)
         assert value['ok'], value
         result = value['native_result']
-        emitted = lines[start:]
+        emitted = [line for line in lines[start:] if line.startswith("Native Preview ")]
+        journey=[row for row in ctx.read_state()["action_events"] if row.get("command_id")==command_id.lower()]
+        assert journey[-1]["outcome"]=="succeeded"
+        assert [row["stage"] for row in journey if row["outcome"]=="progress"]==["request_validation","source_validation","read_data","response"]
         assert len(emitted) == 4
         assert all(f'id={command_id.lower()} direction={direction}' in line and len(line) < 300 for line in emitted)
         assert [line.split('stage=')[1].split()[0] for line in emitted] == [
@@ -5367,15 +5381,16 @@ def test_native_preview_diagnostics_bounded_both_directions_and_never_repeat(tmp
         assert ('HA to Git' if direction == 'save' else 'Git to HA') in state['last_details'][0]
         assert web.log_text_for_state(ctx, state, state['last_status'], False, None).splitlines() == state['last_details']
         replay = command(ctx, 'native_preview', {'direction': direction}, command_id)
-        assert replay['duplicate'] and len(lines) == start + 4
+        assert replay['duplicate']
+        assert len([line for line in lines[start:] if line.startswith('Native Preview ')])==4
     assert command(ctx, 'native_preview')['ok']
-    assert 'direction=save' in lines[-1]  # Legacy no-payload Preview.
+    assert 'direction=save' in next(line for line in reversed(lines) if line.startswith('Native Preview '))  # Legacy no-payload Preview.
     # File count cannot increase event count or leak names/content.
     for index in range(25):
         (root / 'homeassistant' / f'private-{index}.yaml').write_text('secret-value\n')
-    count = len(lines)
+    count = len([line for line in lines if line.startswith('Native Preview ')])
     assert command(ctx, 'native_preview', {'direction': 'save'})['ok']
-    assert len(lines) == count + 4
+    assert len([line for line in lines if line.startswith('Native Preview ')]) == count + 4
     assert all(not any(value in line for value in ('homeassistant', '<script>', 'diff --git', 'secret-value', 'private-')) for line in lines)
 
 
@@ -5391,37 +5406,38 @@ def test_native_preview_diagnostics_empty_failure_redaction_and_response_limit(t
     for payload in ({'direction': 'save'}, {'direction': 'apply'}, {}):
         value = command(ctx, 'native_preview', payload)
         assert value['ok'], value
-        assert 'changes=0 warnings=0' in lines[-1] and 'no_changes=yes' in lines[-1]
+        assert value['native_result'].get('patches',[])==[]
+        assert 'no changes' in ctx.read_state()['last_message'].lower()
         assert ctx.read_state()['last_status'] == 'success'
     native.confirm({'include': ['homeassistant'], 'exclude': []})
     # Actual source failure occurs before comparison, and never prints raw cause.
     prepared_bytes = native.prepared_path.read_bytes()
     native.prepared_path.unlink()
-    count = len(lines)
+    count = len([line for line in lines if line.startswith('Native Preview ')])
     value = command(ctx, 'native_preview', {'direction': 'save'})
-    assert not value['ok'] and len(lines) == count + 3
-    assert 'category=preview_refused last_stage=validate_source_scope' in lines[-1]
+    assert not value['ok'] and len([line for line in lines if line.startswith('Native Preview ')]) == count + 3
+    assert 'category=preview_refused last_stage=validate_source_scope' in next(line for line in reversed(lines) if line.startswith('Native Preview '))
     native.prepared_path.write_bytes(prepared_bytes)
     secret = 'ssh://credential:secret@private.invalid/homeassistant/key\nRAW STDERR'
-    count = len(lines)
+    count = len([line for line in lines if line.startswith('Native Preview ')])
     with mock.patch.object(native, '_tree', side_effect=PermissionError(secret)):
         value = command(ctx, 'native_preview', {'direction': 'apply'})
-    assert not value['ok'] and len(lines) == count + 3
-    assert 'category=permission' in lines[-1]
+    assert not value['ok'] and len([line for line in lines if line.startswith('Native Preview ')]) == count + 3
+    assert 'category=permission' in next(line for line in reversed(lines) if line.startswith('Native Preview '))
     assert secret not in '\n'.join(lines + ctx.read_state()['last_details'])
-    count = len(lines)
+    count = len([line for line in lines if line.startswith('Native Preview ')])
     with mock.patch('native_workflow.NativePreview.read', side_effect=RuntimeError(secret)):
         value = command(ctx, 'native_preview', {'direction': 'save'})
-    assert not value['ok'] and len(lines) == count + 4
-    assert 'category=internal_error last_stage=compare_files' in lines[-1]
+    assert not value['ok'] and len([line for line in lines if line.startswith('Native Preview ')]) == count + 4
+    assert 'category=internal_error last_stage=compare_files' in next(line for line in reversed(lines) if line.startswith('Native Preview '))
     assert secret not in '\n'.join(lines + ctx.read_state()['last_details'])
-    count = len(lines)
+    count = len([line for line in lines if line.startswith('Native Preview ')])
     previous_tickets = set(native.display_previews)
     with mock.patch('native_git.PATCH_RESULT_LIMIT', 1):
         value = command(ctx, 'native_preview', {'direction': 'save'})
-    assert not value['ok'] and len(lines) == count + 4
-    assert 'category=response_limit last_stage=response' in lines[-1]
-    assert not any('stage=complete' in line for line in lines[count:])
+    assert not value['ok'] and len([line for line in lines if line.startswith('Native Preview ')]) == count + 4
+    assert 'category=response_limit last_stage=response' in next(line for line in reversed(lines) if line.startswith('Native Preview '))
+    assert not any('stage=complete' in line for line in [line for line in lines if line.startswith('Native Preview ')][count:])
     assert set(native.display_previews) <= previous_tickets  # Oversized ticket is revoked.
     assert ctx.read_state()['last_status'] == 'error'
     assert not command(ctx, 'native_preview', {'direction': secret})['ok']
@@ -5502,7 +5518,7 @@ def test_encryption_policy_diagnostics_review_failure_publication_and_unknown(tm
         assert not refused['ok'] and refused['encryption_feedback']['phase']=='pre_effect'
         assert path in refused['message'] and 'No changes were published' in refused['message']
         assert ctx.read_state()['last_status']=='warning' and path in ctx.read_state()['last_message']
-        assert any('stage=validate' in line for line in lines) and any('stage=refused' in line for line in lines)
+        assert any(row['outcome']=='failed' and (row.get('feedback') or {}).get('code')==refused['encryption_feedback']['code'] for row in ctx.read_state()['action_events']), [(row['outcome'],(row.get('feedback') or {}).get('code')) for row in ctx.read_state()['action_events']]
         (root/'.gitignore').unlink()
         reviewed=command(ctx,'native_review_save',dict(purpose='encryption',selected=[path],subject='Encryption fixture'))
         assert reviewed['ok'] and reviewed['encryption_feedback']['phase']=='reviewed'
@@ -5556,3 +5572,61 @@ def test_encryption_policy_diagnostics_newer_same_generation_cannot_be_replaced(
         ctx.write_state(dict(command_records=records,last_details=['newer operation'],last_message='newer operation'))
     ctx.log=newer;diagnostic.emit('refused')
     assert ctx.read_state()['last_details']==['newer operation']
+
+
+def test_selection_diagnostic_unknown_metadata_never_formats_untrusted_exception():
+    import errno
+    from native_git import GitFailure
+    from selection_diagnostics import project
+    secret='DO-NOT-READ-MESSAGE-ARGS-CLASS-FILE-NOTES-OR-CAUSE'
+    class Untrusted(Exception):
+        def __str__(self):raise AssertionError('Exception text must not be inspected')
+        def __repr__(self):raise AssertionError('Exception repr must not be inspected')
+        @property
+        def __traceback__(self):raise AssertionError('Custom traceback attribute must not be inspected')
+    error=Untrusted(secret);error.diagnostic_code='scope_changed';error.diagnostic_context={'path':'/private/'+secret};error.__cause__=RuntimeError(secret)
+    code=compile('raise supplied','/private/'+secret,'exec')
+    try:exec(code,{'supplied':error})
+    except Untrusted as caught:feedback=project(caught,'transform')
+    assert feedback['code']=='unexpected_error' and feedback['context']['error_type']=='ApplicationError';assert secret not in json.dumps(feedback)
+    malicious=GitFailure(secret,stderr=secret.encode(),stdout=secret.encode(),diagnostic_code=secret,diagnostic_context={'path':'homeassistant/.storage/auth','line':secret,'resource':secret,'limit':float('inf')})
+    feedback=project(malicious,'transform');assert feedback['code']=='unexpected_error' and feedback['path']=='';assert secret not in json.dumps(feedback)
+    feedback=project(PermissionError(errno.EACCES,secret,'/private/'+secret),'snapshot');assert feedback['code']=='io_permission' and feedback['context']['errno_name']=='EACCES';assert secret not in json.dumps(feedback)
+
+
+@pytest.mark.parametrize('route',['/native-review-save','/native-review-apply','/native-apply-logs'])
+@pytest.mark.parametrize('body',[b'[',b'\xff',b'{"command":1,"command":2}',b'{}'])
+def test_bounded_request_catch_preserves_original_pre_effect_hierarchy(tmp_path,route,body):
+    import action_logging
+    from test_native_save import save_fixture,fingerprint
+    from test_native_workflow import workflow,git
+    ctx,w,root,remote=save_fixture.__wrapped__(workflow.__wrapped__(tmp_path),tmp_path)
+    handler=web.create_handler(ctx) if 'web' in globals() else __import__('web').create_handler(ctx)
+    request=handler.__new__(handler);request.path=route;request.command='POST';request.rfile=io.BytesIO(body);request.wfile=io.BytesIO();request.headers=Message()
+    request.headers['Content-Type']='application/json';request.headers['Content-Length']=str(len(body));request.headers['Accept']='application/json';request.headers['X-HA-Ops-User-Action']='manual';codes=[]
+    request.send_response=codes.append;request.send_header=lambda *args:None;request.end_headers=lambda:None
+    before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),dict(w.encryption.pending))
+    request.do_POST()
+    read_refusal=route=='/native-apply-logs' and body==b'{}'
+    assert codes[-1]==(409 if read_refusal else 400)
+    row=ctx.read_state()['action_events'][-1]
+    assert row['outcome']=='failed' and row['feedback']['phase']==('read_failed' if read_refusal else 'operation_pre_effect') and row['hierarchy']
+    assert row['stage']==row['feedback']['stage']==row['hierarchy'][0]['stage']
+    assert row['hierarchy'][0]['role']=='failure' and row['hierarchy'][0]['causes'][0]['type']!='DetectedRefusal'
+    assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),w.encryption.pending)==before
+
+
+@pytest.mark.parametrize('status',[400,409,500])
+@pytest.mark.parametrize('kind',['html','json'])
+def test_real_response_adapter_records_rejected_status(tmp_path,status,kind):
+    import action_logging,web
+    from test_native_save import save_fixture
+    from test_native_workflow import workflow
+    ctx,*_=save_fixture.__wrapped__(workflow.__wrapped__(tmp_path),tmp_path)
+    Handler=web.create_handler(ctx);request=Handler.__new__(Handler);request.path='/disk-usage';request.command='POST';request.wfile=io.BytesIO();codes=[]
+    request.send_response=codes.append;request.send_header=lambda *args:None;request.end_headers=lambda:None
+    with action_logging.scope(ctx,'disk_usage'):
+        if kind=='html':request.send_html('Inert shell',status)
+        else:request.send_json({'ok':False,'message':'Fixed safe refusal'},status)
+    row=ctx.read_state()['action_events'][-1];assert codes==[status] and row['outcome'] in ('failed','unknown') and row['hierarchy']
+    assert row['outcome']!='succeeded'
