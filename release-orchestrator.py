@@ -588,7 +588,7 @@ class Runner:
     def prepare_recovery_metadata(self):
         self.context()
         same=self.state['same_version']; implementation=same['implementation']
-        message=self.p.git('log','-1','--format=%B',same['original'])+'\n\nRelease-Recovery-For: '+same['original']
+        message=policy.recovery_message(same['original'])
         tree=self.p.git('rev-parse',implementation+'^{tree}')
         issuance=dict(parent=implementation,tree=tree,message=message,same_version=same,intent_digest=self.state['intent_digest'])
         head=self.p.git('rev-parse','HEAD')
@@ -873,6 +873,7 @@ class Runner:
                 if 'original_lineage' in archive and hashlib.sha256(base64.b64decode(archive['original_lineage'],validate=True)).hexdigest()!=archive.get('original_lineage_sha256'):raise Blocked('original same-version lineage archive mismatch')
                 if 'checkpoint' in archive and hashlib.sha256(base64.b64decode(archive['checkpoint'], validate=True)).hexdigest() != archive.get('checkpoint_sha256'):
                     raise Blocked('lineage checkpoint archive mismatch')
+                if old.get('same_version'):self.p.same_version_guard(old.get('metadata_sha') or old['intent']['implementation_sha'])
                 return {'rebound': True, 'intent_digest': old['intent_digest']}
             if hashlib.sha256(raw).hexdigest() != expected: raise Blocked('stale original coordinator digest')
             allowed = {'schema', 'status', 'phase', 'root', 'gitdir', 'origin', 'intent', 'intent_digest',
@@ -904,7 +905,7 @@ class Runner:
                     prior_lineage_raw=publication.read_private(self.p.private/lineage,16*1024*1024)
             elif old['phase'] == 'metadata-publication':
                 allowed |= {'bootstrap', 'hosted_recovery', 'implementation_ci', 'lineage', 'metadata_issuance',
-                            'metadata_sha', 'metadata_tree', 'version', 'predecessor', 'qualification', 'scratch', 'metadata-publication_ci', 'retired_metadata'}
+                            'metadata_sha', 'metadata_tree', 'version', 'predecessor', 'qualification', 'scratch', 'metadata-publication_ci', 'retired_metadata', 'same_version'}
                 sha = old.get('metadata_sha')
                 if (old['status'] != 'active' or set(old) - allowed or not publication.SHA.fullmatch(str(sha))
                         or old.get('effect') != {'name': 'publish-metadata-publication', 'sha': sha}):
@@ -920,8 +921,15 @@ class Runner:
                 if (self.p.git('rev-parse', sha + '^') != implementation
                         or self.p.git('rev-parse', sha + '^{tree}') != old.get('metadata_tree')
                         or self.p.command(['python3', 'release-policy.py', 'version', sha]) != old.get('version')
-                        or self.p.git('log', '-1', '--format=%B', sha) != metadata.historical_commit_message(old['intent']['kind'], old['intent']['impact'], old['intent']['notes'])):
+                        or (not old.get('same_version') and self.p.git('log', '-1', '--format=%B', sha) != metadata.historical_commit_message(old['intent']['kind'], old['intent']['impact'], old['intent']['notes']))):
                     raise Blocked('failed metadata commit identity changed')
+                if old.get('same_version'):
+                    seal=policy.recovery_seal(sha);same_old=old['same_version']
+                    if (not seal or same_old!={'original':seal['original'],'implementation':implementation,'version':old['version']} or seal['implementation']!=implementation or old.get('metadata_issuance')!={'parent':implementation,'tree':old['metadata_tree'],'message':policy.recovery_message(seal['original']),'same_version':same_old,'intent_digest':old['intent_digest']}):raise Blocked('failed recovery seal identity changed')
+                    lineage=old.get('lineage',{}).get('file','')
+                    if not re.fullmatch(r'coordinator-lineage-[0-9a-f-]+\.json',lineage):raise Blocked('invalid original lineage path')
+                    prior_lineage_raw=publication.read_private(self.p.private/lineage,16*1024*1024)
+                    self.p.same_version_guard(sha)
                 self.p.command(['python3', 'release-policy.py', 'check', implementation, sha, '--metadata-only', '--without-tag'])
                 retirement = {'sha': sha, 'version': old['version']}
                 retirement['ci'] = self.failed_metadata_facts(retirement)
@@ -963,6 +971,7 @@ class Runner:
             if published:
                 archive.update(published_successor=published,checkpoint=base64.b64encode(checkpoint_raw).decode(),checkpoint_sha256=hashlib.sha256(checkpoint_raw).hexdigest())
                 if prior_lineage_raw is not None:archive.update(original_lineage=base64.b64encode(prior_lineage_raw).decode(),original_lineage_sha256=hashlib.sha256(prior_lineage_raw).hexdigest())
+            if retirement and prior_lineage_raw is not None:archive.update(original_lineage=base64.b64encode(prior_lineage_raw).decode(),original_lineage_sha256=hashlib.sha256(prior_lineage_raw).hexdigest())
             if retirement:
                 archive.update(checkpoint=base64.b64encode(checkpoint_raw).decode(), checkpoint_sha256=hashlib.sha256(checkpoint_raw).hexdigest(),
                                failed_metadata=retirement, origin_main=retirement['sha'], tag_absent=True)
@@ -987,6 +996,7 @@ class Runner:
                 if fresh!=published['ci']:raise Pending('published predecessor changed during archival')
                 if publication.read_private(self.p.path)!=checkpoint_raw:raise Blocked('published checkpoint changed before activation')
                 if prior_lineage_raw is not None and publication.read_private(self.p.private/old['lineage']['file'],16*1024*1024)!=prior_lineage_raw:raise Blocked('original lineage changed before activation')
+            if retirement and prior_lineage_raw is not None and publication.read_private(self.p.private/old['lineage']['file'],16*1024*1024)!=prior_lineage_raw:raise Blocked('original lineage changed before activation')
             self.guard(intent['implementation_sha'])
             if retirement and publication.read_private(self.p.path) != checkpoint_raw:
                 raise Blocked('failed metadata checkpoint changed before activation')

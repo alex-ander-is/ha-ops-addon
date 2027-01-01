@@ -122,39 +122,57 @@ def _standard_release(base, head, metadata_only=False, require_tag=True, check_e
     return old, new, kind
 
 
-def recovery_source(original, implementation):
-    if not re.fullmatch('[0-9a-f]{40}', original): raise ReleaseError('invalid recovery predecessor')
-    if original == run_git('rev-parse', implementation): raise ReleaseError('recovery requires a strict descendant')
-    run_git('merge-base', '--is-ancestor', original, implementation)
-    message = run_git('log', '-1', '--format=%B', original)
-    if re.search(r'^Release-Recovery-For:', message, re.M | re.I): raise ReleaseError('recursive recovery predecessor')
-    parents = run_git('rev-list', '--parents', '-n', '1', original).split()[1:]
-    if len(parents) != 1: raise ReleaseError('ordinary recovery predecessor must have one parent')
-    result = _standard_release(parents[0], original, True, False, False)
-    if run_git('log', '--full-history', '--format=%H', original+'..'+implementation, '--', *sorted(METADATA_PATHS)):
+MAX_RECOVERY_DEPTH = 32
+
+
+def _unchanged_recovery_metadata(original, implementation):
+    if original == run_git('rev-parse', implementation):raise ReleaseError('recovery requires a strict descendant')
+    run_git('merge-base','--is-ancestor',original,implementation)
+    if run_git('log','--full-history','--format=%H',original+'..'+implementation,'--',*sorted(METADATA_PATHS)):
         raise ReleaseError('release metadata changed after failed predecessor')
     for path in METADATA_PATHS:
-        if run_git('ls-tree', original, '--', path) != run_git('ls-tree', implementation, '--', path):
-            raise ReleaseError('recovery metadata identity differs')
-    return result
+        if run_git('ls-tree',original,'--',path)!=run_git('ls-tree',implementation,'--',path):raise ReleaseError('recovery metadata identity differs')
+
+
+def recovery_chain(head):
+    """Validate one bounded public chain, returning its ordinary business root."""
+    current=run_git('rev-parse',head);seen=set();seals=[]
+    for _ in range(MAX_RECOVERY_DEPTH+1):
+        if current in seen:raise ReleaseError('duplicate recovery predecessor')
+        seen.add(current)
+        message=run_git('log','-1','--format=%B',current)
+        rows=re.findall(r'^release-recovery-for:.*$',message,re.M|re.I)
+        parents=run_git('rev-list','--parents','-n','1',current).split()[1:]
+        if len(parents)!=1:raise ReleaseError('recovery metadata must have one parent')
+        if not rows:
+            result=_standard_release(parents[0],current,True,False,False);root=current;root_message=message;break
+        if len(seals)>=MAX_RECOVERY_DEPTH:raise ReleaseError('recovery chain depth exceeded')
+        if len(rows)!=1 or not re.fullmatch(r'Release-Recovery-For: [0-9a-f]{40}',rows[0]):raise ReleaseError('recovery requires one canonical provenance trailer')
+        original=rows[0].split(': ',1)[1];implementation=parents[0]
+        if run_git('rev-parse',current+'^{tree}')!=run_git('rev-parse',implementation+'^{tree}'):raise ReleaseError('recovery seal must preserve the reviewed tree')
+        _unchanged_recovery_metadata(original,implementation)
+        seals.append((current,original,implementation,message));current=original
+    else:raise ReleaseError('recovery chain depth exceeded')
+    for commit,original,implementation,message in seals:
+        if message!=root_message+'\n\nRelease-Recovery-For: '+original:raise ReleaseError('recovery business message differs from original metadata')
+    return dict(root=root,message=root_message,result=result,seals=seals)
+
+
+def recovery_source(original, implementation):
+    if not re.fullmatch('[0-9a-f]{40}',original):raise ReleaseError('invalid recovery predecessor')
+    chain=recovery_chain(original);_unchanged_recovery_metadata(original,implementation)
+    return chain['result']
+
+
+def recovery_message(original):
+    return recovery_chain(original)['message']+'\n\nRelease-Recovery-For: '+original
 
 
 def recovery_seal(head):
-    message = run_git('log', '-1', '--format=%B', head)
-    rows = re.findall(r'^release-recovery-for:.*$', message, re.M | re.I)
-    if not rows: return None
-    if len(rows) != 1 or not re.fullmatch(r'Release-Recovery-For: [0-9a-f]{40}', rows[0]):
-        raise ReleaseError('recovery requires one canonical provenance trailer')
-    original = rows[0].split(': ',1)[1]
-    parents = run_git('rev-list', '--parents', '-n', '1', head).split()[1:]
-    if len(parents) != 1: raise ReleaseError('recovery seal must have one parent')
-    implementation = parents[0]
-    if run_git('rev-parse', head+'^{tree}') != run_git('rev-parse', implementation+'^{tree}'):
-        raise ReleaseError('recovery seal must preserve the reviewed tree')
-    result = recovery_source(original, implementation)
-    if message != run_git('log','-1','--format=%B',original)+'\n\nRelease-Recovery-For: '+original:
-        raise ReleaseError('recovery business message differs from original metadata')
-    return dict(original=original, implementation=implementation, version=result[1], kind=result[2], old=result[0])
+    message=run_git('log','-1','--format=%B',head)
+    if not re.search(r'^release-recovery-for:',message,re.M|re.I):return None
+    chain=recovery_chain(head);commit,original,implementation,_=chain['seals'][0];result=chain['result']
+    return dict(original=original,implementation=implementation,version=result[1],kind=result[2],old=result[0])
 
 
 def check_release(base, head, metadata_only=False, require_tag=True):

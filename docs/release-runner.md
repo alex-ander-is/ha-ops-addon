@@ -292,6 +292,14 @@ original exact source identity.
 ## Retain an exact failed untagged version
 
 `./release-runner rebind --same-version --intent <reviewed-intent.json> --from-digest <original-coordinator-sha256>`
+
+Repeated failed, untagged recovery seals use the same guarded command. Each seal
+keeps one immediate failed-predecessor trailer and the original ordinary release
+business message. The runner and publisher validate a bounded chain (at most 32
+seals), preserve prior raw lineage with hashes, and still require fresh failed
+complete CI for the newest predecessor. A public seal never replaces owned local
+lineage or any implementation, metadata or tag CI gate.
+
 explicitly retains the version of an issued metadata commit whose latest required
 CI is definitively failed and whose version has no local or remote tag. Without
 this option, rebind retains its existing next-version successor behavior.

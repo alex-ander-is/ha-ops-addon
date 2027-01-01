@@ -125,6 +125,7 @@ class Publication:
         if same!={'original':original,'implementation':implementation,'version':same.get('version')}:
             raise Blocked('same-version mode identity mismatch')
         identity={'intent':state['intent'],'review_digest':state['review_digest'],'origin':state['origin'],'workflow':state['workflow'],'same_version':same}
+        if 'status_closeout' in state:identity['status_closeout']=state['status_closeout']
         if hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()!=state['intent_digest']:
             raise Blocked('same-version immutable identity mismatch')
         name=state.get('lineage',{}).get('file','')
@@ -134,6 +135,31 @@ class Publication:
         if (hashlib.sha256(raw).hexdigest()!=archive.get('original_sha256') or archive['original_sha256']!=state['lineage']['original_sha256']
                 or hashlib.sha256(checkpoint).hexdigest()!=archive.get('checkpoint_sha256') or archive.get('same_version')!=same or archive.get('successor')!=state['intent_digest']):
             raise Blocked('same-version original archives changed')
+        # Each archived predecessor retains its own immutable local authority.
+        link=archive;successor_intent=state['intent']
+        for depth in range(policy.MAX_RECOVERY_DEPTH+1):
+            previous_raw=base64.b64decode(link['original'],validate=True)
+            previous_checkpoint=base64.b64decode(link['checkpoint'],validate=True)
+            if hashlib.sha256(previous_raw).hexdigest()!=link.get('original_sha256') or hashlib.sha256(previous_checkpoint).hexdigest()!=link.get('checkpoint_sha256'):raise Blocked('nested recovery archive hash mismatch')
+            previous=json.loads(previous_raw);saved_checkpoint=json.loads(previous_checkpoint)
+            if any(previous['intent'].get(key)!=successor_intent.get(key) for key in ('kind','impact','notes','context','failed_predecessor')):raise Blocked('nested recovery business intent changed')
+            previous_identity={key:previous[key] for key in ('intent','review_digest','origin','workflow')}
+            for key in ('same_version','status_closeout','published_successor'):
+                if key in previous:previous_identity[key]=previous[key]
+            if hashlib.sha256(json.dumps(previous_identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()!=previous.get('intent_digest'):raise Blocked('nested recovery intent mismatch')
+            binding=link.get('same_version') or {}
+            if (binding.get('original')!=previous.get('metadata_sha') or binding.get('version')!=previous.get('version') or saved_checkpoint.get('sha')!=previous.get('metadata_sha') or saved_checkpoint.get('phase')!='branch' or saved_checkpoint.get('ref')!='refs/heads/main' or saved_checkpoint.get('status') not in ('published','waiting') or saved_checkpoint.get('tag_object') is not None or saved_checkpoint.get('ci',{}).get('status')!='failed' or 'purpose' in saved_checkpoint or 'owner' in saved_checkpoint):raise Blocked('nested recovery failed checkpoint binding mismatch')
+            mode=previous.get('same_version')
+            if not mode:
+                break
+            previous_seal=policy.recovery_seal(previous['metadata_sha'])
+            if (not previous_seal or previous_seal['version']!=previous['version'] or previous_seal['implementation']!=previous['intent']['implementation_sha'] or mode!={'original':previous_seal['original'],'implementation':previous['intent']['implementation_sha'],'version':previous['version']} or saved_checkpoint.get('sha')!=previous['metadata_sha'] or saved_checkpoint.get('ci',{}).get('status')!='failed'):raise Blocked('nested recovery predecessor mismatch')
+            nested=base64.b64decode(link.get('original_lineage',''),validate=True)
+            if len(nested)>16*1024*1024 or hashlib.sha256(nested).hexdigest()!=link.get('original_lineage_sha256'):raise Blocked('nested recovery lineage hash mismatch')
+            child=json.loads(nested)
+            if (child.get('successor')!=previous['intent_digest'] or child.get('same_version')!=mode or child.get('original_sha256')!=previous.get('lineage',{}).get('original_sha256')):raise Blocked('nested recovery lineage binding mismatch')
+            link=child;successor_intent=previous['intent']
+        else:raise Blocked('nested recovery lineage depth exceeded')
         prior=json.loads(raw);old_checkpoint=json.loads(checkpoint)
         if prior.get('metadata_sha')!=original or prior.get('version')!=same['version'] or old_checkpoint.get('sha')!=original or old_checkpoint.get('ci',{}).get('status')!='failed':
             raise Blocked('same-version failed attempt identity changed')
@@ -144,7 +170,7 @@ class Publication:
         if head!=implementation and not old_reconciliation:
             if seal is None or seal['original']!=original or seal['implementation']!=implementation or state.get('metadata_sha')!=head:
                 raise Blocked('unowned recovery seal candidate')
-        elif seal is not None:raise Blocked('unexpected recovery seal implementation')
+        elif seal is not None and not old_reconciliation:raise Blocked('unexpected recovery seal implementation')
         if state['status']=='complete':
             saved=self.load()
             if (not saved or saved.get('sha')!=head or saved.get('phase')!='tag' or saved.get('ref')!='refs/tags/'+same['version']

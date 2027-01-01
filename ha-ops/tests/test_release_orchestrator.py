@@ -2186,3 +2186,58 @@ def test_closeout_status_span_preserves_historical_heading_and_body(release_fixt
     assert m.Runner(90,.01).review_details(intent)[2]['mechanically_qualified']
     assert plan.read_bytes().startswith(b'# '+CLOSEOUT_OLD.encode())
     assert b'Historical '+CLOSEOUT_OLD.encode()+b' body' in plan.read_bytes()
+
+
+def test_recursive_failed_seal_rebind_reaches_actual_publisher_closure(release_fixture,monkeypatch):
+    import base64,hashlib
+    module,root,remote,intent,path,prior,old_tag,control=release_fixture
+    p,ordinary,checkpoint=failed_metadata_fixture(release_fixture,monkeypatch)
+    ordinary_sha=json.loads(ordinary)['metadata_sha'];business=git(root,'log','-1','--format=%B',ordinary_sha)
+    red={ordinary_sha};status=module.ci.strict_status;publish=module.Runner.publish
+    def statuses(ref,sha,runs,remaining=lambda:15,observations=None):
+        saved=control.get('red_metadata_sha');control['red_metadata_sha']=sha if sha in red else None
+        try:return status(ref,sha,runs,remaining,observations=observations)
+        finally:control['red_metadata_sha']=saved
+    def publication(self,gate,sha,**kwargs):
+        if gate=='metadata-publication' and len(red)==1:red.add(sha)
+        return publish(self,gate,sha,**kwargs)
+    monkeypatch.setattr(module.ci,'strict_status',statuses);monkeypatch.setattr(module.Runner,'publish',publication)
+    module.Runner(90,.01).rebind(path,hashlib.sha256(ordinary).hexdigest(),same_version=True)
+    with pytest.raises(module.Failed):module.Runner(90,.01).run(path)
+    raw=(p.private/'coordinator.json').read_bytes();old=json.loads(raw);failed=old['metadata_sha'];prior_lineage=(p.private/old['lineage']['file']).read_bytes()
+    audit=json.loads((root/intent['review']).read_text())
+    (root/'second-fix.txt').write_text('Second independently reviewed repair\n');git(root,'add','second-fix.txt');git(root,'commit','-m','Second repair')
+    candidate=git(root,'rev-parse','HEAD');intent.update(implementation_sha=candidate,review='.codex-audit/runs/second-fix/state.json',scope=['second-fix.txt'])
+    audit.update(run='second-fix',commit=candidate,reviewed_tree=git(root,'rev-parse','HEAD^{tree}'),commit_snapshot={'head':candidate,'status':[]},events=[{'type':'committed','commit':candidate}],task_paths=intent['scope'])
+    target=root/intent['review'];target.parent.mkdir(parents=True);target.write_text(json.dumps(audit));path.write_text(json.dumps(intent))
+    expected=hashlib.sha256(raw).hexdigest();runner=module.Runner(90,.01)
+    assert runner.rebind(path,expected,same_version=True)['rebound']
+    assert module.Runner(90,.01).rebind(path,expected,same_version=True)['rebound']
+    current=json.loads((p.private/'coordinator.json').read_text());archive_path=p.private/current['lineage']['file'];archive=json.loads(archive_path.read_text())
+    assert base64.b64decode(archive['original_lineage'])==prior_lineage and base64.b64decode(archive['original'])==raw
+    runner.p.same_version_guard(candidate)
+    corrupted=dict(archive,original_lineage_sha256='0'*64);module.publication.durable_json(archive_path,corrupted)
+    with pytest.raises(module.publication.Blocked):runner.p.same_version_guard(candidate)
+    module.publication.durable_json(archive_path,archive)
+    for tamper in ('checkpoint','successor'):
+        changed=json.loads(json.dumps(archive));nested=json.loads(base64.b64decode(changed['original_lineage']))
+        if tamper=='checkpoint':
+            previous_checkpoint=json.loads(base64.b64decode(nested['checkpoint']));previous_checkpoint['sha']='a'*40
+            encoded=json.dumps(previous_checkpoint).encode();nested['checkpoint']=base64.b64encode(encoded).decode();nested['checkpoint_sha256']=hashlib.sha256(encoded).hexdigest()
+        else:nested['successor']='b'*64
+        encoded=json.dumps(nested).encode();changed['original_lineage']=base64.b64encode(encoded).decode();changed['original_lineage_sha256']=hashlib.sha256(encoded).hexdigest()
+        module.publication.durable_json(archive_path,changed)
+        with pytest.raises(module.publication.Blocked):runner.p.same_version_guard(candidate)
+        with pytest.raises(module.publication.Blocked):module.Runner(90,.01).rebind(path,expected,same_version=True)
+    module.publication.durable_json(archive_path,archive)
+    receipt=module.Runner(90,.01).run(path);seal=receipt['metadata_sha']
+    assert receipt['complete'] and receipt['version']==old['version']
+    assert git(root,'log','-1','--format=%B',seal)==business+'\n\nRelease-Recovery-For: '+failed
+    assert module.policy.recovery_seal(seal)['original']==failed
+    assert (p.private/old['lineage']['file']).read_bytes()==prior_lineage
+    assert git(remote,'rev-parse','main')==seal and git(remote,'rev-parse',old['version']+'^{}')==seal
+    git(root,'commit','--allow-empty','-m','Third reviewed implementation');third_parent=git(root,'rev-parse','HEAD')
+    git(root,'commit','--allow-empty','-m',business+'\n\nRelease-Recovery-For: '+seal);third=git(root,'rev-parse','HEAD')
+    assert module.policy.recovery_seal(third)['implementation']==third_parent
+    monkeypatch.setattr(module.policy,'MAX_RECOVERY_DEPTH',1)
+    with pytest.raises(module.policy.ReleaseError,match='depth'):module.policy.recovery_seal(third)
