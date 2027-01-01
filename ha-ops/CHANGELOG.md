@@ -2,6 +2,16 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.8.0
+
+- Keep tracking and encryption choices local until Apply
+- Edit Track and Encrypt without per-click server requests or global checkbox flashing.
+- Apply the complete reviewed selection in one guarded transaction, or revert all local choices without a request.
+- Preserve existing Git content during encryption changes and avoid automatically capturing unrelated plaintext files.
+- Keep full-width selection summaries vertical, with Apply and Revert aligned below the tree footer.
+- Widen selection review dialogs to 1280px or 90% of the viewport and separate file entries by one line.
+- Refresh tracking facts and accepted selections after successful publication and recovery inspection.
+
 ## 3.7.0
 
 - Keep tracking and encryption choices local until Apply
