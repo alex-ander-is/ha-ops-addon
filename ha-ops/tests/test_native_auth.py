@@ -261,7 +261,7 @@ def test_app_claim_readonly_replay_and_secret_redaction(tmp_path,own_key,monkeyp
     options['git_ssh_key']='invalid manual PRIVATE KEY secret sentinel'
     with mock.patch.object(auth,'_generated_bytes',side_effect=AssertionError('manual fallback')):
         failed=web.dispatch_command(ctx,'native_prepare',request('native_prepare'))
-        assert not failed['ok'] and failed['message']=='Git command failed'
+        assert not failed['ok'] and 'Code: source_unavailable' in failed['message']
     assert ctx.run_lock.acquire(blocking=False);ctx.run_lock.release()
     serialized=json.dumps([result,failed,web.dispatch_command(ctx,'replay'),ctx.read_state()]).encode()
     assert b'PRIVATE KEY' not in serialized and own_key.read_bytes().strip() not in serialized

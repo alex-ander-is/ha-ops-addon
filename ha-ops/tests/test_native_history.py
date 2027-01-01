@@ -707,7 +707,10 @@ def test_storage_history_failed_temp_cleanup_rechecks_owned_entry_after_wait(sto
         return state['core']
     monkeypatch.setattr(os,'fsync',sync);ctx.core_disposition=disposition
     result=confirm(ctx,review)
-    assert failed and observed and not result['ok'] and 'controlled temporary fsync failure' in result['message'],result
+    assert failed and observed and not result['ok'] and 'Code: io_failed' in result['message'] and 'controlled temporary fsync failure' not in result['message'],result
+    failure_event=ctx.read_state()['action_events'][-1]
+    assert failure_event['stage']=='before_live_write' and failure_event['feedback']['phase']=='operation_unknown'
+    assert any(cause['type']=='OSError' for branch in failure_event['hierarchy'] for cause in branch['causes'])
     assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
     assert calls==['stop'] and ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']
     assert len(temps)==1
@@ -739,7 +742,7 @@ def test_storage_history_failed_fsync_cannot_adopt_changed_temporary_payload(sto
         return original(fd)
     monkeypatch.setattr(os,'fsync',sync)
     result=confirm(ctx,review)
-    assert changed and not result['ok'] and 'controlled fsync failure after unknown payload change' in result['message'],result
+    assert changed and not result['ok'] and 'Code: io_failed' in result['message'] and 'controlled fsync failure after unknown payload change' not in result['message'],result
     assert len(temps)==1 and temps[0].read_bytes()==changed[0]
     assert (root/'homeassistant/.storage/lovelace').read_bytes()==before
     assert calls==['stop'] and ctx.read_state()['active_operation']['evidence']['storage_tree']['ready']

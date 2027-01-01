@@ -1429,3 +1429,29 @@ def test_selection_diagnostic_snapshot_reprojects_only_current_strict_metadata(s
         elif stale=='newer':raw['command_records']['newer']={**raw['command_records'][owner],'command_id':'newer','accepted_at':'9999-12-31T23:59:59Z'}
         else:raw['active_operation']={'command':'native_save','command_id':'foreign','evidence':{'phase':'pushing'}}
         stale_snapshot=snapshot(raw);assert path not in stale_snapshot['command_records'][owner]['result']['message'];assert '[REDACTED_HOST]' in stale_snapshot['command_records'][owner]['result']['message']
+
+
+def test_redacted_snapshot_does_not_mutate_original_nested_command_records():
+    import copy
+    import state
+    original={'command_records':{'owned':{'result':{'message':'homeassistant/configuration.yaml','encryption_feedback':{'path':'homeassistant/configuration.yaml'}}}}}
+    before=copy.deepcopy(original);projected=state.redacted_state_snapshot(original)
+    assert original==before and projected['command_records'] is not original['command_records']
+    assert projected['command_records']['owned']['result'] is not original['command_records']['owned']['result']
+    assert '[REDACTED_HOST]' in projected['command_records']['owned']['result']['message']
+
+
+def test_fixed_native_refusal_codes_match_their_natural_literal_producers():
+    import ast
+    from selection_diagnostics import REASONS
+    root=Path(__file__).resolve().parents[1]/'app';seen={};count=0
+    for name in ('native_apply.py','native_history.py','native_candidate.py','native_workflow.py'):
+        for call in ast.walk(ast.parse((root/name).read_text())):
+            if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Name) or call.func.id!='GitFailure' or not call.args:continue
+            code=next((kw.value.value for kw in call.keywords if kw.arg=='diagnostic_code' and isinstance(kw.value,ast.Constant)),None)
+            if not isinstance(code,str) or not (code.startswith(('apply_','history_','candidate_','workflow_')) or code in {'no_result_selected','file_size'}):continue
+            assert isinstance(call.args[0],ast.Constant) and isinstance(call.args[0].value,str)
+            literal=call.args[0].value;assert REASONS[code][0]==literal and REASONS[code][1]
+            assert code not in seen or seen[code]==literal
+            seen[code]=literal;count+=1
+    assert count>0

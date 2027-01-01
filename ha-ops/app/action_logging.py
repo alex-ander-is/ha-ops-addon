@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from selection_diagnostics import project, format_feedback, REASONS
 
 CURRENT=ContextVar('ha_ops_action',default=None)
+RETHROWN=ContextVar('ha_ops_logged_transport_error',default=None)
 EMITTING=ContextVar('ha_ops_action_sink',default=False)
 MAX_FRAMES=128
 MAX_CAUSES=16
@@ -220,7 +221,7 @@ class Action:
             if feedback is None:
                 reads={'disk_usage','native_preview','native_history','native_history_diff','native_tree','native_folders','native_preview_file','native_reload_file','deleted_devices_preview','retained_devices_preview','encryption_validate','encryption_status','native_apply_logs','help_read'}
                 safe['stage']=self.stage
-                safe.update(schema=1,command_id=self.command_id or self.action_id,generation=self.generation or 0,phase='read_failed' if self.action in reads else 'operation_unknown')
+                safe.update(schema=1,command_id=self.command_id or self.action_id,generation=self.generation or 0,phase='operation_pre_effect' if self.action in {'native_review_save','native_review_apply','native_review_restore'} else 'read_failed' if self.action in reads else 'operation_unknown')
                 if self.operation_id:safe['operation_id']=self.operation_id
                 format_feedback(safe)
             bound_feedback_path(safe,self.inputs);self.remember_path(safe)
@@ -264,6 +265,7 @@ class Action:
     def finish(self,result=None,error=None):
         if self.finished:return
         if error is not None:self.capture(error)
+        if self.primary_fatal and self.primary:self.stage=self.primary['stage']
         self.finished=True
         if self.queued:
             if not self.queue_emitted:self.emit('queued')
@@ -291,10 +293,12 @@ def scope(ctx,name,command_id=None,generation=None):
             existing.command_id=_id(command_id);existing.generation=_generation(generation)
         yield existing
         return
+    RETHROWN.set(None)
     action=Action(ctx,name,command_id,generation);token=CURRENT.set(action);action.emit('intent')
     try:yield action
     except BaseException as error:
         action.finish(error=error)
+        RETHROWN.set(error)
         raise
     finally:
         if not action.finished:action.finish(action.result)
@@ -518,3 +522,8 @@ def bound_feedback_path(feedback,inputs):
     if feedback.get('path') and feedback['path'] not in runtime_input_paths(inputs):
         feedback['path']='';format_feedback(feedback)
     return feedback
+
+
+def consume_rethrown(error):
+    captured=RETHROWN.get();RETHROWN.set(None)
+    return captured is error

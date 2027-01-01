@@ -171,12 +171,16 @@ def test_direct_unexpected_failure_is_owned_once_without_default_server_escape(s
     from types import SimpleNamespace
     import direct_access
     ctx,w,root,remote=save_fixture;sentinel='PRIVATE-DIRECT-FAILURE';responses=[]
-    channel=SimpleNamespace(ctx=ctx,fresh=mock.Mock(side_effect=RuntimeError(sentinel)))
+    failure=RuntimeError(sentinel);channel=SimpleNamespace(ctx=ctx,fresh=mock.Mock(side_effect=failure))
     Handler=direct_access.create_handler(channel);handler=Handler.__new__(Handler);handler.path='/direct/native-inspect-save';handler.command='POST';handler.headers={};handler.send=lambda status,value:responses.append((status,value))
-    handler.dispatch()
+    with pytest.raises(RuntimeError) as caught:handler.dispatch()
+    assert caught.value is failure and responses==[]
     rows=ctx.read_state()['action_events'];assert sum(row['outcome']=='intent' for row in rows)==1
     assert len([row for row in rows if row['outcome'] in ('failed','unknown')])==1
-    assert rows[-1]['action']=='native_inspect_save' and rows[-1]['hierarchy'] and responses[0][0]==500
+    assert rows[-1]['action']=='native_inspect_save' and rows[-1]['hierarchy']
+    server=direct_access.DirectServer.__new__(direct_access.DirectServer);server.action_ctx=ctx
+    with mock.patch('sys.exc_info',return_value=(type(failure),failure,None)),mock.patch.object(__import__('action_logging'),'quiet_failure') as extra:
+        server.handle_error(None,None);extra.assert_not_called()
     assert sentinel not in json.dumps([rows,responses])
 
 

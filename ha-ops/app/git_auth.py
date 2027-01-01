@@ -1,3 +1,4 @@
+import i18n
 import os
 import socket
 from native_paths import directory_at
@@ -46,7 +47,7 @@ def generate_deploy_key(work_dir, key_path, pub_path, run_command, log):
             ]
         )
     except FileNotFoundError as exc:
-        raise RuntimeError("ssh-keygen is not available inside the App image") from exc
+        raise i18n.error('error.guard_git_auth_ssh_keygen_is_not_available_inside_the_app_image') from exc
     if result.returncode != 0:
         raise RuntimeError(f"ssh-keygen failed:\n{result.stderr.strip() or result.stdout.strip()}")
 

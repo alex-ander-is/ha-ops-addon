@@ -458,7 +458,7 @@ def test_source_creation_blob_size_is_bounded_before_effect(creation_fixture):
         if args[:2]==('cat-file','-s'):return (str(BLOB_LIMIT+1)+'\n').encode()
         return raw(args,**kwargs)
     with mock.patch.object(w.git,'_raw',huge):result=command(ctx,'native_review_apply',{'selected':selected})
-    assert not result['ok'] and result['message']=='File is too large'
+    assert not result['ok'] and 'Code: file_size' in result['message']
     assert not (root/'homeassistant/new-parent').exists() and not calls
 
 
@@ -2098,7 +2098,7 @@ def test_large_public_patch_failed_validation_restart_exact_rollback(apply_fixtu
     assert len(review['native_result']['patch'].encode())>1_560_000
     ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('selected real workflow validation failure'))
     started=time.monotonic();applied=_apply(ctx,review['native_result'])
-    assert not applied['ok'] and 'validation failure' in applied['message'],applied
+    assert not applied['ok'] and 'error_type=RuntimeError' in applied['message'] and 'validation failure' not in applied['message'],applied
     apply_seconds=time.monotonic()-started
     for path in paths:assert (root/path).read_bytes()==expected[path]
     op=ctx.read_state()['active_operation'];assert 'patch' not in op['evidence']
@@ -2126,7 +2126,7 @@ def test_encoded_apply_review_refusal_retains_no_approval(apply_fixture):
     ctx,w,root,remote,calls=apply_fixture
     with mock.patch('native_apply.PATCH_RESULT_LIMIT',1):
         result=command(ctx,'native_review_apply',{'selected':['homeassistant/configuration.yaml']})
-    assert not result['ok'] and '1 bytes' in result['message']
+    assert not result['ok'] and 'Code: response_budget' in result['message'] and 'limit=1' in result['message']
     assert w.apply.reviewed is None and ctx.read_state()['active_operation'] is None
 
 
@@ -2878,7 +2878,7 @@ def test_extensionless_storage_candidate_uses_strict_json_before_stop(lovelace_f
     from test_native_save import candidate_review
     ctx,w,root,remote,calls,*_=lovelace_fixture
     review,_,_=candidate_review(ctx,'homeassistant/.storage/lovelace',bad,'apply')
-    assert not review['ok'] and 'syntax validation failed' in review['message']
+    assert not review['ok'] and 'Code: syntax_invalid' in review['message'] and ctx.read_state()['action_events'][-1]['feedback']['phase']=='operation_pre_effect'
     assert not calls and w.apply.reviewed is None
 
 

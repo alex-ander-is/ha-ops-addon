@@ -588,7 +588,7 @@ class AppContext:
         status,value=supervisor.observe_supervisor('POST','/host/reboot',{'force':False},lambda command:self.run_command(command,timeout=20),max_time=15)
         if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
         if (400<=status<=599 and isinstance(value,dict) and value.get('result')=='error' and isinstance(value.get('error_key'),str) and value['error_key']):raise supervisor.HostRebootReturnedError(status)
-        raise RuntimeError('Host reboot response is unknown; the attempt remains consumed')
+        raise i18n.error('error.guard_app_context_host_reboot_response_is_unknown_the_attempt_remains_consumed')
 
     def lifecycle_remote_inflight(self):
         try:
@@ -686,14 +686,14 @@ class AppContext:
     def _native_tool_source(self):
         """Read-only tools share prepared-source authority, never an old checkout."""
         w=self.native_workflow;prepared=w._prepared()
-        if not prepared:raise RuntimeError('Refresh Git Source before checking native source history')
+        if not prepared:raise i18n.error('error.guard_app_context_refresh_git_source_before_checking_native_source_history')
         binding=(w._index_snapshot(),w._read_file(w.data,b'prepared.json'))
         version=self.addon_version();generation=self.read_state()['operation_generation']
         def fresh():
             w.save._source_fresh(self,prepared)
             w._check_configuration(prepared,self.load_options())
             if self.addon_version()!=version or self.read_state()['operation_generation']!=generation:
-                raise RuntimeError('Native tool source authority changed')
+                raise i18n.error('error.guard_app_context_native_tool_source_authority_changed')
             w._expect_prepared_authority(binding)
         w._verify_index(prepared);fresh()
         return dict(native_git=w.git,source=prepared['source'],freshness=fresh,

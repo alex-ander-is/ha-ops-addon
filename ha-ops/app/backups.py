@@ -1,3 +1,4 @@
+import i18n
 from datetime import datetime, timezone
 
 import policies
@@ -226,7 +227,7 @@ def ensure_fresh_system_backup(
 
     backup_location = default_backup_mount() if option_bool(options, "backup_require_location", True) else None
     if option_bool(options, "backup_require_location", True) and not backup_location:
-        raise RuntimeError("No default backup location is configured. Configure Store in NAS or disable backup_require_location.")
+        raise i18n.error('error.guard_backups_no_default_backup_location_is_configured_configure_store_in_nas_or_disable_backup_require_location')
 
     add_detail(details, f"No fresh system backup found within {status['max_age_hours']} hour(s). Creating full system backup.")
     slug = create_ha_backup(options.get("ha_backup_name_prefix", "ha-ops"), backup_location=backup_location)

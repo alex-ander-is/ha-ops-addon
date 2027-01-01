@@ -1,3 +1,4 @@
+from native_git import GitFailure
 
 import action_logging
 from http.server import BaseHTTPRequestHandler
@@ -491,7 +492,7 @@ def assert_command_readiness(ctx, action, expected_generation=None):
         return expected_generation
     generation = guard(action)
     if expected_generation is not None and int(generation) != int(expected_generation):
-        raise RuntimeError(state_store.READINESS_BLOCKED_MESSAGE)
+        raise i18n.error('error.guard_state_startup_readiness')
     return generation
 
 
@@ -882,7 +883,7 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
         try:
             ok, state, locked = reserve_action_slot(ctx, command)
             if not ok or command_in_flight(ctx.read_state()):
-                raise RuntimeError("Another command is active or requires recovery")
+                raise i18n.error("error.command_recovery_required")
             def identity(current):
                 return tuple(current.get(key) for key in (
                     "last_deleted_devices_fingerprint", "last_deleted_devices_generated_at",
@@ -895,13 +896,13 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
                         or current.get("deleted_devices_pending_confirmation")
                         or current.get("deleted_devices_recovery_phase") not in (None, "", "none")
                         or current.get(state_store.ACTIVE_OPERATION_KEY)):
-                    raise RuntimeError("Deleted entries preview changed. Run Check deleted devices again.")
+                    raise i18n.error('error.guard_web_deleted_entries_preview_changed_run_check_deleted_devices_again')
             validate(state)
             diff = registry_cleanup.proposed_deleted_devices_diff(ctx.config_dir, expected[0])
             validate(ctx.read_state())
             result = command_result(True, diff=diff, fingerprint=expected[0], generated_at=expected[1], owner=expected[2])
             if len(json.dumps(result).encode("utf-8")) > registry_cleanup.PROPOSED_DIFF_MAX_BYTES:
-                raise RuntimeError("Proposed diff is too large to display completely.")
+                raise i18n.error('error.guard_web_proposed_diff_is_too_large_to_display_completely')
             return result
         except Exception as exc:
             action_logging.capture(exc)
@@ -912,9 +913,9 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
         try:
             state = ctx.read_state()
             if state.get(state_store.ACTIVE_OPERATION_KEY) or state.get("last_status") == "running" or command_in_flight(state):
-                raise RuntimeError(_("error.active_operation"))
+                raise i18n.error('error.active_operation')
             if not state.get("deleted_devices_pending_confirmation") or not state.get("deleted_devices_rollback_path"):
-                raise RuntimeError(_("error.deleted_devices_cleanup_not_pending"))
+                raise i18n.error('error.deleted_devices_cleanup_not_pending')
             return command_result(
                 True,
                 "pending deleted devices diff",
@@ -1003,7 +1004,10 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
         try:
             ok, _state, locked = reserve_action_slot(ctx, command)
             if not ok:
-                raise RuntimeError("Another command is active or requires recovery")
+                error=i18n.error("error.command_recovery_required")
+                # This refusal precedes every native adapter and effect.
+                action_logging.capture_pre_effect(error)
+                raise error
             ctx.update_command(command_id, "running")
             if command == 'native_preview':
                 preview_diagnostics = _PreviewDiagnostics(ctx, command_id, generation, envelope_payload)
@@ -1100,7 +1104,7 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
                         workflow.save.clear_review(); workflow.apply.clear_review()
                         if result.get('ticket'):
                             workflow.display_previews.pop(result['ticket'], None)
-                        raise RuntimeError(f'Encoded display response exceeds {PATCH_RESULT_LIMIT} bytes; select fewer files or a smaller change')
+                        raise GitFailure('Encoded display response exceeds review budget',diagnostic_code='response_budget',diagnostic_context={'resource':'review_bytes','limit':PATCH_RESULT_LIMIT})
             if encryption_diagnostics:
                 response['encryption_feedback']=encryption_diagnostics.complete(result)
                 try:response.update(_snapshot_payload(ctx))
@@ -1400,19 +1404,15 @@ def create_handler(ctx):
             if name is None:
                 try:return perform()
                 except Exception as error:
-                    action_logging.quiet_failure(ctx,error)
-                    try:self.send_json({'ok':False,'message':action_logging.safe_error(error)},status=500)
-                    except Exception:pass
-                    return
+                    action_logging.quiet_failure(ctx,error);action_logging.RETHROWN.set(error)
+                    raise
             with action_logging.scope(ctx,name) as action:
                 try:
                     action.progress('authority_validation')
                     return perform()
                 except Exception as error:
-                    message=action_logging.safe_error(error)
-                    try:self.send_json({'ok':False,'message':message},status=500)
-                    except Exception:pass
-                    action.result={'ok':False}
+                    action_logging.capture(error);action.result={'ok':False}
+                    raise
 
         def _do_GET(self):
             import encryption_web

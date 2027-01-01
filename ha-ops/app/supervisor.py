@@ -1,3 +1,4 @@
+import i18n
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ def default_run_command(command):
 def call_supervisor(method, path, payload=None, run_command=default_run_command):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
-        raise RuntimeError("SUPERVISOR_TOKEN is not available")
+        raise i18n.error('error.guard_supervisor_supervisor_token_is_not_available')
 
     command = [
         "curl",
@@ -87,7 +88,7 @@ def restart_core_observed(run_command):
     if status==200 and isinstance(value,dict) and value.get('result')=='ok':return
     if (400<=status<=599 and isinstance(value,dict) and value.get('result')=='error'
             and isinstance(value.get('error_key'),str) and value['error_key']):raise CoreRestartReturnedError(status)
-    raise RuntimeError('Core restart response is not authoritative; outcome remains unknown')
+    raise i18n.error('error.guard_supervisor_core_restart_response_is_not_authoritative_outcome_remains_unknown')
 
 
 class CoreLifecycleReturnedError(RuntimeError):
@@ -107,15 +108,15 @@ def storage_core_action(action,run_command):
 def observe_supervisor(method,path,payload=None,run_command=default_run_command,max_time=8):
     """Bounded typed observation; never changes generic mutation classification."""
     token=os.environ.get('SUPERVISOR_TOKEN')
-    if not token:raise RuntimeError('Supervisor observation unavailable')
+    if not token:raise i18n.error('error.guard_supervisor_supervisor_observation_unavailable')
     command=['curl','-sS','--max-time',str(max_time),'--max-filesize','262144','-X',method,
              '-H',f'Authorization: Bearer {token}','-H','Content-Type: application/json',
              '--write-out','\n%{http_code}']
     if payload is not None:command+=['-d',json.dumps(payload)]
     result=run_command(command+['http://supervisor'+path])
-    if result.returncode!=0:raise RuntimeError('Supervisor observation unavailable')
+    if result.returncode!=0:raise i18n.error('error.guard_supervisor_supervisor_observation_unavailable')
     body,sep,status=result.stdout.rpartition('\n')
-    if not sep or not status.isdigit() or len(body.encode())>262144:raise RuntimeError('Invalid Supervisor observation')
+    if not sep or not status.isdigit() or len(body.encode())>262144:raise i18n.error('error.guard_supervisor_invalid_supervisor_observation')
     try:value=json.loads(body)
     except ValueError:value=body
     return int(status),value
@@ -222,10 +223,10 @@ def create_ha_backup(name_prefix, backup_location, call_supervisor, release_now)
     # As with the inventory endpoint, an explicit unsuccessful envelope must
     # not become a success merely because it happens to include backup data.
     if not isinstance(result, dict) or ("result" in result and result["result"] != "ok"):
-        raise RuntimeError("Backup creation failed: Supervisor response is unavailable or invalid.")
+        raise i18n.error('error.guard_supervisor_backup_creation_failed_supervisor_response_is_unavailable_or_invalid')
     data = result.get("data", result)
     if not isinstance(data, dict):
-        raise RuntimeError("Backup creation failed: Supervisor backup data is invalid.")
+        raise i18n.error('error.guard_supervisor_backup_creation_failed_supervisor_backup_data_is_invalid')
     slug = data.get("slug") or result.get("slug")
     if not isinstance(slug, str) or not slug.strip():
         raise RuntimeError(f"Backup creation did not return a slug: {result}")
@@ -235,7 +236,7 @@ def create_ha_backup(name_prefix, backup_location, call_supervisor, release_now)
 def backup_manager_info(call_supervisor):
     payload = call_supervisor("GET", "/backups/info")
     if not isinstance(payload, dict) or ("result" in payload and payload["result"] != "ok"):
-        raise RuntimeError("Backup manager response is unavailable or invalid.")
+        raise i18n.error('error.guard_supervisor_backup_manager_response_is_unavailable_or_invalid')
     return payload.get("data", payload)
 
 
@@ -255,12 +256,12 @@ def tree_inventory(observe, deadline):
     def read(path):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError('Observation budget exhausted')
+            raise i18n.error('error.guard_supervisor_observation_budget_exhausted')
         status, payload = observe(path, remaining)
         if time.monotonic() > deadline:
-            raise RuntimeError('Observation budget exhausted')
+            raise i18n.error('error.guard_supervisor_observation_budget_exhausted')
         if status != 200 or not isinstance(payload, dict) or payload.get('result') != 'ok' or not isinstance(payload.get('data'), dict):
-            raise RuntimeError('Incomplete observation')
+            raise i18n.error('error.guard_supervisor_incomplete_observation')
         return payload['data']
     try:
         values = read('/addons').get('addons')

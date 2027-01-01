@@ -64,7 +64,7 @@ def assert_repaired_generation(ctx, action, expected_generation=None):
         return expected_generation
     generation = guard(action)
     if expected_generation is not None and int(generation) != int(expected_generation):
-        raise RuntimeError(state_store.READINESS_BLOCKED_MESSAGE)
+        raise i18n.error('error.guard_state_startup_readiness')
     return generation
 
 
@@ -237,7 +237,7 @@ def run_docker_build_cache_prune_job(operation_id, ctx, lock_acquired=False):
             },
         )
         if cleared is None:
-            raise RuntimeError(_("message.docker_prune_terminal_write_failed"))
+            raise i18n.error('error.guard_jobs_message_docker_prune_terminal_write_failed')
         return True
     except Exception as exc:
         action_logging.capture(exc)

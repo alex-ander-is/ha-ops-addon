@@ -498,7 +498,7 @@ def _registry_text(path, max_bytes=None):
     with path.open("rb") as stream:
         raw = stream.read(max_bytes + 1)
     if len(raw) > max_bytes:
-        raise RuntimeError("Registry is too large for a complete proposed diff.")
+        raise i18n.error('error.guard_registry_cleanup_registry_is_too_large_for_a_complete_proposed_diff')
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -547,7 +547,7 @@ def create_deleted_devices_rollback(config_dir, work_dir, expected_fingerprint, 
     _entity_path, entity_text, _entity_data = read_validated_entity_registry(config_dir)
     current_fingerprint = registry_fingerprint(text, entity_text)
     if expected_fingerprint and current_fingerprint != expected_fingerprint:
-        raise RuntimeError("Deleted devices changed since preview. Run Check deleted devices again.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_changed_since_preview_run_check_deleted_devices_again')
     manifest_file = rollback_manifest_path(work_dir)
     manifest_file.parent.mkdir(parents=True, exist_ok=True)
     # Sidecars are fully committed before the manifest makes them discoverable.
@@ -740,7 +740,7 @@ def build_deleted_devices_pending_tree(config_dir, rollback_file):
     if rollback_manifest_is_v1(source):
         return _pending_tree_from_v1_manifest(config_dir, source)
     if not source.exists():
-        raise RuntimeError("Deleted devices rollback snapshot is missing.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_rollback_snapshot_is_missing')
     rollback_text = source.read_text(encoding="utf-8")
     rollback_data = _parse_registry_text("core.device_registry", rollback_text)
     validated_devices(rollback_data)
@@ -765,7 +765,7 @@ def restore_deleted_devices_rollback(config_dir, rollback_file):
         # Older cleanup state did not persist whether the rollback included
         # entities.  Preserve the established device-only fallback rather than
         # presenting a vague registry label.
-        raise RuntimeError("Deleted devices rollback snapshot is missing.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_rollback_snapshot_is_missing')
     rollback_data = _parse_registry_text("core.device_registry", source.read_text(encoding="utf-8"))
     restored_devices = validated_deleted_devices(rollback_data)
 
@@ -948,7 +948,7 @@ def deleted_devices_cleanup_status(config_dir, rollback_file):
             "terminal_phase": None,
         }
     if not source.exists():
-        raise RuntimeError("Deleted devices rollback snapshot is missing.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_rollback_snapshot_is_missing')
     rollback_data = _parse_registry_text("core.device_registry", source.read_text(encoding="utf-8"))
     removed_devices = validated_deleted_devices(rollback_data)
     removed_keys = {deleted_device_key(device) for device in removed_devices}
@@ -1006,7 +1006,7 @@ def deleted_devices_pending_diff(config_dir, rollback_file):
                 diff.extend(difflib.unified_diff(json.dumps(removed_entities, ensure_ascii=False, indent=2, sort_keys=True).splitlines(), json.dumps(validated_deleted_entities(current_entity_data), ensure_ascii=False, indent=2, sort_keys=True).splitlines(), fromfile="deleted entities before cleanup", tofile="deleted entities now", lineterm=""))
         return "\n".join(diff) if diff else "No deleted devices difference."
     if not source.exists():
-        raise RuntimeError("Deleted devices rollback snapshot is missing.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_rollback_snapshot_is_missing')
     rollback_data = _parse_registry_text("core.device_registry", source.read_text(encoding="utf-8"))
     _path, _text, current_data = read_validated_device_registry(config_dir)
     removed_devices = validated_deleted_devices(rollback_data)
@@ -1095,7 +1095,7 @@ def historical_devices_from_snapshot(text):
     data = json.loads(text)
     devices = data.get("data", {}).get("devices")
     if not isinstance(devices, list):
-        raise RuntimeError("Historical device registry snapshot has no device list.")
+        raise i18n.error('error.guard_registry_cleanup_historical_device_registry_snapshot_has_no_device_list')
     return [device for device in devices if isinstance(device, dict)]
 
 
@@ -1125,7 +1125,7 @@ def enrich_deleted_device_rows_from_history(rows, devices, history_context):
         fresh()
         raw=native_git._raw(('log','--format=%H','--max-count=50',source,'--',registry_path))
         commits=raw.decode('ascii').splitlines()
-        if any(not re.fullmatch('[0-9a-f]{40}',commit) for commit in commits):raise RuntimeError('Invalid native history framing')
+        if any(not re.fullmatch('[0-9a-f]{40}',commit) for commit in commits):raise i18n.error('error.guard_registry_cleanup_invalid_native_history_framing')
         fresh()
     except Exception:
         history_context.update(available=False,reason='Native registry history locked, unavailable or changed; reopen administrator ingress, import the required key and Refresh')
@@ -1772,11 +1772,11 @@ PROPOSED_DIFF_MAX_BYTES = 8 * 1024 * 1024
 def proposed_deleted_devices_diff(config_dir, expected_fingerprint):
     """Read-only removal detail; exclude active entries and serialization changes."""
     if not isinstance(expected_fingerprint, str) or not expected_fingerprint:
-        raise RuntimeError("Run Check deleted devices again before viewing the proposed diff.")
+        raise i18n.error('error.guard_registry_cleanup_run_check_deleted_devices_again_before_viewing_the_proposed_diff')
     path, text, data = read_validated_device_registry(config_dir, PROPOSED_DIFF_MAX_BYTES)
     entity_path, entity_text, entity_data = read_validated_entity_registry(config_dir, PROPOSED_DIFF_MAX_BYTES)
     if registry_fingerprint(text, entity_text) != expected_fingerprint:
-        raise RuntimeError("Deleted entries changed. Run Check deleted devices again.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_entries_changed_run_check_deleted_devices_again')
     arrays = [(path, "deleted_devices", validated_deleted_devices(data))]
     if entity_data is not None:
         arrays.append((entity_path, "deleted_entities", validated_deleted_entities(entity_data)))
@@ -1788,16 +1788,16 @@ def proposed_deleted_devices_diff(config_dir, expected_fingerprint):
         # The optional reader cap bounds input; also bound encoded output.
         before = json.dumps(values, ensure_ascii=False, indent=2) + "\n"
         if len(before.encode("utf-8")) > PROPOSED_DIFF_MAX_BYTES:
-            raise RuntimeError("Proposed diff is too large to display completely.")
+            raise i18n.error('error.guard_registry_cleanup_proposed_diff_is_too_large_to_display_completely')
         label = f".storage/{origin.name} / data.{key}"
         for line in difflib.unified_diff(before.splitlines(keepends=True), ["[]\n"],
                                          fromfile=label, tofile=label, n=0):
             size += len(line.encode("utf-8"))
             if size > PROPOSED_DIFF_MAX_BYTES:
-                raise RuntimeError("Proposed diff is too large to display completely.")
+                raise i18n.error('error.guard_registry_cleanup_proposed_diff_is_too_large_to_display_completely')
             patches.append(line)
     if device_registry_fingerprint(config_dir, PROPOSED_DIFF_MAX_BYTES) != expected_fingerprint:
-        raise RuntimeError("Deleted entries changed. Run Check deleted devices again.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_entries_changed_run_check_deleted_devices_again')
     return "".join(patches)
 
 
@@ -1807,7 +1807,7 @@ def clear_deleted_devices(config_dir, expected_fingerprint):
     entity_path, entity_text, entity_data = read_validated_entity_registry(config_dir)
     current_fingerprint = registry_fingerprint(text, entity_text)
     if expected_fingerprint and current_fingerprint != expected_fingerprint:
-        raise RuntimeError("Deleted devices changed since preview. Run Check deleted devices again.")
+        raise i18n.error('error.guard_registry_cleanup_deleted_devices_changed_since_preview_run_check_deleted_devices_again')
 
     devices = validated_deleted_devices(data)
     entities = validated_deleted_entities(entity_data) if entity_data is not None else []

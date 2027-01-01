@@ -23,32 +23,32 @@ class NativeHistory:
         self.w = workflow
 
     def _bounded(self,payload):
-        if len(json.dumps(payload).encode())>4*1024*1024:raise GitFailure('Historical response budget exceeded')
+        if len(json.dumps(payload).encode())>4*1024*1024:raise GitFailure('Historical response budget exceeded', diagnostic_code='history_response_budget')
         return payload
 
     def _start(self, ctx):
         w=self.w; prepared=w._prepared()
-        if not prepared:raise GitFailure('Refresh Git Source first')
+        if not prepared:raise GitFailure('Refresh Git Source first', diagnostic_code='history_refresh_git_source_first')
         w.save._source_fresh(ctx,prepared)
         w._verify_index(prepared)
-        if not (w.data/'selection.json').is_file():raise GitFailure('Confirm folder selection first')
+        if not (w.data/'selection.json').is_file():raise GitFailure('Confirm folder selection first', diagnostic_code='history_confirm_folder_selection_first')
         return dict(prepared=prepared,scope=w._read_file(w.data,b'selection.json'),index=w._index(),binding=w.apply._binding(ctx),version=ctx.addon_version(),generation=ctx.read_state()['operation_generation'])
 
     def _fresh(self,ctx,fence):
         w=self.w;w.save._source_fresh(ctx,fence['prepared'])
-        if (w._prepared()!=fence['prepared'] or w._read_file(w.data,b'selection.json')!=fence['scope'] or w._index()!=fence['index'] or w.apply._binding(ctx)!=fence['binding'] or ctx.addon_version()!=fence['version'] or ctx.read_state()['operation_generation']!=fence['generation']):raise GitFailure('History inputs changed; result withheld')
+        if (w._prepared()!=fence['prepared'] or w._read_file(w.data,b'selection.json')!=fence['scope'] or w._index()!=fence['index'] or w.apply._binding(ctx)!=fence['binding'] or ctx.addon_version()!=fence['version'] or ctx.read_state()['operation_generation']!=fence['generation']):raise GitFailure('History inputs changed; result withheld', diagnostic_code='history_history_inputs_changed_result_withheld')
 
     def _commit(self,commit,source):
-        if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):raise GitFailure('Exact lowercase commit ID required')
-        if self.w.git._raw(('cat-file','-t',commit)).strip()!=b'commit':raise GitFailure('Historical commit required')
+        if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):raise GitFailure('Exact lowercase commit ID required', diagnostic_code='history_exact_lowercase_commit_id_required')
+        if self.w.git._raw(('cat-file','-t',commit)).strip()!=b'commit':raise GitFailure('Historical commit required', diagnostic_code='history_historical_commit_required')
         try:self.w.git._raw(('merge-base','--is-ancestor',commit,source))
-        except GitFailure:raise GitFailure('Commit is outside prepared source history')
+        except GitFailure:raise GitFailure('Commit is outside prepared source history', diagnostic_code='history_commit_is_outside_prepared_source_history')
         return commit
 
     def _safe(self,trees):
         selection=self.w.scope.load();result=set();skip=set(self.w._prepared()['skip']);deadline=time.monotonic()+self.w.git.timeout
         for path in set().union(*(set(tree) for tree in trees)):
-            if time.monotonic()>deadline:raise GitFailure('Historical path policy timed out')
+            if time.monotonic()>deadline:raise GitFailure('Historical path policy timed out', diagnostic_code='history_historical_path_policy_timed_out')
             try:
                 path_bytes(path);text=path.decode('utf8','strict')
                 if refusal(path) or not selection.selected(path) or text in skip or any(c<32 or c==127 for c in path):continue
@@ -60,33 +60,33 @@ class NativeHistory:
                         blob=tree[path][1]
                         if blob:
                             size=int(self.w.git._raw(('cat-file','-s',blob.decode())).strip())
-                            if size>CIPHERTEXT_LIMIT:raise GitFailure('Storage history blob exceeds limit')
+                            if size>CIPHERTEXT_LIMIT:raise GitFailure('Storage history blob exceeds limit', diagnostic_code='history_storage_history_blob_exceeds_limit')
                             raw=self.w.git._raw(('cat-file','blob',blob.decode()),ciphertext_io_limit=CIPHERTEXT_LIMIT)
                         else:raw=self.w._read_bounded_file(self.w.git.root,path,False,BLOB_LIMIT)
                         storage_file_policy(text,raw[:16])
                 result.add(text)
             except (ValueError,UnicodeError,GitFailure,OSError):continue
-        if len(result)>2000:raise GitFailure('Historical path limit exceeded')
+        if len(result)>2000:raise GitFailure('Historical path limit exceeded', diagnostic_code='history_historical_path_limit_exceeded')
         return sorted(result)
 
     def list(self,ctx,payload):
-        if payload and set(payload)!={'offset','source','scope'}:raise GitFailure('History accepts only its continuation')
+        if payload and set(payload)!={'offset','source','scope'}:raise GitFailure('History accepts only its continuation', diagnostic_code='history_history_accepts_only_its_continuation')
         offset=payload.get('offset',0)
-        if type(offset) is not int or not 0<=offset<=1000000:raise GitFailure('Bounded history offset required')
+        if type(offset) is not int or not 0<=offset<=1000000:raise GitFailure('Bounded history offset required', diagnostic_code='history_bounded_history_offset_required')
         fence=self._start(ctx);source=fence['prepared']['source']
         scope=hashlib.sha256(fence['scope']+fence['index']).hexdigest()
-        if offset and (payload.get('source')!=source or payload.get('scope')!=scope):raise GitFailure('History continuation expired')
+        if offset and (payload.get('source')!=source or payload.get('scope')!=scope):raise GitFailure('History continuation expired', diagnostic_code='history_history_continuation_expired')
         raw=self.w.git._raw(('log','--format=%H%x00%cI%x00%s%x00','--max-count=51','--skip='+str(offset),source,'--'))
         rows=[]
         for line in raw.splitlines():
             fields=line.split(b'\0')
-            if len(fields)!=4 or fields[-1] or not re.fullmatch(b'[0-9a-f]{40}',fields[0]):raise GitFailure('Malformed history output')
+            if len(fields)!=4 or fields[-1] or not re.fullmatch(b'[0-9a-f]{40}',fields[0]):raise GitFailure('Malformed history output', diagnostic_code='history_malformed_history_output')
             rows.append(dict(commit=fields[0].decode(),date=fields[1].decode('utf8','replace'),subject=fields[2].decode('utf8','replace')))
         self._fresh(ctx,fence)
         return self._bounded(dict(source=source,scope=scope,commits=rows[:50],next_offset=offset+50 if len(rows)>50 else None))
 
     def diff(self,ctx,payload):
-        if set(payload)!={'commit'}:raise GitFailure('Exact historical commit required')
+        if set(payload)!={'commit'}:raise GitFailure('Exact historical commit required', diagnostic_code='history_exact_historical_commit_required')
         fence=self._start(ctx);commit=self._commit(payload['commit'],fence['prepared']['source'])
         parents=self.w.git._raw(('rev-list','--parents','-n','1',commit)).split()[1:]
         tree=self.w._tree(commit);old=self.w._tree(parents[0].decode()) if parents else {}
@@ -101,7 +101,7 @@ class NativeHistory:
                     after = self.w.encryption.read(commit, path, tree)
                     patches.append(logical_patch(self.w, path, before, after))
                     if sum(map(len, patches)) > 4 * 1024 * 1024:
-                        raise GitFailure('Decrypted historical diff exceeds its response budget')
+                        raise GitFailure('Decrypted historical diff exceeds its response budget', diagnostic_code='history_decrypted_historical_diff_exceeds_its_response_budget')
                 patch = b''.join(patches)
             else:
                 args=('diff',)+DIFF_OPTIONS+(parents[0].decode(),commit,'--') if parents else ('diff-tree','--root','--no-commit-id','-p')+DIFF_OPTIONS+(commit,'--')
@@ -114,12 +114,12 @@ class NativeHistory:
 
     def review(self,ctx,commit,selected):
         a=self.w.apply;a.clear_review();epoch=a.epoch
-        if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(p,str) for p in selected) or len(set(selected))!=len(selected):raise GitFailure('Choose a bounded nonempty file set')
+        if not isinstance(selected,list) or not selected or len(selected)>2000 or any(not isinstance(p,str) for p in selected) or len(set(selected))!=len(selected):raise GitFailure('Choose a bounded nonempty file set', diagnostic_code='history_choose_a_bounded_nonempty_file_set')
         fence=self._start(ctx);commit=self._commit(commit,fence['prepared']['source']);tree=self.w._tree(commit)
         candidates=self.diff(ctx,{'commit':commit})['paths']
-        if any(p not in candidates or not p.startswith('homeassistant/') for p in selected):raise GitFailure('Restore selection outside qualified safe scope')
+        if any(p not in candidates or not p.startswith('homeassistant/') for p in selected):raise GitFailure('Restore selection outside qualified safe scope', diagnostic_code='history_restore_selection_outside_qualified_safe_scope')
         storage=all(p.startswith('homeassistant/.storage/') for p in selected)
-        if any(p.startswith('homeassistant/.storage/') for p in selected) and not storage:raise GitFailure('Storage Restore cannot mix lifecycle groups')
+        if any(p.startswith('homeassistant/.storage/') for p in selected) and not storage:raise GitFailure('Storage Restore cannot mix lifecycle groups', diagnostic_code='history_storage_restore_cannot_mix_lifecycle_groups')
         manifest=Manifest.parse(self.w.git._raw(('show',commit+':.ha-ops/permissions.json'))) if b'.ha-ops/permissions.json' in tree else Manifest()
         metadata={r.path:r for r in manifest.entries};parent_names=set().union(*(_parents(path_bytes(p)) for p in selected))
         current=a._capture(selected);parents=a._parent_states(p.decode() for p in parent_names)
@@ -130,21 +130,21 @@ class NativeHistory:
             for path in sorted(selected):
                 raw=path_bytes(path);target=None;entry=metadata.get(raw)
                 if raw in tree:
-                    if tree[raw][0] not in (b'100644',b'100755') or entry is None or entry.kind!='file':raise GitFailure('Exact historical file metadata unavailable')
+                    if tree[raw][0] not in (b'100644',b'100755') or entry is None or entry.kind!='file':raise GitFailure('Exact historical file metadata unavailable', diagnostic_code='history_exact_historical_file_metadata_unavailable')
                     decoded = self.w.encryption.read(commit, path, tree)
                     size=len(decoded);total+=size
-                    if size>BLOB_LIMIT or total>TOTAL_CAPTURE_LIMIT:raise GitFailure('Restore target byte budget exceeded')
-                    if bool(entry.mode & 0o100)!=(tree[raw][0]==b'100755'):raise GitFailure('Historical Git mode and file metadata differ')
+                    if size>BLOB_LIMIT or total>TOTAL_CAPTURE_LIMIT:raise GitFailure('Restore target byte budget exceeded', diagnostic_code='history_restore_target_byte_budget_exceeded')
+                    if bool(entry.mode & 0o100)!=(tree[raw][0]==b'100755'):raise GitFailure('Historical Git mode and file metadata differ', diagnostic_code='history_historical_git_mode_and_file_metadata_differ')
                     target=dict(raw=decoded,uid=entry.uid,gid=entry.gid,mode=entry.mode)
                     if path in self.w.encryption.policy(commit, tree).files and path.endswith(('.yaml', '.yml', '.json')):
                         syntax(path, decoded.decode('utf8', 'strict'))
                     if storage:
                         storage_file_policy(path,target['raw'][:16])
                         try:syntax(path,target['raw'].decode('utf8','strict'))
-                        except UnicodeError:raise GitFailure('Historical storage target requires UTF-8 JSON')
+                        except UnicodeError:raise GitFailure('Historical storage target requires UTF-8 JSON', diagnostic_code='history_historical_storage_target_requires_utf_8_json')
                     for parent in _parents(raw):
                         row=metadata.get(parent)
-                        if row is None or row.kind!='directory':raise GitFailure('Exact historical required parent metadata unavailable')
+                        if row is None or row.kind!='directory':raise GitFailure('Exact historical required parent metadata unavailable', diagnostic_code='history_exact_historical_required_parent_metadata_unavailable')
                         parent_targets[parent.decode()]=public(row)
                 targets[path]=target
                 old=current[path];desired=a._attrs_only(target) or {}
@@ -158,18 +158,18 @@ class NativeHistory:
                     after.write_bytes(target['raw']); after.chmod(0o600)
                 patch=self.w.git._raw(('-C',scratch,'diff','--no-index')+DIFF_OPTIONS[:-2]+('--src-prefix=','--dst-prefix=','--',str(before.relative_to(scratch)) if old is not None else '/dev/null',str(after.relative_to(scratch)) if target is not None else '/dev/null'),framed=False,allowed_returncodes=(0,1)) if old is not None or target is not None else b''
                 patches.append(patch)
-                if sum(map(len,patches))>1024*1024:raise GitFailure('Restore raw patch budget exceeded')
+                if sum(map(len,patches))>1024*1024:raise GitFailure('Restore raw patch budget exceeded', diagnostic_code='history_restore_raw_patch_budget_exceeded')
         parent_rows=[]
         for path,old in sorted(parents.items()):
             target=parent_targets.get(path);desired={k:int(target[k],8) if k=='mode' else target[k] for k in ('uid','gid','mode')} if target else {}
             immutable=storage and not (path=='homeassistant/.storage' or path.startswith('homeassistant/.storage/'))
-            if immutable and (old is None or desired and a._attrs_only(old)!=desired):raise GitFailure('Historical outer ancestor metadata differs or is unavailable; storage Restore refused')
+            if immutable and (old is None or desired and a._attrs_only(old)!=desired):raise GitFailure('Historical outer ancestor metadata differs or is unavailable; storage Restore refused', diagnostic_code='history_historical_outer_ancestor_metadata_differs_or_is_unavailable_storage_restore_refused')
             parent_rows.append(dict(immutable=immutable,path=path,current=a._attrs_only(old),target=target,creation=old is None,changes={k:dict(before=old[k],after=v) for k,v in desired.items() if old is not None and old[k]!=v}))
         options=ctx.load_options();policy_target=a._policy_target(fence['prepared'],options);service_policy=a._service_policy(options,policy_target)
-        if not storage and (service_policy['restart'] or service_policy['rollback_restart']):raise GitFailure('Core-restart Restore remains unqualified and disabled')
+        if not storage and (service_policy['restart'] or service_policy['rollback_restart']):raise GitFailure('Core-restart Restore remains unqualified and disabled', diagnostic_code='history_core_restart_restore_remains_unqualified_and_disabled')
         status,slug,policy=backups.read_only_admission(ctx,options)
         self._fresh(ctx,fence)
-        if a._capture(selected)!=current or a._parent_states(parents)!=parents or epoch!=a.epoch:raise GitFailure('Restore inputs changed during review')
+        if a._capture(selected)!=current or a._parent_states(parents)!=parents or epoch!=a.epoch:raise GitFailure('Restore inputs changed during review', diagnostic_code='history_restore_inputs_changed_during_review')
         protected = self.w.encryption.recovery_policy(fence['prepared']['source'], selected)
         protected.update(self.w.encryption.recovery_policy(commit, selected, tree))
         protected = {path: entry for path, entry in protected.items() if path in selected}

@@ -1422,7 +1422,7 @@ def test_reset_route_refuses_unknown_operation_stale_source_extra_fields_and_mis
     assert call({'expected_source':source,'extra':True})[0]==403
     assert call({'expected_source':source},authority=False)[0]==403
     with mock.patch.object(w.git,'remote_commit',side_effect=GitFailure('PRIVATE-CANARY')):
-        status,value=call({'expected_source':source});assert status==403 and 'inspection unavailable' in value['message'] and 'PRIVATE' not in str(value)
+        status,value=call({'expected_source':source});assert status==403 and 'Code: source_changed' in value['message'] and 'PRIVATE' not in str(value)
     assert (w.encryption.pending,w.encryption.plaintext_ack,w.encryption.selection_resets,w.display_previews,w._index(),git(remote,'show-ref'))==before
 
 

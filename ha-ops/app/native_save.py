@@ -35,10 +35,10 @@ class NativeSave:
         import action_logging
         from selection_diagnostics import ALIASES
         if semantic and path is None:action_logging.progress(ALIASES.get(stage,stage))
-        elif action_logging.CURRENT.get() is not None:action_logging.CURRENT.get().stage=ALIASES.get(stage,stage) if ALIASES.get(stage,stage) in action_logging.STAGES else action_logging.CURRENT.get().stage
+        elif semantic and action_logging.CURRENT.get() is not None:action_logging.CURRENT.get().stage=ALIASES.get(stage,stage) if ALIASES.get(stage,stage) in action_logging.STAGES else action_logging.CURRENT.get().stage
         try:
             diagnostic=getattr(self,'diagnostics',None)
-            if diagnostic:diagnostic.set_stage(stage,path);diagnostic.emit(stage)
+            if diagnostic and semantic:diagnostic.set_stage(stage,path);diagnostic.emit(stage)
         except Exception:pass
 
     def clear_review(self):

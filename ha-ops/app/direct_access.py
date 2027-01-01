@@ -75,6 +75,7 @@ def _ingress_request(handler,ctx):
             result=dict(url=channel.authority.issue(value['nonce'],context,channel.address))
         else:raise Refused('Method refused')
         handler.send_json(dict(ok=True,**result))
+    except (BrokenPipeError,ConnectionResetError):raise
     except (Refused,OSError,ValueError,TypeError) as error:handler.send_json(dict(ok=False,message=action_logging.safe_error(error)),status=403)
     return True
 
@@ -125,7 +126,7 @@ class DirectServer(ThreadingHTTPServer):
         import sys
         ctx=getattr(self,'action_ctx',None)
         error=sys.exc_info()[1]
-        if ctx is not None and error is not None:action_logging.quiet_failure(ctx,error)
+        if ctx is not None and error is not None and not action_logging.consume_rethrown(error):action_logging.quiet_failure(ctx,error)
 
 
 class Channel:
@@ -182,15 +183,14 @@ def create_handler(channel):
             path=self.path
             if path in ('/direct/','/direct/api/v1/state') or path.startswith('/direct/assets/') or path=='/direct/native-apply-logs' and self.headers.get('X-HA-Ops-User-Action')!='manual':
                 try:return self._dispatch()
-                except Exception as error:action_logging.quiet_failure(channel.ctx,error);return
+                except Exception as error:action_logging.quiet_failure(channel.ctx,error);action_logging.RETHROWN.set(error);raise
             name='direct_bootstrap' if path=='/direct/bootstrap' else 'direct_session' if path=='/direct/api/session' else path.removeprefix('/direct/').replace('-','_')
             if name not in action_logging.ACTIONS:name='direct_authorization'
             with action_logging.scope(channel.ctx,name) as action:
                 try:return self._dispatch()
                 except Exception as error:
-                    message=action_logging.safe_error(error);action.result=False
-                    try:self.send(500,dict(ok=False,message=message))
-                    except Exception:pass
+                    action_logging.capture(error);action.result=False
+                    raise
 
         def _dispatch(self):
             try:
@@ -248,6 +248,9 @@ def create_handler(channel):
                 else:
                     result=web.dispatch_command(channel.ctx,allowed[path],value)
                 self.send(int(result.get('status',200 if result.get('ok') else 409)),result)
+            except (BrokenPipeError,ConnectionResetError) as error:
+                action_logging.capture(error)
+                raise
             except (Refused,OSError,ValueError,TypeError,KeyError) as error:
                 message=action_logging.safe_error(error)
                 self.send(403,dict(ok=False,message=message))

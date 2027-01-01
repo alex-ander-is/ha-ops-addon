@@ -258,7 +258,7 @@ class NativePreview:
                 self._check_index(path, entries[path])
             eligible = {path: self.admission(entries[path], before[path]) for path in paths}
             if not summary and not all(eligible.values()):
-                raise PreviewFailure('File is too large')
+                raise PreviewFailure('File is too large',diagnostic_code='file_size')
             options = (('-R',) if reverse else ()) + PATCH_DIFF_OPTIONS
             if summary:
                 summaries = []

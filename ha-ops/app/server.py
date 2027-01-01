@@ -35,7 +35,7 @@ def main(ctx=None):
         class SafeHTTPServer(ThreadingHTTPServer):
             def handle_error(self,*_):
                 error=sys.exc_info()[1]
-                if error is not None:action_logging.quiet_failure(ctx,error)
+                if error is not None and not action_logging.consume_rethrown(error):action_logging.quiet_failure(ctx,error)
         httpd = SafeHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
         httpd.serve_forever()
     except Exception:

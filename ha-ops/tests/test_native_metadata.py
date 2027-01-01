@@ -248,6 +248,14 @@ def test_frozen_records_and_no_production_caller():
     with pytest.raises(FrozenInstanceError):
         value.entries[0].mode = 0
     for file in Path(metadata.__file__).parent.rglob('*.py'):
+        if file.name=='selection_diagnostics.py':
+            import ast
+            tree=ast.parse(file.read_text())
+            imports=[node for node in ast.walk(tree) if isinstance(node,ast.ImportFrom) and node.module=='native_metadata']
+            assert len(imports)==1 and [(item.name,item.asname) for item in imports[0].names]==[('InvalidMetadata',None)]
+            assert not any(isinstance(node,ast.Import) and any(item.name=='native_metadata' for item in node.names) for node in ast.walk(tree))
+            assert not any(isinstance(node,ast.Name) and node.id in {'capture','Manifest','native_metadata'} for node in ast.walk(tree))
+            continue
         if file.name not in {'native_metadata.py', 'native_workflow.py', 'native_save.py', 'native_history.py'}:
             assert 'import native_metadata' not in file.read_text()
             assert 'from native_metadata import' not in file.read_text()

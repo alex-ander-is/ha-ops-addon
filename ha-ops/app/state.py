@@ -693,7 +693,8 @@ def redacted_state_snapshot(current):
         snapshot[field] = ""
     for field in REDACTED_TEXT_FIELDS:
         snapshot[field] = redact_diagnostic_value(snapshot.get(field))
-    for command_id, record in snapshot.get("command_records", {}).items():
+    snapshot["command_records"]=dict(snapshot.get("command_records") or {})
+    for command_id, record in snapshot["command_records"].items():
         if isinstance(record, dict) and record.get("result") is not None:
             snapshot["command_records"][command_id] = {
                 **record,
@@ -785,11 +786,11 @@ class OperationStore:
         generations.extend(value.get('generation',0) for value in records.values() if isinstance(value,dict))
         if isinstance(operation,dict):generations.append(operation.get('accepted_generation',0))
         if any(type(value) is not int or not 0<=value<2**53-2 for value in generations):
-            raise RuntimeError('Cannot safely expire retired Git generation; preserve state for inspection')
+            raise i18n.error('error.guard_state_cannot_safely_expire_retired_git_generation_preserve_state_for_inspection')
         evidence={key:value for key,value in current.items() if key!='retired_git_evidence'}
         retained=current.get('retired_git_evidence',[])
         if not isinstance(retained,list) or any(not isinstance(item,dict) for item in retained):
-            raise RuntimeError('Invalid retained Git evidence; preserve state for inspection')
+            raise i18n.error('error.guard_state_invalid_retained_git_evidence_preserve_state_for_inspection')
         retained=list(retained)
         retained.append(evidence)
         current['retired_git_evidence']=retained
@@ -984,7 +985,7 @@ class OperationStore:
     def assert_repaired_for_current_preview_read(self, reason="current-preview"):
         snapshot = self.readiness_snapshot()
         if snapshot["status"] != READINESS_REPAIRED:
-            raise RuntimeError(READINESS_BLOCKED_MESSAGE)
+            raise i18n.error('error.guard_state_startup_readiness')
         return snapshot["generation"]
 
     def read_state(self, hydrate_diffs=True, require_repaired=False):
@@ -1090,7 +1091,7 @@ class OperationStore:
         with self._condition:
             current = read_state(self.path, hydrate_diffs=False)
             if not docker_native_action_allowed(current,command):
-                raise RuntimeError("Docker recovery requires explicit resolution before new native work")
+                raise i18n.error('error.guard_state_docker_recovery_requires_explicit_resolution_before_new_native_work')
             records = dict(current.get("command_records") or {})
             existing = records.get(canonical_id)
             if existing is not None:
@@ -1098,7 +1099,7 @@ class OperationStore:
                     raise ValueError("command_id was already used for a different command")
                 return False, dict(existing)
             if self._readiness != READINESS_REPAIRED:
-                raise RuntimeError(READINESS_BLOCKED_MESSAGE)
+                raise i18n.error('error.guard_state_startup_readiness')
             operation = current.get(ACTIVE_OPERATION_KEY) or {}
             inspection = (command == "native_inspect_save" and operation.get("command") == "native_save"
                           and operation.get("phase") == "recovery_required"
@@ -1107,17 +1108,17 @@ class OperationStore:
                           and operation.get("command") == "native_apply" and operation.get("phase") == "recovery_required"
                           and payload.get("operation_id") == operation.get("command_id"))
             if command in {"native_inspect_apply", "native_rollback_apply", "native_leave_apply", "native_verify_apply", "native_reboot_host", "native_stop_storage_core", "native_start_storage_core"} and not inspection:
-                raise RuntimeError("Native Apply recovery changed; inspect current state before resolving")
+                raise i18n.error('error.guard_state_native_apply_recovery_changed_inspect_current_state_before_resolving')
             if operation and not inspection:
-                raise RuntimeError("Another operation is active or requires recovery.")
+                raise i18n.error('error.guard_state_another_operation_is_active_or_requires_recovery')
             if any(record.get("status") in {"accepted", "running", "failed_unknown"}
                    and not (inspection and record.get("command_id") == operation.get("command_id")) for record in records.values()):
-                raise RuntimeError("Another command is active or has an uncertain outcome.")
+                raise i18n.error('error.guard_state_another_command_is_active_or_has_an_uncertain_outcome')
             if current.get("save_push_retry_pending") and command != "clear_display_state":
-                raise RuntimeError(_("message.save_push_retry_still_pending"))
+                raise i18n.error('error.guard_state_message_save_push_retry_still_pending')
             current_generation = int(current.get("operation_generation") or 0)
             if int(generation) != current_generation:
-                raise RuntimeError("stale command generation; replay state and try again")
+                raise i18n.error('error.guard_state_stale_command_generation_replay_state_and_try_again')
             validated_updates = validate(hydrate_diff_fields(self.path, current)) if validate is not None else None
             if validated_updates is not None:
                 if not isinstance(validated_updates, dict):
@@ -1172,7 +1173,7 @@ class OperationStore:
                     or record.get("command") != "native_save" or record.get("generation") != accepted_generation
                     or operation.get("accepted_generation") != accepted_generation
                     or worker_generation is not None and current.get("operation_generation") != worker_generation):
-                raise RuntimeError("Native Save operation ownership changed; no mutation permitted")
+                raise i18n.error('error.guard_state_native_save_operation_ownership_changed_no_mutation_permitted')
             return dict(operation)
 
     def update_native_save_operation(self, command_id, accepted_generation, evidence=None, clear=False, worker_generation=None):
@@ -1197,7 +1198,7 @@ class OperationStore:
                     or record.get("command") != "native_apply" or record.get("generation") != accepted_generation
                     or operation.get("accepted_generation") != accepted_generation
                     or current.get("operation_generation") != worker_generation):
-                raise RuntimeError("Native Apply operation ownership changed; no effects permitted")
+                raise i18n.error('error.guard_state_native_apply_operation_ownership_changed_no_effects_permitted')
             return dict(operation)
 
     def update_native_apply_operation(self, command_id, accepted_generation, evidence, worker_generation):

@@ -275,6 +275,7 @@ def request(handler, ctx):
                 ctx.native_workflow.apply.clear_review()
         action_logging.progress('response')
         handler.send_json(result)
+    except (BrokenPipeError,ConnectionResetError):raise
     except EncryptionBusy as error:
         action_logging.capture(error)
         handler.send_json(dict(ok=False, message=action_logging.safe_error(error)), status=409)

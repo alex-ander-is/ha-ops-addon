@@ -44,7 +44,7 @@ def test_two_six_mib_public_save_apply_restart_rollback(apply_fixture):
     raw=len(reviewed['native_result']['patch'].encode())
     assert FILE_CONTENT_LIMIT<raw<PATCH_STREAM_LIMIT
     ctx.do_core_check=lambda:(_ for _ in ()).throw(RuntimeError('large fixture validation failure'))
-    applied=_apply(ctx,reviewed['native_result']);assert not applied['ok'] and 'validation failure' in applied['message'],applied
+    applied=_apply(ctx,reviewed['native_result']);assert not applied['ok'] and 'error_type=RuntimeError' in applied['message'] and 'validation failure' not in applied['message'],applied
     assert all((root/path).read_bytes()==old for path in paths)
     operation=ctx.read_state()['active_operation'];assert 'patch' not in operation['evidence']
     fresh=NativeWorkflow(w.data,root,remote)
@@ -209,7 +209,7 @@ def test_full_encoded_public_review_cap_clears_nonce_and_reports_failure(apply_f
     monkeypatch.setattr(native_git,'PATCH_RESULT_LIMIT',1024)
     for name,payload in [('native_review_save',{'selected':['homeassistant/configuration.yaml'],'subject':'Bounded'}),('native_review_apply',{'selected':['homeassistant/configuration.yaml']})]:
         result=command(ctx,name,payload)
-        assert not result['ok'] and 'Encoded display response exceeds 1024' in result['message'],result
+        assert not result['ok'] and 'Code: response_budget' in result['message'] and 'limit=1024' in result['message'],result
         assert w.save.reviewed is None and w.apply.reviewed is None
         assert w._index_snapshot()==index and ctx.read_state()['active_operation'] is None
         records=list(ctx.read_state()['command_records'].values())

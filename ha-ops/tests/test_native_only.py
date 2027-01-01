@@ -245,6 +245,9 @@ def test_pending_registry_cleanup_blocks_native_before_adapter_effects(app,comma
     with mock.patch.object(w,'prepare',poison),mock.patch.object(w.apply,'review',poison),mock.patch.object(w.apply,'execute',poison),mock.patch.object(w.save,'execute',poison):
         result=web.dispatch_command(ctx,command,dict(command_id=str(uuid.uuid4()),generation=ctx.read_state()['operation_generation'],payload={}))
     assert result['ok'] is False and 'requires recovery' in result['message'] and not calls
+    terminal=ctx.read_state()['action_events'][-1]
+    assert terminal['feedback']['phase']=='operation_pre_effect' and terminal['stage']==terminal['feedback']['stage']=='request_validation'
+    assert len(terminal['hierarchy'])==1 and result['message']==terminal['feedback']['message']
     assert ctx.read_state()['deleted_devices_pending_confirmation'] and not ctx.run_lock.locked()
 
 
@@ -310,7 +313,12 @@ def test_standalone_docker_fence_blocks_every_new_native_claim_and_adapter(app,s
             assert not result['ok'] and 'Docker recovery' in result['message'],(name,result)
             with pytest.raises(RuntimeError,match='Docker recovery'):ctx.claim_command(str(uuid.uuid4()),name,envelope['generation'],{})
         assert not web.dispatch_command(ctx,'native_folders',{'path':'homeassistant'})['ok']
-    assert not calls and ctx.state_path.read_bytes()==before
+    after=ctx.read_state();prior=json.loads(before)
+    # Diagnostic revisions still participate in response/CAS provenance. Account
+    # for each permitted increment rather than treating the revision as inert.
+    assert after['state_revision']-prior['state_revision']==(after.get('action_event_sequence',0)-prior.get('action_event_sequence',0))+(after.get('action_stdout_dropped',0)-prior.get('action_stdout_dropped',0))
+    diagnostic={'action_events','action_event_sequence','action_events_evicted','action_stdout_dropped','state_revision'}
+    assert not calls and {key:value for key,value in after.items() if key not in diagnostic}=={key:value for key,value in prior.items() if key not in diagnostic}
     for name in ['state_get','replay','debug_snapshot']:
         value=web.dispatch_command(ctx,name);assert value['ok'] and value['state']['docker_build_cache_prune_fence'] is True
 
@@ -348,3 +356,16 @@ def test_falsy_corrupt_docker_fence_can_only_be_cleared_by_exact_explicit_http_r
     assert code==409 and not result['ok'] and ctx.read_state()[state_store.DOCKER_PRUNE_FENCE_KEY] is False
     code,result=http(ctx,'docker_build_cache_prune_resolve',{'mode':'corrupt','recovery_token':token})
     assert code==200 and result['ok'] and ctx.read_state()[state_store.DOCKER_PRUNE_FENCE_KEY] is None
+
+
+def test_diagnostic_revisions_preserve_actual_unclaimed_rollback_proof_and_fences(app):
+    ctx,w,root,source=app;identity=str(uuid.uuid4());owner=str(uuid.uuid4());generation=ctx.read_state()['operation_generation']
+    before=fingerprint(root)
+    result=web.dispatch_command(ctx,'native_rollback_apply',dict(command_id=identity,generation=generation,payload={'operation_id':owner}))
+    assert result['ok'] is False and result['status']==409
+    assert result['unclaimed_rollback']['state_revision']==result['state']['state_revision']
+    current=ctx.read_state();assert current['state_revision']>=result['state']['state_revision']
+    assert identity not in current['command_records'] and current['active_operation'] is None
+    assert current['operation_generation']==generation and fingerprint(root)==before
+    with pytest.raises(RuntimeError):ctx.claim_command(identity,'native_rollback_apply',generation,{'operation_id':owner})
+    assert ctx.read_state()['active_operation'] is None and identity not in ctx.read_state()['command_records']
