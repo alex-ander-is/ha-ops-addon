@@ -5114,7 +5114,8 @@ class ServerTests(unittest.TestCase):
             })
 
             self.assertFalse(result["ok"])
-            self.assertIn("Code: unexpected_error", result["message"])
+            self.assertIn("Code: catalog_error_guard_state_startup_readiness", result["message"])
+            self.assertIn("refresh/retry after HA Ops finishes recovery", result["message"])
 
     def test_ws_mvp_has_no_reload_dependency_for_running_or_command_results(self):
         server = load_server()

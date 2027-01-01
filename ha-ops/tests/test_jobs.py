@@ -259,3 +259,77 @@ def test_plain_report_clear_watermark_survives_reload_without_changing_domain_st
     ctx.write_state(recovery);ctx.clear_display_state();ctx.clear_display_state()
     assert all(ctx.read_state()[key]==value for key,value in recovery.items())
     assert ctx.read_state()['last_message']==original['last_message']
+
+
+def test_startup_observational_logging_never_observes_state_even_nested_or_full_queue(capsys):
+    import action_logging
+    import queue
+    from types import SimpleNamespace
+    calls=[]
+    class Poison:
+        def __getattr__(self,name):
+            calls.append(name)
+            raise AssertionError('startup diagnostics accessed state')
+    ctx=Poison();error=PermissionError('OWNED-STARTUP-SECRET')
+    outer=action_logging.Action(ctx,'native_save')
+    token=action_logging.CURRENT.set(outer)
+    try:
+        with action_logging.scope(ctx,'server_startup',observational=True) as action:
+            assert action is not outer and action.observational
+            action.capture(error);action.result=False
+        assert action_logging.CURRENT.get() is outer
+    finally:action_logging.CURRENT.reset(token)
+    assert action_logging.wait_for_stdout(1)
+    text=capsys.readouterr().out
+    assert 'PermissionError' in text and 'Failure hierarchy' in text and 'OWNED-STARTUP-SECRET' not in text
+    full=queue.Queue(maxsize=1);full.put(object());handler=action_logging.SafeQueueHandler(full)
+    record=SimpleNamespace(safe_ctx=ctx,safe_observational=True)
+    handler.enqueue(record)
+    with mock.patch('builtins.print',side_effect=OSError('sink unavailable')):
+        action_logging.SafeStdoutHandler().emit(SimpleNamespace(safe_event={'message':'safe'},safe_ctx=ctx,safe_observational=True))
+    assert calls==[]
+
+
+def test_safe_server_instances_keep_their_own_context_and_consume_once():
+    import server,action_logging
+    first=server.ThreadingHTTPServer.__new__(server.ThreadingHTTPServer);second=server.ThreadingHTTPServer.__new__(server.ThreadingHTTPServer)
+    first.diagnostic_ctx=object();second.diagnostic_ctx=object();error=RuntimeError('private worker failure')
+    with mock.patch.object(server.sys,'exc_info',return_value=(RuntimeError,error,None)),mock.patch.object(action_logging,'quiet_failure') as report:
+        first.handle_error(None,None);second.handle_error(None,None)
+        assert [call.args[0] for call in report.call_args_list]==[first.diagnostic_ctx,second.diagnostic_ctx]
+        action_logging.RETHROWN.set(error);second.handle_error(None,None)
+        assert report.call_count==2
+
+
+def test_actual_startup_reporting_preserves_original_exception_without_state_access(capsys):
+    import server,action_logging
+    from types import SimpleNamespace
+    error=PermissionError('OWNED-STARTUP-PRIVATE')
+    ctx=SimpleNamespace(log=lambda message:None,addon_version=lambda:'fixture',host='127.0.0.1',port=0)
+    with mock.patch.object(server.native_transition,'startup',side_effect=error):
+        try:server.main(ctx)
+        except PermissionError as caught:assert caught is error
+        else:raise AssertionError('original startup failure was swallowed')
+    assert action_logging.wait_for_stdout(1)
+    output=capsys.readouterr().out
+    assert 'PermissionError' in output and 'OWNED-STARTUP-PRIVATE' not in output
+
+
+def test_quiet_worker_first_failure_at_zero_clock_is_reported_then_cooled_down():
+    import action_logging
+    from types import SimpleNamespace
+    events=[];output=[]
+    ctx=SimpleNamespace(operation_store=SimpleNamespace(append_action_event=events.append),read_state=lambda:{},_log_stdout=output.append)
+    before=dict(action_logging._IDLE_FAILURES);action_logging._IDLE_FAILURES.clear()
+    error=PermissionError('OWNED-WORKER-PRIVATE')
+    try:
+        with mock.patch.object(action_logging.time,'monotonic',return_value=0):action_logging.quiet_failure(ctx,error)
+        first=len(events);assert first==2
+        with mock.patch.object(action_logging.time,'monotonic',return_value=59):action_logging.quiet_failure(ctx,error)
+        assert len(events)==first
+        with mock.patch.object(action_logging.time,'monotonic',return_value=60):action_logging.quiet_failure(ctx,error)
+        assert len(events)==2*first
+    finally:action_logging._IDLE_FAILURES.clear();action_logging._IDLE_FAILURES.update(before)
+    assert action_logging.wait_for_stdout(1)
+    assert len([event for event in events if event['hierarchy']])==2
+    assert 'PermissionError' in json.dumps(events) and 'OWNED-WORKER-PRIVATE' not in json.dumps(events)+''.join(output)

@@ -98,6 +98,9 @@ class SafeStdoutHandler(logging.Handler):
         event=record.safe_event;ctx=record.safe_ctx
         token=EMITTING.set(True)
         try:
+            if getattr(record,'safe_observational',False):
+                print('[ha-ops] '+event['message'],flush=True)
+                return
             sink=getattr(ctx,'_log_stdout',None);candidate=getattr(ctx,'log',None)
             if candidate is not None and getattr(candidate,'__func__',None) is not getattr(type(ctx),'log',None):candidate(event['message'])
             elif sink:sink(event['message'])
@@ -115,6 +118,7 @@ class SafeQueueHandler(QueueHandler):
     def enqueue(self,record):
         try:self.queue.put_nowait(record)
         except queue.Full:
+            if getattr(record,'safe_observational',False):return
             try:record.safe_ctx.operation_store.note_action_sink_drop()
             except Exception:pass
     def handleError(self,record):pass  # stdlib default can print raw traceback.
@@ -158,8 +162,9 @@ class SafeActionHandler(logging.Handler):
         if event is None or ctx is None or EMITTING.get():return
         token=EMITTING.set(True)
         try:
-            try:ctx.operation_store.append_action_event(event)
-            except Exception:pass
+            if not getattr(record,'safe_observational',False):
+                try:ctx.operation_store.append_action_event(event)
+                except Exception:pass
             STDOUT_HANDLER.handle(record)  # Bounded nonblocking stdlib handoff.
         finally:EMITTING.reset(token)
 
@@ -171,7 +176,8 @@ if not any(getattr(handler,'_ha_ops_action_handler',False) for handler in LOGGER
 
 
 class Action:
-    def __init__(self,ctx,name,command_id=None,generation=None,action_id=None):
+    def __init__(self,ctx,name,command_id=None,generation=None,action_id=None,observational=False):
+        self.observational=observational
         self.ctx=ctx;self.action=name if name in ACTIONS else 'unknown_action';self.command_id=_id(command_id)
         self.action_id=action_id or self.command_id or str(uuid.uuid4());self.generation=_generation(generation)
         self.stage='request_validation';self.queued=False;self.queue_emitted=False;self.finished=False;self.primary=None;self.branches=[];self.errors=[];self.stages=set();self.last_emitted_stage=None;self.primary_fatal=False;self.degraded=False;self.operation_id=None;self.result=None;self.optional_seen=set();self.omitted_detections=0;self.refusal_key=None;self.inputs={};self.payload_sha256=None
@@ -189,7 +195,7 @@ class Action:
                 event['message']=event_text(event)
             event=validate_event(event)
             if event is None:return None
-            logging.LoggerAdapter(LOGGER,{'safe_event':event,'safe_ctx':self.ctx}).log(logging.ERROR if outcome in ('failed','refused') else logging.WARNING if outcome in ('unknown','degraded') else logging.INFO,'')
+            logging.LoggerAdapter(LOGGER,{'safe_event':event,'safe_ctx':self.ctx,'safe_observational':self.observational}).log(logging.ERROR if outcome in ('failed','refused') else logging.WARNING if outcome in ('unknown','degraded') else logging.INFO,'')
             return event
         except Exception:return None
     def progress(self,stage):
@@ -197,7 +203,7 @@ class Action:
         self.stage=stage
         if stage!=self.last_emitted_stage:self.last_emitted_stage=stage;self.emit('progress')
     def remember_path(self,safe):
-        if not safe.get('path') or not self.command_id:return
+        if self.observational or not safe.get('path') or not self.command_id:return
         try:self.ctx.operation_store.remember_diagnostic_path(self.command_id,self.generation,self.payload_sha256,safe['path'])
         except Exception:pass
 
@@ -237,7 +243,7 @@ class Action:
             return safe
         except Exception:return self.primary
     def reconcile_save_settlement(self):
-        if self.action!='native_save' or not self.primary or not self.command_id:return
+        if self.observational or self.action!='native_save' or not self.primary or not self.command_id:return
         try:
             state=self.ctx.read_state();records=state.get('command_records') or {};record=records.get(self.command_id) or {};operation=state.get('active_operation') or {};result=record.get('result') or {}
             if (state.get('operation_generation')!=self.generation or record.get('generation')!=self.generation or record.get('command')!='native_save' or record.get('status')!='terminal' or operation or not record.get('accepted_at') or any(other.get('accepted_at','')>record['accepted_at'] for other in records.values() if isinstance(other,dict))):return
@@ -250,7 +256,7 @@ class Action:
         except Exception:pass
 
     def enrich(self,event):
-        if not self.command_id:return
+        if self.observational or not self.command_id:return
         try:
             with self.ctx.operation_store._condition:
                 current=self.ctx.read_state();records=dict(current.get('command_records') or {});record=records.get(self.command_id)
@@ -290,7 +296,7 @@ class Action:
         if self.primary and self.primary_fatal:outcome='failed'
         if type(result) is dict and result.get('duplicate') is True:outcome='observed'
         try:
-            state=self.ctx.read_state();operation=state.get('active_operation') or {};evidence=operation.get('evidence') or {}
+            state={} if self.observational else self.ctx.read_state();operation=state.get('active_operation') or {};evidence=operation.get('evidence') or {}
             if operation:self.operation_id=_id(operation.get('command_id'))
             if state.get('deleted_devices_pending_confirmation') and self.action=='deleted_devices_delete' and not self.primary:outcome='awaiting_confirmation'
             if result is None and state.get('last_action')==self.action and state.get('last_status') in ('error','interrupted'):outcome='failed'
@@ -301,15 +307,15 @@ class Action:
 
 
 @contextmanager
-def scope(ctx,name,command_id=None,generation=None):
+def scope(ctx,name,command_id=None,generation=None,*,observational=False):
     existing=CURRENT.get()
-    if existing is not None:
+    if existing is not None and not observational:
         if command_id and existing.command_id is None:
             existing.command_id=_id(command_id);existing.generation=_generation(generation)
         yield existing
         return
     RETHROWN.set(None)
-    action=Action(ctx,name,command_id,generation);token=CURRENT.set(action);action.emit('intent')
+    action=Action(ctx,name,command_id,generation,observational=observational);token=CURRENT.set(action);action.emit('intent')
     try:yield action
     except BaseException as error:
         action.finish(error=error)
@@ -353,7 +359,7 @@ def copied_worker(target):
                 with scope(StdoutContext(),'unknown_action') as action:
                     try:result=target(*args,**kwargs);action.result=result;return result
                     except BaseException as error:action.capture(error);action.result=False;return None
-            worker=Action(parent.ctx,parent.action,parent.command_id,parent.generation,parent.action_id);worker.stages=set(parent.stages);token=CURRENT.set(worker)
+            worker=Action(parent.ctx,parent.action,parent.command_id,parent.generation,parent.action_id,observational=parent.observational);worker.stages=set(parent.stages);token=CURRENT.set(worker)
             try:
                 worker.progress('worker_started');result=target(*args,**kwargs);worker.finish(result);return result
             except BaseException as error:worker.finish(error=error);return None
@@ -457,7 +463,8 @@ _IDLE_FAILURES={}
 def quiet_failure(ctx,error):
     import time
     key=type(error);now=time.monotonic()
-    if now-_IDLE_FAILURES.get(key,0)<60:return
+    previous=_IDLE_FAILURES.get(key)
+    if previous is not None and now-previous<60:return
     if len(_IDLE_FAILURES)>32:_IDLE_FAILURES.clear()
     _IDLE_FAILURES[key]=now
     with scope(ctx,'unknown_action') as action:action.capture(error);action.result=False

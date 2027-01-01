@@ -1,5 +1,5 @@
 """Native App entrypoint; command routing belongs to web.create_handler."""
-from http.server import ThreadingHTTPServer
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
 import sys
 
@@ -17,6 +17,16 @@ _CTX = app_context.create_default_context()
 Handler = web.create_handler(_CTX)
 
 
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    """Stable listener factory with per-instance safe request diagnostics."""
+    diagnostic_ctx=None
+
+    def handle_error(self,*_):
+        error=sys.exc_info()[1]
+        if error is not None and not action_logging.consume_rethrown(error) and self.diagnostic_ctx is not None:
+            action_logging.quiet_failure(self.diagnostic_ctx,error)
+
+
 def context():
     return _CTX
 
@@ -32,15 +42,12 @@ def main(ctx=None):
         cleanup_scratch(ctx.native_workflow.data)
         direct_access.start(ctx)
         ctx.log_state_summary("Startup state")
-        class SafeHTTPServer(ThreadingHTTPServer):
-            def handle_error(self,*_):
-                error=sys.exc_info()[1]
-                if error is not None and not action_logging.consume_rethrown(error):action_logging.quiet_failure(ctx,error)
-        httpd = SafeHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
+        httpd = ThreadingHTTPServer((ctx.host, ctx.port), web.create_handler(ctx))
+        httpd.diagnostic_ctx=ctx
         httpd.serve_forever()
     except Exception:
         error=sys.exc_info()[1]
-        with action_logging.scope(ctx,'server_startup') as action:
+        with action_logging.scope(ctx,'server_startup',observational=True) as action:
             action.capture(error);action.result=False
         raise
 

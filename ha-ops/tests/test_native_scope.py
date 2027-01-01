@@ -85,7 +85,7 @@ def test_canonical_deterministic_roundtrip_and_most_specific():
     b'{"version":1,"include":"homeassistant","exclude":[]}',
     b'{"version":1,"include":[2],"exclude":[]}',
     b'{"version":1,"include":[],"exclude":null}',
-    b'\xff', b' ' * (native_scope.MAX_DOCUMENT_BYTES + 1),
+    b'\xff', pytest.param(b' ' * (native_scope.MAX_DOCUMENT_BYTES + 1), id='oversized-whitespace'),
 ])
 def test_malformed_parse_load_and_confirm_never_reset(scope, raw):
     with pytest.raises(InvalidSelection):
@@ -239,9 +239,26 @@ def test_undecodable_filename_is_preserved(scope, monkeypatch):
     assert result.paths == tuple(sorted(result.paths, key=os.fsencode))
 
 
+def assert_diagnostic_scope_exception_only(source):
+    import ast
+    tree=ast.parse(source)
+    imports=[node for node in ast.walk(tree) if isinstance(node,ast.ImportFrom) and node.module=='native_scope']
+    assert len(imports)==1 and imports[0].level==0 and [(item.name,item.asname) for item in imports[0].names]==[('InvalidSelection',None)]
+    assert not any(isinstance(node,ast.Import) and any(item.name=='native_scope' for item in node.names) for node in ast.walk(tree))
+    assert not any(isinstance(node,ast.Name) and node.id in {'Selection','NativeScope','LiveCandidates','native_scope'} for node in ast.walk(tree))
+
+
+@pytest.mark.parametrize('source',['from native_scope import Selection','from native_scope import InvalidSelection as Alias','from native_scope import *','from native_scope import InvalidSelection, NativeScope','import native_scope','from .native_scope import InvalidSelection'])
+def test_diagnostic_scope_import_guard_rejects_authority_or_alias_expansion(source):
+    with pytest.raises(AssertionError):assert_diagnostic_scope_exception_only(source)
+
+
 def test_module_has_no_production_caller():
     app = Path(native_scope.__file__).parent
     for file in app.rglob('*.py'):
+        if file.name=='selection_diagnostics.py':
+            assert_diagnostic_scope_exception_only(file.read_text())
+            continue
         if file.name not in {'native_scope.py', 'native_workflow.py', 'native_save.py'}:
             assert 'import native_scope' not in file.read_text()
             assert 'from native_scope import' not in file.read_text()
