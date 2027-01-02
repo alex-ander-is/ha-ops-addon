@@ -1,5 +1,6 @@
 """Bounded native Git orchestration for the local display-only pilot."""
 import action_logging
+from bisect import bisect_left
 from dataclasses import asdict
 from contextlib import contextmanager
 import hashlib
@@ -17,7 +18,7 @@ from native_encryption import EncryptionPolicy
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_sizes import NativeSizes, SizeBudget
 from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue, SELECTION_KEY
-from native_preview import NativePreview, _observe, _records
+from native_preview import NativePreview, PreviewFailure, _observe, _records
 from native_metadata import Manifest, Record, capture, _parents
 
 MAX_PATHS = 2000
@@ -624,40 +625,87 @@ class NativeWorkflow:
                 if not selection.selected(path): pending.pop(path)
         return self.snapshot()
 
-    def validate_selection(self, selection):
-        """Validate proposed scope without confirming or mutating intentions."""
+    @staticmethod
+    def _selection_source_paths(tree):
+        """Index qualified regular leaves without copying every ancestor prefix."""
+        files = set()
+        for path, entry in tree.items():
+            if entry[0] not in (b'100644', b'100755') or refusal(path):
+                continue
+            if len(path.split(b'/')) < (2 if path.startswith(b'homeassistant/') else 3):
+                continue  # Managed roots and App mount names are not file leaves.
+            try:
+                path_bytes(path)
+                path.decode('utf-8', 'strict')
+            except (InvalidPath, UnicodeError):
+                continue
+            files.add(path)
+        return files, sorted(files)
+
+    @staticmethod
+    def _selection_source_directory(path, ordered_files):
+        prefix = path + b'/'
+        position = bisect_left(ordered_files, prefix)
+        return position < len(ordered_files) and ordered_files[position].startswith(prefix)
+
+    def validate_selection(self, selection, *, source_tree=None):
+        """Validate scope; Save may reuse its bound tree while owning staged index changes."""
         missing = []
+        exact = set(selection.file_include + selection.file_exclude)
+        denied = set(selection.exclude + selection.file_exclude)
         for path in selection.include + selection.exclude + selection.file_include + selection.file_exclude:
+            raw = path_bytes(path)
+            if raw==b'addon_configs':
+                raise GitFailure('Select individual App configuration folders', diagnostic_code='scope_root_unsupported')
+            reason = refusal(raw)
+            if reason:
+                raise InvalidPath(reason)
             try:
                 entry = self.paths.validate_live_path(path, allow_missing_leaf=True)
             except InvalidPath:
                 # A missing parent can be a legitimate tracked deletion; a
                 # symlink or special ancestor must still fail closed.
-                if _observe(self.git.root, path_bytes(path))[1]:
+                try:
+                    exists = _observe(self.git.root, raw)[1]
+                except PreviewFailure as error:
+                    raise GitFailure('Tracking rule has an unsafe live path', diagnostic_code='path_unsafe', diagnostic_context={'path':path}) from error
+                if exists:
                     raise
                 entry = None
             if entry is not None and entry.kind == 'directory':
-                if path in selection.file_include + selection.file_exclude: raise InvalidPath('Exact file rule requires a regular file')
+                if path in exact:
+                    raise GitFailure('Exact file rule requires a regular file', diagnostic_code='scope_path_kind', diagnostic_context={'path':path})
                 continue
             minimum = 2 if path.startswith('homeassistant/') else 3
+            mount_rule = path not in exact and path.startswith('addon_configs/') and len(path.split('/'))==2
+            if mount_rule and (entry is None or entry.kind=='missing'):
+                minimum = 2  # A missing App folder remains a recursive folder rule.
             if len(path.split('/')) < minimum:
                 raise InvalidPath('Select actual managed directories or regular files')
             if entry is not None and entry.kind == 'file':
                 continue
-            missing.append(path_bytes(path))
+            # A missing deny rule still protects the path if it reappears.
+            # It grants no access and need not be backed by a Git object.
+            if path not in denied:
+                missing.append((raw, path in exact, mount_rule))
         if missing:
             prepared = self._prepared()
-            if not prepared or self.git.remote_commit(prepared['branch']) != prepared['source']:
-                raise InvalidPath('Missing paths require a prepared tracked regular Git file')
-            self._verify_index(prepared)
-            tree = self._tree(prepared['source'])
-            if any(tree.get(path, (None,))[0] not in (b'100644', b'100755') for path in missing):
-                raise InvalidPath('Missing paths require a tracked regular Git file')
+            if not prepared:
+                raise GitFailure('Missing selection rules require a current prepared Git source', diagnostic_code='prepared_missing', diagnostic_context={'path':os.fsdecode(missing[0][0])})
+            if self.git.remote_commit(prepared['branch']) != prepared['source']:
+                raise GitFailure('Source changed; review selection again', diagnostic_code='source_changed', diagnostic_context={'path':os.fsdecode(missing[0][0])})
+            if source_tree is None:
+                self._verify_index(prepared)
+            tree = self._tree(prepared['source']) if source_tree is None else source_tree
+            files, ordered_files = self._selection_source_paths(tree)
+            for path, is_exact, is_mount in missing:
+                if (is_mount or path not in files) and (is_exact or not self._selection_source_directory(path, ordered_files)):
+                    raise GitFailure('Missing selection rule has no eligible Git file', diagnostic_code='scope_path_missing', diagnostic_context={'path':os.fsdecode(path)})
         additions=[path for path in selection.file_include if not self.scope.load().selected(path)]
         if additions:
             prepared=self._prepared()
             if not prepared: raise GitFailure('Refresh Git Source first', diagnostic_code='scope_invalid')
-            values=self.encryption_eligibility(prepared['source'],additions)
+            values=self.encryption_eligibility(prepared['source'],additions,source_tree)
             for path,state in values.items():
                 if not state['encryption_eligible']: raise GitFailure(path+': '+state['encryption_reason'], diagnostic_code='scope_invalid')
         return selection
@@ -843,8 +891,10 @@ class NativeWorkflow:
             raise GitFailure('Legacy addons layout is incompatible for selected addon_configs; resolve actual mount mapping explicitly', diagnostic_code='workflow_legacy_addons_layout_is_incompatible_for_selected_addon_configs_resolve_actual_mount_')
         exact_filter = None if exact_paths is None else {path_bytes(path) for path in exact_paths}
         if exact_filter is None:
+            known_files, ordered_files = self._selection_source_paths(tree)
             inventory = self.scope.inventory(selection, max_entries=10000,
-                known_files=[path for path in selection.include + selection.file_include if tree.get(path_bytes(path), (None,))[0] in (b'100644', b'100755')])
+                known_files=[path for path in selection.include + selection.file_include if path_bytes(path) in known_files],
+                known_directories=[path for path in selection.include if self._selection_source_directory(path_bytes(path), ordered_files)])
         else:
             candidates, issues = [], []
             for path in sorted(exact_filter):

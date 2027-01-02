@@ -1375,6 +1375,22 @@ def test_exact_exclusion_owns_existing_source_file_without_legacy_scope(save_fix
     assert fingerprint(root)==before
 
 
+def test_selection_rule_diagnostic_witnesses_are_bounded_and_review_owned():
+    import action_logging
+    path='homeassistant/absent'
+    selection=dict(version=1,include=['homeassistant'],exclude=[path])
+    proposal=dict(selection=selection,encryption=[])
+    assert action_logging.runtime_input_paths(action_logging.diagnostic_inputs({'proposal':proposal}))=={path}
+    review=dict(nonce='current-review',public=dict(files=[]),proposal=proposal)
+    assert action_logging.runtime_input_paths(action_logging.diagnostic_inputs({'review_id':'current-review'},review))=={path}
+    assert not action_logging.runtime_input_paths(action_logging.diagnostic_inputs({'review_id':'stale-review'},review))
+    for malformed in [dict(selection,version=True),dict(selection,exclude=[path]*2001),dict(selection,exclude=['homeassistant/'+'x'*513]),dict(selection,exclude=['homeassistant/\ud800']),dict(selection,extra='DO-NOT-PERSIST')]:
+        observed=action_logging.diagnostic_inputs({'proposal':dict(selection=malformed,encryption=[])})
+        assert not action_logging.runtime_input_paths(observed)
+        assert 'DO-NOT-PERSIST' not in json.dumps(observed)
+    assert not action_logging.runtime_input_paths({'selection':[path]*2001})
+
+
 @pytest.mark.parametrize('fault,code',[('schema','proposal_invalid'),('duplicate','proposal_invalid'),('subset','subset_invalid'),('plain-key','proposal_invalid'),('key-choice','key_invalid'),('ack','proposal_invalid'),('budget','budget_exceeded')])
 def test_selection_diagnostic_expected_producers_keep_distinct_safe_contract(save_fixture,fault,code):
     from test_native_encryption import selection_proposal

@@ -1323,3 +1323,32 @@ cover slow/error checkbox geometry, review/Cancel/ack/final confirmation,
 light/dark desktop/narrow, aligned keys, and factual locks without Changes
 management notices. Fixture authentication stays outside production. No broad
 product-local suite or live HA operation is required by this contour.
+
+## Selection Rules For Missing Paths
+
+Use the protected runner with fresh private primary-GID scratch and an explicit,
+never-reused basetemp. In `test_native_workflow.py`, select `absent_selection`,
+`missing_selection`, `missing_recursive_selection` and `deleted_only_selection`
+for retained deny rules, Git-backed deleted directories, exact file rules,
+unsafe ancestors and bounded source lookup. Qualified regular Git leaves use
+one sorted index and slash-delimited binary search; no ancestor-prefix copies
+or repeated full-tree search are needed for each rule. Preview witnesses omit
+only synthetic missing-directory issues and preserve actual unsafe entries.
+Select `aggregate_app_root` and `supported_live_home` for existence-independent
+aggregate-root refusal, preserved stored rule bytes and supported root positives.
+
+In `test_native_encryption.py`, select `local_selection_proposal_keyless`,
+`missing_selection`, `absent_selection_rule` and `selection_diagnostic_real_http`
+for real HTTP review/confirmation, no preparation effects, exact control
+publication, source freshness and interrupted local finalization without a
+second push. A same-worker refusal before the sole push launch records the
+existing `rejected_local` phase before strict cleanup; a crash before that
+record or an already issued publication retains the conservative fence.
+The `pushing` checkpoint regression covers refusal immediately after the durable
+phase change, before the first guarded owner check as well as inside the final callback.
+Inspect never repeats publication. The HTTP cases need a local loopback listener. In
+`test_native_save.py`, select `selection_rule_diagnostic`,
+`selection_diagnostic_snapshot` and `selection_diagnostic_expected` for bounded
+input-owned paths, matching review nonces, safe reprojection and distinct fixed
+diagnostic reasons. No live HA changes, new provider or frontend build is
+required for this backend contour.

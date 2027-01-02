@@ -1449,13 +1449,15 @@ def selection_proposal(w,source,selection,encryption=(),plaintext=()):
                 encryption=list(encryption),plaintext=list(plaintext),active_key=catalog['active'],key_generation=w.encryption.generation)
 
 
-def test_local_selection_proposal_keyless_actual_http_checkpoint(save_fixture):
+@pytest.mark.parametrize('excluded',[None,'homeassistant/zigbee_diagnostics','homeassistant/gone/nested'])
+def test_local_selection_proposal_keyless_actual_http_checkpoint(save_fixture,excluded):
     import http.client,threading
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from native_scope import Selection
     from test_native_save import fingerprint
     ctx,w,root,remote=save_fixture;session='local-proposal-http';source=tip(remote)
-    w.scope.confirm(Selection());chosen=Selection(file_include=('homeassistant/new.yaml',));proposal=selection_proposal(w,source,chosen)
+    exclusions=(excluded,) if excluded else ()
+    w.scope.confirm(Selection(exclude=exclusions));chosen=Selection(exclude=exclusions,file_include=('homeassistant/new.yaml',));proposal=selection_proposal(w,source,chosen)
     before=(w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),dict(w.encryption.pending),dict(w.encryption.plaintext_ack))
     import web,uuid
     Base=web.create_handler(ctx)
@@ -1478,6 +1480,8 @@ def test_local_selection_proposal_keyless_actual_http_checkpoint(save_fixture):
     commit=tip(remote);names=git(remote,'ls-tree','-r','--name-only',commit).splitlines()
     assert b'homeassistant/new.yaml' not in names
     assert w.scope.load()==chosen and fingerprint(root)==before[2]
+    assert Selection.parse(git(remote,'show',commit+':.ha-ops/selection.json'))==chosen
+    assert not excluded or not (root/excluded).exists()
     assert not w.encryption.store.directory.exists()
     assert git(remote,'show',commit+':homeassistant/configuration.yaml')==b'old\n'
 
@@ -1633,7 +1637,7 @@ def test_local_selection_track_only_rechecks_ignore_before_first_object_write(sa
     assert (w._index(),git(remote,'show-ref'),w.scope.load().encode(),w.encryption.pending,w.encryption.plaintext_ack)==before
 
 
-@pytest.mark.parametrize('fault,expected',[('source','source_changed'),('scope','scope_changed'),('key','key_changed'),('unknown','unexpected_error'),('permission','io_permission'),('path','file_missing')])
+@pytest.mark.parametrize('fault,expected',[('source','source_changed'),('scope','scope_changed'),('key','key_changed'),('unknown','unexpected_error'),('permission','io_permission'),('path','file_missing'),('missing-rule','scope_path_missing'),('directory-rule','scope_path_kind')])
 def test_selection_diagnostic_real_http_preserves_cause_and_quarantines_unknown(save_fixture,fault,expected):
     import http.client,threading,uuid,errno
     from http.server import ThreadingHTTPServer
@@ -1646,6 +1650,8 @@ def test_selection_diagnostic_real_http_preserves_cause_and_quarantines_unknown(
     if fault=='source':proposal['source']='0'*40
     elif fault=='scope':proposal['baseline_scope']=json.loads(Selection().encode())
     elif fault=='key':proposal['key_generation']+=1
+    elif fault=='missing-rule':proposal['selection']=json.loads(Selection(include=('homeassistant/missing-rule',)).encode())
+    elif fault=='directory-rule':proposal['selection']=json.loads(Selection(file_include=('homeassistant/nested',)).encode())
     secret='DO-NOT-PERSIST-PLAINTEXT-KEY-OR-PROVIDER-STREAM'
     error=PermissionError(errno.EACCES,secret,'/private/'+secret) if fault=='permission' else GitFailure(secret,diagnostic_code='file_missing',diagnostic_context={'path':'homeassistant/configuration.yaml'}) if fault=='path' else RuntimeError(secret)
     if fault=='path':proposal['encryption']=[dict(path='homeassistant/configuration.yaml',encrypted=False,key_id=None)]
@@ -1675,7 +1681,117 @@ def test_selection_diagnostic_real_http_preserves_cause_and_quarantines_unknown(
         assert (w._index(),git(remote,'show-ref'),fingerprint(root),w.scope.load().encode(),json.dumps(w.encryption.pending),w.encryption.plaintext_ack)==before
         if fault=='unknown':assert feedback['context']['error_type']=='RuntimeError' and feedback['context']['locations']
         if fault=='permission':assert feedback['context']['errno']==errno.EACCES and feedback['context']['errno_name']=='EACCES'
+        if fault in ('missing-rule','directory-rule'):
+            assert feedback['stage']=='scope_validation'
+            assert feedback['path']==('homeassistant/missing-rule' if fault=='missing-rule' else 'homeassistant/nested')
+            assert state['active_operation'] is None
+            corrected=selection_proposal(w,source,w.scope.load())
+            fresh=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Retry corrected rule',proposal=corrected))
+            assert fresh['ok'],fresh
     finally:server.shutdown();server.server_close();thread.join(timeout=3)
+
+
+@pytest.mark.parametrize('interruption',['none','finalization','published'])
+def test_missing_selection_rules_publish_and_recover_with_bound_source_tree(save_fixture,interruption):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture
+    (root/'homeassistant/nested/keep.tmp').unlink();(root/'homeassistant/nested').rmdir()
+    absent='homeassistant/zigbee_diagnostics';w.scope.confirm(Selection(include=('homeassistant',),exclude=(absent,)))
+    chosen=Selection(include=('homeassistant/nested',),exclude=(absent,))
+    before=fingerprint(root)
+    with request_scope('missing-selection-recovery',lambda:None):
+        proposal=selection_proposal(w,tip(remote),chosen)
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Preserve absent rules',proposal=proposal));assert response['ok'],response
+        if interruption!='none':
+            if interruption=='published':
+                w.save.checkpoint=lambda phase:(_ for _ in ()).throw(RuntimeError('Lost publication response')) if phase=='published' else None
+                outcome=save(ctx,response['native_result'])
+            else:
+                with mock.patch.object(w.save,'_finalize_encryption',side_effect=RuntimeError('Interrupted local control finalization')):outcome=save(ctx,response['native_result'])
+            assert not outcome['ok'];operation=ctx.read_state()['active_operation'];assert operation,outcome
+            if interruption=='finalization':assert operation['evidence'].get('publication_issued') is True
+            else:assert operation['evidence']['phase']=='pushing'  # Crash precedes the next durable observation.
+            assert operation['evidence']['phase']!='rejected_local'
+            committed=tip(remote);assert operation['evidence']['commit']==committed;ctx.repair_startup_state()
+            with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspection cannot push')):
+                inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+            assert inspected['ok'],inspected
+            assert tip(remote)==committed
+        else:
+            outcome=save(ctx,response['native_result']);assert outcome['ok'],outcome
+        assert w.scope.load()==chosen
+        assert Selection.parse(git(remote,'show',tip(remote)+':.ha-ops/selection.json'))==chosen
+        assert ctx.read_state()['active_operation'] is None and fingerprint(root)==before
+
+
+@pytest.mark.parametrize('point',['final-review','staging','pushing','before-push','before-mark'])
+def test_absent_selection_rule_rechecks_unsafe_ancestor_before_effects(save_fixture,point):
+    from native_scope import Selection
+    ctx,w,root,remote=save_fixture
+    absent='homeassistant/gone/nested';chosen=Selection(include=('homeassistant',),exclude=(absent,))
+    with request_scope('missing-selection-freshness',lambda:None):
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Refuse unsafe recreated ancestor',proposal=selection_proposal(w,tip(remote),chosen)));assert response['ok'],response
+        before=w._index(),tip(remote),w.scope.load().encode()
+        def mutate():
+            if not (root/'homeassistant/gone').is_symlink():(root/'homeassistant/gone').symlink_to(root/'homeassistant',target_is_directory=True)
+        if point=='final-review':mutate()
+        elif point in ('staging','pushing'):w.save.checkpoint=lambda phase:mutate() if phase==point else None
+        original=w.git.publish_child
+        def publish(*args,**kwargs):
+            before_push=kwargs['before_push']
+            def recheck():mutate();return before_push()
+            return original(*args,**dict(kwargs,before_push=recheck))
+        from contextlib import ExitStack
+        push_calls=[];raw=w.git._raw;operation_write=w.save._operation
+        def observed(args,*positional,**kwargs):
+            if 'push' in args:push_calls.append(args)
+            return raw(args,*positional,**kwargs)
+        def crash_before_mark(ctx,evidence):
+            if evidence.get('phase')=='rejected_local':raise RuntimeError('Interrupted before durable no-launch classification')
+            return operation_write(ctx,evidence)
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(w.git,'_raw',side_effect=observed))
+            if point in ('before-push','before-mark'):stack.enter_context(mock.patch.object(w.git,'publish_child',side_effect=publish))
+            if point=='before-mark':stack.enter_context(mock.patch.object(w.save,'_operation',side_effect=crash_before_mark))
+            outcome=save(ctx,response['native_result'])
+        assert not outcome['ok'],outcome
+        assert not push_calls
+        assert (tip(remote),w.scope.load().encode())==before[1:]
+        if point!='before-mark':assert outcome['encryption_feedback']['code']=='path_unsafe'
+        if point=='final-review':
+            assert w._index()==before[0] and ctx.read_state()['active_operation'] is None
+        else:
+            # Staging has created private operation state; before-push also
+            # staged controls and a local child. Keep that recovery boundary.
+            operation=ctx.read_state()['active_operation'];assert operation
+            if point in ('pushing','before-push'):assert operation['evidence']['phase']=='rejected_local'
+            if point=='before-mark':assert operation['evidence']['phase']=='pushing'
+            with mock.patch.object(w.git,'publish_child',side_effect=AssertionError('Inspection cannot push')):
+                inspected=command(ctx,'native_inspect_save',dict(operation_id=operation['command_id']))
+            assert inspected['ok'],inspected
+            if point=='before-mark':
+                assert not inspected['native_result']['published'] and ctx.read_state()['active_operation']
+                assert (tip(remote),w.scope.load().encode())==before[1:]
+                return  # A persisted pushing phase is never cleared from remote==source alone.
+            assert (w._index(),tip(remote),w.scope.load().encode())==before
+            assert ctx.read_state()['active_operation'] is None
+            assert (root/'homeassistant/gone').is_symlink()
+
+
+def test_missing_selection_rule_bound_tree_cannot_follow_new_prepared_source(save_fixture):
+    from native_scope import Selection
+    ctx,w,root,remote=save_fixture
+    with request_scope('missing-selection-source-binding',lambda:None):
+        proposal=selection_proposal(w,tip(remote),Selection(include=('homeassistant',),exclude=('homeassistant/absent',)))
+        response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Bind source with no admitted files',proposal=proposal));assert response['ok'],response
+        record=w.save.reviewed
+        assert record['admission_paths']==[]
+        changed=dict(record['prepared'],source='b'*40)
+        with mock.patch.object(w,'_prepared',return_value=changed),mock.patch.object(w.git,'remote_commit',return_value='b'*40):
+            with pytest.raises(GitFailure) as refused:w.save._encryption_fresh(record)
+        assert refused.value.diagnostic_code=='source_changed'
+        assert record['source_tree']==w._tree(record['prepared']['source'])
 
 
 @pytest.mark.parametrize('point,phase',[('issued','unknown'),('finalization','published_recovery_required')])

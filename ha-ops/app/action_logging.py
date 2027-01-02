@@ -482,6 +482,25 @@ def refuse(code='action_refused',key=None,pre_effect=False):
     if action is not None:return action.refuse(key,code,'operation_pre_effect' if pre_effect else 'operation_unknown')
 
 
+def _selection_diagnostic_paths(selection):
+    """Keep bounded, canonical request paths only; this grants no operation authority."""
+    from selection_diagnostics import safe_path
+    if type(selection) is not dict or type(selection.get('version')) is not int or selection['version'] not in (1,2):return None
+    fields={'version','include','exclude'}
+    if selection['version']==2:fields.update(('file_include','file_exclude'))
+    names=fields-{'version'}
+    if (set(selection)!=fields or any(type(selection[name]) is not list for name in names)
+            or sum(len(selection[name]) for name in names)>2000):return None
+    from native_scope import Selection
+    try:
+        if any(type(path) is not str or len(path)>512 or len(path.encode('utf8','strict'))>512
+                for name in names for path in selection[name]):return None
+        rules=Selection.parse(json.dumps(selection).encode())
+        paths=rules.include+rules.exclude+rules.file_include+rules.file_exclude
+        return [path for path in paths if safe_path(path)==path]
+    except (ValueError,TypeError,UnicodeError):return None
+
+
 def diagnostic_inputs(payload,review=None):
     from selection_diagnostics import safe_path
     result={}
@@ -492,17 +511,23 @@ def diagnostic_inputs(payload,review=None):
         if type(proposal) is dict and type(proposal.get('encryption')) is list and len(proposal['encryption'])<=2000:
             rows=proposal['encryption']
             if all(type(row) is dict and set(row)=={'path','encrypted','key_id'} and type(row['encrypted']) is bool and type(row['path']) is str and safe_path(row['path'])==row['path'] for row in rows):result['proposal']={'encryption':[{'path':row['path']} for row in rows]}
+        paths=_selection_diagnostic_paths(proposal.get('selection')) if type(proposal) is dict else None
+        if paths is not None:result['selection']=paths
     if type(review) is dict:
         files=(review.get('public') or {}).get('files')
         if type(files) is list and len(files)<=2000:
             paths=[row.get('path') for row in files if type(row) is dict]
             if len(paths)==len(files) and all(type(path) is str and safe_path(path)==path for path in paths):result['review']={'files':paths}
+        if type(payload) is dict and type(payload.get('review_id')) is str and payload['review_id']==review.get('nonce'):
+            proposal=review.get('proposal')
+            paths=_selection_diagnostic_paths(proposal.get('selection')) if type(proposal) is dict else None
+            if paths is not None:result['selection']=paths
     return result
 
 
 def runtime_input_paths(inputs):
     from selection_diagnostics import safe_path
-    if type(inputs) is not dict or set(inputs)-{'selected','proposal','review'}:return set()
+    if type(inputs) is not dict or set(inputs)-{'selected','proposal','review','selection'}:return set()
     paths=[]
     if 'selected' in inputs:
         if type(inputs['selected']) is not list:return set()
@@ -517,6 +542,9 @@ def runtime_input_paths(inputs):
         review=inputs['review']
         if type(review) is not dict or set(review)!={'files'} or type(review['files']) is not list:return set()
         paths+=review['files']
+    if 'selection' in inputs:
+        if type(inputs['selection']) is not list or len(inputs['selection'])>2000:return set()
+        paths+=inputs['selection']
     if len(paths)>4000 or any(type(path) is not str or safe_path(path)!=path for path in paths):return set()
     return set(paths)
 

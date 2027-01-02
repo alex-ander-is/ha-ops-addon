@@ -244,6 +244,165 @@ def test_missing_whole_folder_deletion_and_symlink_refusal(workflow):
     assert not any(p['path'].endswith('new.yaml') for p in result['patches'])
 
 
+@pytest.mark.parametrize('path',['homeassistant/absent','homeassistant/gone/nested','addon_configs/gone/nested'])
+@pytest.mark.parametrize('exact',[False,True])
+def test_absent_selection_deny_rules_persist_without_source_or_live_creation(workflow,path,exact):
+    from native_scope import Selection
+    adapter,root,_=workflow
+    selection=Selection(include=('homeassistant',),file_exclude=(path,)) if exact else Selection(include=('homeassistant',),exclude=(path,))
+    before=fingerprint(root)
+    adapter.confirm(dict(include=list(selection.include),exclude=list(selection.exclude),file_include=[],file_exclude=list(selection.file_exclude)))
+    assert adapter.scope.load()==selection and fingerprint(root)==before
+    assert not (root/path).exists()
+    (root/path).mkdir(parents=True)
+    assert not adapter.scope.load().selected(path)
+    if path.startswith('homeassistant/'):
+        assert adapter.scope.load().selected(path+'/new.yaml') is exact
+
+
+def test_missing_recursive_selection_uses_qualified_git_descendants_and_preview(workflow):
+    adapter,root,_=workflow
+    adapter.prepare({})
+    (root/'homeassistant/nested/keep.tmp').unlink();(root/'homeassistant/nested').rmdir()
+    before=fingerprint(root),adapter._index()
+    adapter.confirm(dict(include=['homeassistant/nested'],exclude=[]))
+    result=adapter.preview()
+    assert not any(row['reason']=='Configured path unavailable' for row in result['issues'])
+    assert any(row['path']=='homeassistant/nested/deleted.yaml' and 'deleted file mode' in row['patch'] for row in result['patches'])
+    assert (fingerprint(root),adapter._index())==before
+    (root/'homeassistant/nested').symlink_to(root/'homeassistant',target_is_directory=True)
+    unsafe=adapter.preview()
+    assert any('symlink' in row['reason'].lower() or 'unsafe' in row['reason'].lower() for row in unsafe['issues'])
+
+
+@pytest.mark.parametrize('exact',[False,True])
+def test_missing_selection_includes_keep_exact_regular_file_compatibility(workflow,exact):
+    from native_scope import Selection
+    adapter,root,source=workflow
+    if exact:
+        path='homeassistant/nested/deleted.yaml'
+    else:
+        path='homeassistant/gone/deep'
+        (source/path).mkdir(parents=True);(source/path/'file.yaml').write_text('tracked\n')
+        git(source,'add','.');git(source,'commit','-m','Nested source-only regular file')
+    adapter.prepare({})
+    selection=Selection(file_include=(path,)) if exact else Selection(include=(path,))
+    adapter.validate_selection(selection)
+    assert not (root/path).exists()
+
+
+def test_missing_selection_many_rules_share_one_bounded_source_index(workflow):
+    from native_scope import Selection
+    adapter,_,_=workflow;adapter.prepare({})
+    class ObservedTree(dict):
+        walks=0
+        def items(self):
+            self.walks+=1
+            return super().items()
+        def __iter__(self):
+            self.walks+=1
+            return super().__iter__()
+    rules=tuple('homeassistant/branch-%04d'%number for number in range(300))
+    tree=ObservedTree({(path+'/file.yaml').encode():(b'100644',b'a'*40) for path in rules})
+    with mock.patch.object(adapter,'_tree',return_value=tree) as trees,mock.patch.object(adapter,'_verify_index'):
+        adapter.validate_selection(Selection(include=rules))
+    assert trees.call_count==1 and tree.walks==1
+
+
+def test_missing_app_folder_selection_retains_denies_and_source_backed_includes(workflow):
+    from native_scope import Selection
+    adapter,root,source=workflow;path='addon_configs/demo'
+    (source/path).mkdir(parents=True);(source/path/'file.yaml').write_text('tracked\n')
+    git(source,'add','.');git(source,'commit','-m','Tracked App folder')
+    (root/path).mkdir(parents=True)
+    adapter.prepare({});adapter.confirm(dict(include=[],exclude=[path]))
+    (root/path).rmdir()
+    adapter.confirm(dict(include=[],exclude=[path]));assert adapter.scope.load().exclude==(path,)
+    adapter.confirm(dict(include=[path],exclude=[]))
+    result=adapter.preview()
+    assert not any(row['reason']=='Configured path unavailable' for row in result['issues'])
+    assert any(row['path']==path+'/file.yaml' and 'deleted file mode' in row['patch'] for row in result['patches'])
+    adapter.confirm(dict(include=[],exclude=[path]));(root/path).mkdir()
+    assert not adapter.scope.load().selected(path+'/new.yaml')
+
+
+@pytest.mark.parametrize('fault',['file','symlink','fifo','exact-absent','bare-root','home-root','source-leaf'])
+def test_missing_app_folder_selection_keeps_mount_and_file_boundaries(workflow,fault):
+    from native_scope import Selection
+    adapter,root,_=workflow;adapter.prepare({});path='addon_configs/demo'
+    (root/'addon_configs').mkdir()
+    if fault=='file':(root/path).write_text('fixture')
+    elif fault=='symlink':(root/path).symlink_to(root/'homeassistant',target_is_directory=True)
+    elif fault=='fifo':os.mkfifo(root/path)
+    elif fault=='bare-root':path='addon_configs';(root/path).rmdir()
+    elif fault=='home-root':
+        path='homeassistant';(root/path).rename(root/'retained-homeassistant')
+    selection=Selection(file_exclude=(path,)) if fault=='exact-absent' else Selection(include=(path,)) if fault=='source-leaf' else Selection(exclude=(path,))
+    if fault=='source-leaf':
+        with mock.patch.object(adapter,'_verify_index'),mock.patch.object(adapter,'_tree',return_value={path.encode():(b'100644',b'a'*40)}):
+            with pytest.raises(GitFailure) as refused:adapter.validate_selection(selection)
+        assert refused.value.diagnostic_code=='scope_path_missing'
+    else:
+        with pytest.raises((ValueError,GitFailure)):adapter.validate_selection(selection)
+
+
+@pytest.mark.parametrize('present',[False,True])
+@pytest.mark.parametrize('field',['include','exclude','file_include','file_exclude'])
+def test_aggregate_app_root_selection_refuses_independent_of_existence(workflow,present,field):
+    from native_scope import Selection
+    adapter,root,_=workflow
+    if present:(root/'addon_configs/demo').mkdir(parents=True)
+    # Older callers could persist this aggregate rule. Refusal must retain it,
+    # without migrating or silently pruning the user's stored configuration.
+    adapter.scope.confirm(Selection(include=('addon_configs',)))
+    before=adapter.scope.load().encode()
+    payload=dict(include=[],exclude=[],file_include=[],file_exclude=[]);payload[field]=['addon_configs']
+    with pytest.raises(GitFailure) as refused:adapter.confirm(payload)
+    assert refused.value.diagnostic_code=='scope_root_unsupported'
+    assert adapter.scope.load().encode()==before
+
+
+def test_supported_live_home_and_app_folder_roots_remain_selectable(workflow):
+    adapter,root,_=workflow;(root/'addon_configs/demo').mkdir(parents=True)
+    adapter.confirm(dict(include=['homeassistant','addon_configs/demo'],exclude=[]))
+    assert adapter.scope.load().selected('homeassistant/configuration.yaml')
+    assert adapter.scope.load().selected('addon_configs/demo/config.yaml')
+
+
+@pytest.mark.parametrize('fault',['neighbor','symlink','gitlink','private','malformed','exact-directory'])
+def test_missing_selection_include_requires_exact_or_eligible_descendant(workflow,fault):
+    from native_scope import Selection
+    adapter,_,_=workflow;adapter.prepare({})
+    path=b'homeassistant/gone';leaf=path+b'/file.yaml';mode=b'100644'
+    if fault=='neighbor':leaf=path+b'-neighbor/file.yaml'
+    elif fault=='symlink':mode=b'120000'
+    elif fault=='gitlink':mode=b'160000'
+    elif fault=='private':leaf=path+b'/secrets.yaml'
+    elif fault=='malformed':leaf=path+b'/../file.yaml'
+    selection=Selection(file_include=(path.decode(),)) if fault=='exact-directory' else Selection(include=(path.decode(),))
+    with mock.patch.object(adapter,'_tree',return_value={leaf:(mode,b'a'*40)}),mock.patch.object(adapter,'_verify_index'):
+        with pytest.raises(GitFailure) as refused:adapter.validate_selection(selection)
+    assert refused.value.diagnostic_code=='scope_path_missing'
+    assert refused.value.diagnostic_context=={'path':path.decode()}
+
+
+@pytest.mark.parametrize('fault',['leaf-link','parent-link','file-parent','fifo','permission'])
+def test_absent_selection_deny_never_hides_unsafe_or_unreadable_live_paths(workflow,fault):
+    from native_scope import Selection
+    adapter,root,_=workflow;target=root/'homeassistant/unsafe';path='homeassistant/unsafe'
+    if fault=='leaf-link':target.symlink_to(root/'homeassistant/configuration.yaml')
+    elif fault=='parent-link':target.symlink_to(root/'homeassistant',target_is_directory=True);path+='/missing'
+    elif fault=='file-parent':target.write_text('fixture');path+='/missing'
+    elif fault=='fifo':os.mkfifo(target)
+    before=adapter.scope.load().encode()
+    if fault=='permission':
+        with mock.patch.object(adapter.paths,'validate_live_path',side_effect=__import__('native_paths').InvalidPath('Unavailable')),mock.patch('native_workflow._observe',side_effect=PermissionError('PRIVATE-CANARY')):
+            with pytest.raises(PermissionError):adapter.validate_selection(Selection(exclude=(path,)))
+    else:
+        with pytest.raises((ValueError,GitFailure)):adapter.validate_selection(Selection(exclude=(path,)))
+    assert adapter.scope.load().encode()==before
+
+
 def context(adapter):
     ctx = AppContext(data_dir=adapter.data.parent, native_workflow=adapter)
     ctx.repair_startup_state()

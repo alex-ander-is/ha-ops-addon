@@ -122,6 +122,13 @@ class NativeSave:
             raise GitFailure('Reviewed encryption input changed; review again',diagnostic_code='input_changed')
         selection=Selection.parse(record['local_scope']) if record.get('purpose')=='selection' else None
         if record.get('purpose')=='selection':
+            prepared=record['prepared']
+            if (w._prepared()!=prepared or record['public']['source']!=prepared['source']
+                    or w.git.remote_commit(prepared['branch'])!=prepared['source']):
+                raise GitFailure('Reviewed selection source changed', diagnostic_code='source_changed')
+            w.validate_selection(selection, source_tree=record['source_tree'])
+            if w._prepared()!=prepared:
+                raise GitFailure('Reviewed selection source changed', diagnostic_code='source_changed')
             self._progress('key_validation',semantic=False)
             catalog=w.encryption.store.public()
             if catalog['active']!=record['proposal']['active_key']:raise GitFailure('Selected Encryption Key changed; review again', diagnostic_code='key_changed')
@@ -749,6 +756,7 @@ class NativeSave:
                         review_digest=record['signature'])
         self._operation(ctx, evidence)
         pushing = False
+        guarded_push = bool(evidence.get('encrypted') or record.get('purpose')=='selection')
         try:
             staged_expected = dict(record['source_tree'])
             for row in review['files']:
@@ -856,14 +864,14 @@ class NativeSave:
                 evidence['phase'] = 'pushing'
                 self._operation(ctx, dict(evidence))
                 self._source_fresh(ctx, record['prepared'])
-                pushing = not bool(record['selected_directories'])
+                pushing = not guarded_push and not bool(record['selected_directories'])
                 self._owner(ctx, evidence)
                 self._bound_route(record['prepared'], remote, branch)
                 if record['selected_directories']:
                     self._expect_directory_witnesses(record)
                     self._owner(ctx, evidence)
-                    pushing = True
-                if evidence.get('encrypted') or record.get('purpose')=='selection':
+                    pushing = not guarded_push
+                if guarded_push:
                     pushing = False
                     def before_push():
                         nonlocal pushing
@@ -900,6 +908,13 @@ class NativeSave:
                 evidence['phase'] = 'rejected_local'
                 self._operation(ctx, dict(evidence))
                 pushing = False
+            if (not pushing and guarded_push
+                    and evidence.get('phase')=='pushing' and evidence.get('publication_issued') is not True):
+                # This worker observed refusal before its sole push launch.
+                # Persist that fact before cleanup, which can still be refused.
+                # A crash before this generation-checked write stays uncertain.
+                evidence['phase']='rejected_local'
+                self._operation(ctx, dict(evidence))
             if not pushing:
                 self._owner(ctx, evidence)
                 self._restore_if_owned(review['source'], record['source_tree'], expected, record['prepared']['skip'],
