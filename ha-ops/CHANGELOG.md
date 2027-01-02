@@ -2,6 +2,14 @@
 
 Released sections are immutable. Put every new change into a new version section.
 
+## 3.9.1
+
+- Handle absent tracked paths and preserve encrypted Apply results
+- Keep safe exclusions and qualify missing included folders against Git.
+- Retain exact-file and App-folder boundaries with actionable selection errors.
+- Recover known unissued Save operations without replaying publication.
+- Preserve verified Apply results when encryption authorization expires during response construction.
+
 ## 3.9.0
 
 - Explain HA Ops actions and failures with correlated journey logs
