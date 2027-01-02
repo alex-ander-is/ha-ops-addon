@@ -64,6 +64,7 @@ class AppContext:
         self.docker_api = docker_api.DockerAPI()
         self.native_workflow = native_workflow or NativeWorkflow(self.data_dir / "native", native_auth=NativeAuth(
             self.auth_dir, self.generated_deploy_key_path, self.generated_deploy_key_pub_path))
+        self.native_workflow.source_context=lambda:(self.load_options(),self.read_state().get('operation_generation'))
 
     def utc_now(self):
         return state_store.utc_now()

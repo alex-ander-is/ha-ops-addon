@@ -286,7 +286,7 @@ def test_large_display_uses_http_before_send_without_transport_replay():
     method=source[source.index('  async dispatchCommand('):source.index('  async pollHttpCommand(')]
     script="""
 const assert=require('node:assert/strict');
-const WS_COMMANDS=new Set(['native_preview','native_review_apply','native_review_save','native_apply']);
+const WS_COMMANDS=new Set(['native_prepare','native_preview','native_review_apply','native_review_save','native_apply']);
 const DIRECT_RECOVERY=new Set(),TERMINAL_STATE_SYNC_COMMANDS=new Set();
 const window={WebSocket:{OPEN:1,CLOSED:3}},uuid=()=> 'owned-id';
 class App {
@@ -295,18 +295,19 @@ class App {
 """+method+"""
 }
 (async()=>{
- for(const command of ['native_preview','native_review_apply','native_review_save'])for(const readyState of [0,1,2,3]){
+ for(const command of ['native_prepare','native_preview','native_review_apply','native_review_save'])for(const readyState of [0,1,2,3]){
    const app=new App();app.socket.readyState=readyState;let posts=[];
    global.fetch=async(url,options)=>{posts.push({url,options});return {ok:true,json:async()=>({ok:true})};};
-   await app.dispatchCommand(command,'/'+command.replaceAll('_','-'),{selected:['homeassistant/a']});
+   let issued=0;await app.dispatchCommand(command,'/'+command.replaceAll('_','-'),{selected:['homeassistant/a']},intent=>{issued++;assert.equal(intent.id,'owned-id');assert.equal(intent.sent,false);});assert.equal(issued,1);
    assert.equal(app.sent.length,0);assert.equal(posts.length,1);
    assert.equal(JSON.parse(posts[0].options.body).command_id,'owned-id');
  }
+ const unsent=new App();global.fetch=async()=>{throw Error('must not send after callback failure');};await assert.rejects(unsent.dispatchCommand('native_prepare','/native-prepare',{},()=>{throw Error('issuance bookkeeping failed');}),/issuance bookkeeping failed/);assert.equal(unsent.commandIntent,null);assert(!unsent.uncertainCommandId);assert.equal(unsent.sent.length,0);
  const effect=new App();global.fetch=async()=>{throw Error('must retain Apply WS');};
  await effect.dispatchCommand('native_apply','/native-apply');assert.equal(effect.sent.length,1);
- for(const command of ['native_preview','native_review_apply','native_review_save']){
- const failed=new App();let requests=0;global.fetch=async()=>{requests++;throw Error('lost response');};
- await assert.rejects(failed.dispatchCommand(command,'/'+command.replaceAll('_','-')),/lost response/);
+ for(const command of ['native_prepare','native_preview','native_review_apply','native_review_save'])for(const failure of ['lost','malformed']){
+ const failed=new App();let requests=0;global.fetch=async()=>{requests++;if(failure==='lost')throw Error('lost response');return {ok:true,json:async()=>{throw Error('malformed acknowledgement');}};};
+ await assert.rejects(failed.dispatchCommand(command,'/'+command.replaceAll('_','-')),/lost response|malformed acknowledgement/);
  assert.equal(requests,1);assert.equal(failed.sent.length,0);assert.equal(failed.uncertainCommandId,'owned-id');
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
@@ -861,10 +862,11 @@ const headings=value=>templates(value).filter(t=>t.strings.join('').includes('<h
 const handler=(template,name)=>template.values[template.strings.findIndex(part=>part.includes('@'+name+'='))];
 """ + component + """
 (async()=>{
- const n=new HaOpsNativePreview();n.mode='structure';n.blocked=false;n.pending=false;n.connection='connected';
+ const n=new HaOpsNativePreview();n.mode='structure';n.sourcePreparation='ready';n.sourcePreparedSource='s';n.config={source:'s',source_ready:true};n.blocked=false;n.pending=false;n.connection='connected';
  const include=['homeassistant/space and, comma','homeassistant/<tag>&"quoted"',`homeassistant/${'long'.repeat(200)}`];
  const exclude=['homeassistant/second','homeassistant/first'];
  n.draft={include,exclude};n.dirty=true;
+ n.encryptionAction=async()=>{};
  let calls=[];n.runCommand=async(command,payload)=>{calls.push({command,payload});return {};};
  assert.deepEqual(headings(n.folderSelectionLists()),['Include','Exclude']);
  assert.deepEqual(codes(n.folderSelectionLists()),[...include,...exclude]);
@@ -1866,7 +1868,7 @@ def test_encryption_auto_status_auth_error_is_stable_and_retry_is_explicit():
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.blocked=false;
  n.renderRoot={querySelectorAll:()=>[]};n.dispatchEvent=()=>{};n.loadBranch=()=>{};
- let calls=0;const listeners=new Map();global.addEventListener=(name,handler)=>listeners.set(name,handler);global.dispatchEvent=event=>listeners.get(event.type)?.(event);n.connectedCallback();clearInterval(n.recoveryTimer);
+ let calls=0;const listeners=new Map();global.addEventListener=(name,handler)=>listeners.set(name,handler);global.dispatchEvent=event=>listeners.get(event.type)?.(event);n.connectedCallback();clearInterval(n.recoveryTimer);n.sourcePreparation='ready';n.sourcePreparedSource='fixed';n.config={source:'fixed',source_ready:true};
  global.fetch=async()=>{calls++;return jsonResponse({ok:false,message:'admin unavailable'},403);};
  n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls,1);assert.equal(n.encryptionLoad,'error');assert.equal(n.encryptionOwner,null);
@@ -1881,7 +1883,7 @@ def test_encryption_auto_status_auth_error_is_stable_and_retry_is_explicit():
 def test_encryption_templates_full_ids_conditional_column_and_lazy_help():
     _diff_row_js(r"""
  global.columnBodyRenderer=()=>null;
- const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.sourcePreparation='ready';n.sourcePreparedSource='s';n.config={source:'s',source_ready:true};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
  const id='a'.repeat(64);n.encryptionStatus={active:id,keys:{[id]:'age1pq1'+'q'.repeat(100)}};n.encryptionLoad='loaded';
  const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
  let template=n.encryptionTemplate(false),rendered=text(template);
@@ -1938,7 +1940,7 @@ def test_completed_import_reconciles_selection_after_close_or_edit():
   n.treeBranches=new Map([['',{items:[directory],pages:1,size:1}],['homeassistant',{items:[file],pages:1,size:1}]]);n.treeExpanded=new Set(['homeassistant']);n.treeExtents.set('homeassistant',1);n.treeInventory={complete:true};
   const topology=n.treeBranches,expanded=n.treeExpanded,extents=n.treeExtents,inventory=n.treeInventory,paths=n.visibleTreeRows().map(row=>row.path);
   const files=[{path:file.path,encrypted:true,intended_encrypt:true,encryption_pending:true,decrypted:false},{path:'homeassistant/collapsed.yaml',encrypted:true,intended_encrypt:true,encryption_pending:false}];
-  global.fetch=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve(jsonResponse({ok:true,source:'fixed',files,active:'new',keys:{old:'age1pq1synthetic',new:'age1pq1synthetic'}}));
+  global.fetch=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve(jsonResponse({ok:true,source:'fixed',policy_complete:true,files,active:'new',keys:{old:'age1pq1synthetic',new:'age1pq1synthetic'}}));
   const importing=n.encryptionAction('import',{identity:n.encryptionImport,active:true});assert.equal(n.treeBranches,topology);assert.deepEqual(n.visibleTreeRows().map(row=>row.path),paths);if(boundary==='close')n.clearEncryptionInput();else n.editEncryptionInput('newer-private');finish(jsonResponse({ok:true,selection_changed:true,key_id:'new',stored:true}));await importing;
   assert.equal(n.encryptionStatus.active,'new');assert.equal(n.result,null);assert.equal(refreshes,0);assert.equal(calls,2);assert.equal(n.encryptionOwner,null);assert(n.nativeDrafts.has('ordinary'));
   assert.deepEqual(n.visibleTreeRows().map(row=>row.path),paths);assert.equal(n.treeExpanded,expanded);assert.equal(n.treeExtents,extents);assert.equal(n.treeInventory,inventory);assert.equal(n.treeBranches.get('').items[0],directory);assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_pending,true);assert.equal(n.treeBranches.get('homeassistant').items[0].decrypted,false);assert.deepEqual(n.encryptionStatus.files,files);
@@ -2011,7 +2013,7 @@ def test_discard_context_stale_edits_security_and_cross_panel_origins():
  function fixture(){const n=new HaOpsNativePreview();n.connection='http';n.result={ticket:'one',intent:'save',patches:[{path:A,encrypted:true,kind:'modified'}]};n.config={source:'one',prepared:true,confirmed:true};n.openFiles=new Set([A]);n.selectedFiles=new Set([A]);const s=new ProposedSession({ok:true,capability:'cm6-fixture-v1',identity:'A1',path:A,H:'value: live\n',G:'value: git\n'},'ha-to-git');s.update(s.state.update({changes:{from:0,insert:'# edit\n'},userEvent:'input.type'}));let nodes=[];const actor={snapshot:{path:A,identity:'A1'},session:s,remove:()=>nodes=[],suspend(){throw Error('no cache');}};nodes=[actor];n.renderRoot={querySelectorAll:()=>nodes};n.fileDetails.set(A,{snapshot:actor.snapshot});return{n,s,actor};}
  for(const boundary of ['revision','latest','selection','source','auth']){const{n,s}=fixture();let effects=0;const waiting=n.requestVoluntaryDiscard({kind:'probe'},null,()=>effects++);const old=n.discardConfirmation;if(boundary==='revision')s.update(s.state.update({changes:{from:0,insert:'# newer\n'},userEvent:'input.type'}));if(boundary==='latest')s.latestSnapshot={...s.latestSnapshot,identity:'new'};if(boundary==='selection')n.selectedFiles=new Set();if(boundary==='source')n.config={...n.config,source:'new'};if(boundary==='auth')n.invalidateEncryptedViews();n.confirmDiscardTransition(old);await waiting;assert.equal(effects,0,boundary);if(boundary==='auth'){assert.equal(n.result,null);assert.equal(n.fileDetails.size,0);}else assert(n.result);}
  const{n}=fixture();n.config={source:'same',prepared:true,confirmed:true};let issued=0;let waiting=n.requestVoluntaryDiscard({kind:'same-meaning'},null,()=>issued++);const old=n.discardConfirmation;n.config={source:'same',prepared:true,confirmed:true};assert(n.discardConfirmationCurrent(old));n.cancelDiscardConfirmation(old);await waiting;
- const structure=new HaOpsNativePreview();structure.connection='http';structure.config={source:'same'};structure.guardDiscard=(descriptor,perform,valid)=>n.requestVoluntaryDiscard(descriptor,null,perform,valid);let commands=0;structure.runCommand=async()=>{commands++;return{};};const draft=structure.draft;waiting=structure.toggleFolder('homeassistant',true);assert(n.discardConfirmation);assert.equal(structure.draft,draft);assert.equal(structure.pending,false);n.cancelDiscardConfirmation();await waiting;assert.equal(structure.draft,draft);assert.equal(commands,0);
+ const structure=new HaOpsNativePreview();structure.connection='http';structure.config={source:'same',source_ready:true};structure.sourcePreparation='ready';structure.sourcePreparedSource='same';structure.guardDiscard=(descriptor,perform,valid)=>n.requestVoluntaryDiscard(descriptor,null,perform,valid);let commands=0;structure.runCommand=async()=>{commands++;return{};};const draft=structure.draft;waiting=structure.toggleFolder('homeassistant',true);assert(n.discardConfirmation);assert.equal(structure.draft,draft);assert.equal(structure.pending,false);n.cancelDiscardConfirmation();await waiting;assert.equal(structure.draft,draft);assert.equal(commands,0);
  waiting=structure.act('native_prepare');assert(n.discardConfirmation);assert.equal(commands,0);assert.equal(structure.pending,false);n.cancelDiscardConfirmation();await waiting;assert.equal(commands,0);
  const oldContext=n.discardConfirmation;waiting=n.requestVoluntaryDiscard({kind:'next'},null,()=>issued++);const next=n.discardConfirmation;n.cancelDiscardConfirmation(old);assert.equal(n.discardConfirmation,next);n.cancelDiscardConfirmation(next);await waiting;assert.equal(issued,0);
  """
@@ -2139,7 +2141,7 @@ def test_encryption_help_popover_close_retry_freshness_focus_and_safe_content():
 def test_encryption_cards_keep_equal_headings_and_operational_ownership():
     _diff_row_js(r"""
  global.columnBodyRenderer=()=>null;
- const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.sourcePreparation='ready';n.sourcePreparedSource='s';n.config={source:'s',source_ready:true};n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;
  const sections=n.structureTemplate(false),nested=allTemplates(sections);
  const encryption=nested.find(t=>t.strings[0].includes('configuration-card encryption-section'));
  assert(encryption);assert(sections.strings[1].includes('configuration-card tracked-structure-section'));
@@ -2157,29 +2159,29 @@ def test_management_checkbox_keeps_rows_projects_immediately_and_recovers_locall
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});
  n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';
  const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:false};
  n.treeBranches=new Map([['',{items:[{path:'homeassistant',kind:'directory'}],pages:1,size:1}],['homeassistant',{items:[row],pages:1,size:1}]]);n.treeExpanded=new Set(['homeassistant']);
- n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]};n.refreshTree=()=>{throw Error('Management must never refresh topology');};
+ n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',policy_complete:true,files:[]};n.refreshTree=()=>{throw Error('Management must never refresh topology');};
  const paths=()=>n.visibleTreeRows().map(row=>row.path);const originalPaths=paths(),expanded=n.treeExpanded;
- let finish;const requests=[];n.encryptionRequest=(path)=>{requests.push(path);return path.endsWith('intention')?new Promise(resolve=>finish=resolve):Promise.resolve({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[{path:row.path,encrypted:false,intended_encrypt:true,encryption_pending:true}]}});};
+ let finish;const requests=[];n.encryptionRequest=(path)=>{requests.push(path);return path.endsWith('intention')?new Promise(resolve=>finish=resolve):Promise.resolve({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',policy_complete:true,files:[{path:row.path,encrypted:false,intended_encrypt:true,encryption_pending:true}]}});};
  const action=n.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.deepEqual(paths(),originalPaths);assert.equal(n.treeExpanded,expanded);
  finish({response:{ok:true},value:{ok:true,path:row.path,pending:true}});await action;
  assert.deepEqual(paths(),originalPaths);assert.equal(n.treeExpanded,expanded);assert.equal(n.encryptionStatus.files.length,1);assert.equal(n.encryptionOwner,null);
  n.encryptionRequest=async()=>{throw Error('lost response');};await n.encryptionAction('intention',{path:row.path,enabled:false,confirmed:true});
  assert.deepEqual(paths(),originalPaths);assert.equal(n.encryptionLoad,'loaded');assert(n.encryptionStatus.keys.key);assert.equal(n.encryptionIntentUncertain,true);assert(n.encryptionManagementError);assert.equal(n.encryptionError,'');
  const prior=requests.length;n.encryptionRequest=async()=>{throw Error('must not replay effects');};await n.encryptionAction('intention',{path:row.path,enabled:false,confirmed:true});assert.equal(requests.length,prior);
- n.encryptionRequest=async()=>({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]}});await n.encryptionAction('status');assert.equal(n.encryptionIntentUncertain,false);assert.equal(n.encryptionManagementError,'');assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);
+ n.encryptionRequest=async()=>({response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',policy_complete:true,files:[]}});await n.encryptionAction('status');assert.equal(n.encryptionIntentUncertain,false);assert.equal(n.encryptionManagementError,'');assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);
  """)
 
 
 def test_management_review_uses_explicit_purpose_and_complete_status_projection():
     _diff_row_js(r"""
  global.mdiFileLockOutline='closed';global.mdiFileLockOpenOutline='open';
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
- n.encryptionStatus={source:'fixed',files:[{path:'homeassistant/collapsed.yaml',encrypted:true,intended_encrypt:true,encryption_pending:false},{path:'homeassistant/new.yaml',encrypted:false,intended_encrypt:true,encryption_pending:true}]};
- let call;n.runCommand=async(command,payload)=>{call={command,payload};return {native_result:{purpose:'encryption',review_id:'owned',source:'fixed',files:[],subject:'Apply reviewed encryption'}};};
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},encryptionLoad:'loaded'});
+ n.encryptionStatus={source:'fixed',policy_complete:true,files:[{path:'homeassistant/collapsed.yaml',encrypted:true,intended_encrypt:true,encryption_pending:false},{path:'homeassistant/new.yaml',encrypted:false,intended_encrypt:true,encryption_pending:true}]};
+ let call;n.runCommand=async(command,payload)=>{call={command,payload};return {native_result:{purpose:'encryption',review_id:'owned',source:'fixed',policy_complete:true,files:[],subject:'Apply reviewed encryption'}};};
  n.guardDiscard=(_descriptor,perform)=>perform();await n.reviewEncryption();assert.equal(call.command,'native_review_save');assert.equal(call.payload.purpose,'encryption');assert.deepEqual(call.payload.selected,['homeassistant/new.yaml']);assert.equal(n.saveReview.review_id,'owned');assert(n.saveReady());
  const text=value=>allTemplates(value).map(t=>t.strings.join(' ')+t.values.filter(v=>typeof v==='string').join(' ')).join(' ');
  n.visibleTreeRows=()=>[];n.copyStatusTemplate=()=>null;global.columnBodyRenderer=()=>null;assert(text(n.structureTemplate(false)).includes('homeassistant/collapsed.yaml'));
@@ -2192,8 +2194,8 @@ def test_management_review_uses_explicit_purpose_and_complete_status_projection(
 
 def test_management_single_dialog_parent_ack_and_context_guard():
     _diff_row_js(r"""
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
- n.encryptionStatus={source:'fixed',files:[{path:'homeassistant/new.yaml',encryption_pending:true,intended_encrypt:true}]};n.guardDiscard=(_descriptor,perform)=>perform();
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},encryptionLoad:'loaded'});
+ n.encryptionStatus={source:'fixed',policy_complete:true,files:[{path:'homeassistant/new.yaml',encryption_pending:true,intended_encrypt:true}]};n.guardDiscard=(_descriptor,perform)=>perform();
  const review={purpose:'encryption',review_id:'owned',source:'fixed',branch:'main',subject:'Apply reviewed encryption',scope_changed:true,parent_required:true,parent_changes:[{path:'homeassistant',before:null,after:{uid:1,gid:1,mode:'0755'}}],files:[{path:'homeassistant/new.yaml',action:'Encrypt',key_id:'key',encryption_source:'Reviewed Home Assistant Snapshot',tracking_added:true}]};
  let posts=0;n.runCommand=async(command)=>{if(command==='native_save')posts++;return {native_result:review};};
  await n.reviewEncryption();assert(n.saveConfirmOpen);let context=n.saveConfirmation;assert(n.currentSaveConfirmation(context));
@@ -2227,7 +2229,7 @@ def test_ordinary_apply_dispatch_preserves_ack_guards_and_cleans_only_selected_d
 def test_policy_encrypt_disabled_reason_is_separate_and_warning_is_owned():
     _diff_row_js(r"""
  global.columnBodyRenderer=()=>null;
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},encryptionLoad:'loaded'});
  n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},files:[{path:'homeassistant/a.yaml',encryption_pending:true,intended_encrypt:true,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'}]};
  const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,selectable:false,encryption_eligible:false,encryption_reason:'Ignored by .gitignore'};
  n.config={...n.config,confirmed:true,selection:{include:['homeassistant'],exclude:[]}};
@@ -2243,13 +2245,13 @@ def test_policy_encrypt_disabled_reason_is_separate_and_warning_is_owned():
 def test_policy_review_refusal_updates_only_eligibility_preserves_pending_and_status_recovers():
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.dispatchEvent=()=>{};
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},encryptionLoad:'loaded'});
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},encryptionLoad:'loaded'});
  const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:true,encryption_pending:true,encryption_eligible:true};
- n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:[{...row}]};
+ n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',policy_complete:true,files:[{...row}]};
  n.guardDiscard=(_d,perform)=>perform();let reads=0;n.runCommand=async()=>{reads++;const error=Error('fixed refusal');error.encryptionFeedback={phase:'pre_effect',path:row.path,reason:'Ignored by .gitignore',code:'ignored',message:'No changes were published.'};throw error;};
  await n.reviewEncryption();const current=n.treeBranches.get('homeassistant').items[0];assert.equal(reads,1);assert.equal(current.encryption_eligible,false);assert.equal(current.eligible,true);assert.equal(current.intended_encrypt,true);assert.equal(current.encryption_pending,true);assert.equal(n.encryptionStatus.files[0].encryption_eligible,false);assert.equal(n.encryptionStatus.files[0].encryption_pending,true);
- const restored={...row,encryption_eligible:true,encryption_reason:'',encryption_code:''};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_eligible,true);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionFeedback,null);
- n.encryptionFeedback={phase:'unknown',path:row.path,message:'Inspect publication'};n.publishEncryptionStatus({source:'fixed',files:[restored]});assert.equal(n.encryptionFeedback.phase,'unknown');
+ const restored={...row,encryption_eligible:true,encryption_reason:'',encryption_code:''};n.publishEncryptionStatus({policy_complete:true,source:'fixed',policy_complete:true,files:[restored]});assert.equal(n.treeBranches.get('homeassistant').items[0].encryption_eligible,true);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionFeedback,null);
+ n.encryptionFeedback={phase:'unknown',path:row.path,message:'Inspect publication'};n.publishEncryptionStatus({policy_complete:true,source:'fixed',policy_complete:true,files:[restored]});assert.equal(n.encryptionFeedback.phase,'unknown');
  """)
 
 
@@ -2259,11 +2261,11 @@ def test_acknowledged_intention_survives_failed_status_and_readonly_reload(opera
  global.columnBodyRenderer=()=>null;
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
- const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);
  const operation=OPERATION,enabled=operation==='enable',encrypted=operation==='unencrypt';
  const row={path:'homeassistant/a.yaml',name:'a.yaml',kind:'file',eligible:true,encrypted,intended_encrypt:!enabled,encryption_pending:operation==='cancel',encryption_eligible:true};
- n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='enable'?[]:[row]};n.guardDiscard=(_d,perform)=>perform();
- let posts=0,reads=0,fail=true;n.encryptionRequest=async(path)=>{if(path.endsWith('/intention')){posts++;return {response:{ok:true},value:{ok:true,path:row.path,encrypt:enabled,pending:operation!=='cancel'}};}reads++;if(fail)throw Error('aborted status');return {response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',files:operation==='cancel'?[]:[{...row,intended_encrypt:enabled,encryption_pending:true}]}};};
+ n.treeBranches=new Map([['homeassistant',{items:[row],pages:1,size:1}]]);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',policy_complete:true,files:operation==='enable'?[]:[row]};n.guardDiscard=(_d,perform)=>perform();
+ let posts=0,reads=0,fail=true;n.encryptionRequest=async(path)=>{if(path.endsWith('/intention')){posts++;return {response:{ok:true},value:{ok:true,path:row.path,encrypt:enabled,pending:operation!=='cancel'}};}reads++;if(fail)throw Error('aborted status');return {response:{ok:true},value:{ok:true,active:'key',keys:{key:'age1pq1'+'q'.repeat(100)},source:'fixed',policy_complete:true,files:operation==='cancel'?[]:[{...row,intended_encrypt:enabled,encryption_pending:true}]}};};
  await n.encryptionAction('intention',{path:row.path,enabled,confirmed:operation==='unencrypt'});
  assert.equal(posts,1);assert.equal(reads,1);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,enabled);assert.equal(n.encryptionStatus.files[0].intended_encrypt,enabled);assert(n.encryptionStatus.files[0].intention_acknowledged);assert(n.encryptionStatus.status_unavailable);assert(n.usableEncryptionKey());assert(n.encryptionIntentUncertain);assert(n.encryptionManagementError.includes('was accepted'));
  if(operation==='enable'){
@@ -2282,7 +2284,7 @@ def test_acknowledged_intention_late_status_cannot_cross_source_auth_or_owner():
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  for(const boundary of ['source','auth','owner']){
-  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},files:[]};n.guardDiscard=(_d,p)=>p();
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},files:[]};n.guardDiscard=(_d,p)=>p();
   let reject;n.encryptionRequest=async(path)=>path.endsWith('/intention')?{response:{ok:true},value:{ok:true}}:new Promise((_r,fail)=>reject=fail);
   const action=n.encryptionAction('intention',{path:'homeassistant/a.yaml',enabled:true,confirmed:false});await new Promise(resolve=>setImmediate(resolve));
   let newer;if(boundary==='source')n.config={source:'new'};else if(boundary==='auth')n.resetEncryptionContext();else {newer={};n.encryptionOwner=newer;}
@@ -2296,7 +2298,7 @@ def test_refused_or_unknown_intention_does_not_claim_acknowledgment():
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  for(const boundary of ['refused','unknown']){
   const listeners=new Map();global.addEventListener=(name,fn)=>listeners.set(name,fn);global.dispatchEvent=event=>listeners.get(event.type)?.(event);
-  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'fixed'},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',files:[]};n.guardDiscard=(_d,p)=>p();
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'fixed',connection:'http',blocked:false,pending:false,config:{source:'fixed',source_ready:true},renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.connectedCallback();clearInterval(n.recoveryTimer);n.encryptionLoad='loaded';n.encryptionStatus={active:'key',keys:{key:'age1pq1synthetic'},source:'fixed',policy_complete:true,files:[]};n.guardDiscard=(_d,p)=>p();
   const row={path:'homeassistant/a.yaml',kind:'file',eligible:true,encrypted:false,intended_encrypt:false,encryption_pending:false};n.treeBranches=new Map([['homeassistant',{items:[row]}]]);let posts=0;
   n.encryptionRequest=async()=>{posts++;if(boundary==='unknown')throw Error('lost POST response');return {response:{ok:false,status:409},value:{ok:false,message:'Definite refusal'}};};
   await n.encryptionAction('intention',{path:row.path,enabled:true,confirmed:false});assert.equal(posts,1);assert.equal(n.encryptionAcknowledgedIntent,null);assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,false);assert.equal(n.encryptionStatus.files.length,0);assert.equal(n.encryptionIntentUncertain,boundary==='unknown');assert(!n.encryptionManagementError.includes('was accepted'));
@@ -2434,8 +2436,8 @@ def test_selection_footer_reset_success_failure_unknown_and_late_projection():
  global.columnBodyRenderer=()=>null;
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
  const source='a'.repeat(40),path='homeassistant/a.yaml';
- const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source,confirmed:true,exact_file_selection:true,selection:{include:['homeassistant'],exclude:[],file_include:[],file_exclude:[]}},draft:{include:[],exclude:[],file_include:[],file_exclude:[path]},dirty:true,scopeDirty:true,renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.guardDiscard=(_d,perform)=>perform();n.encryptionLoad='loaded';n.encryptionStatus={ok:true,source,active:'key',keys:{key:'recipient'},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:true}]};n.treeBranches=new Map([['homeassistant',{items:[{path,kind:'file',eligible:true,encrypted:true,intended_encrypt:false,encryption_pending:true}]}]]);return n;};
- const status={ok:true,source,active:'key',keys:{key:'recipient'},selection_reset:true,plaintext_acknowledged:false,files:[{path,encrypted:true,intended_encrypt:true,encryption_pending:false}]};
+ const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:source,connection:'http',blocked:false,pending:false,config:{source,source_ready:true,confirmed:true,exact_file_selection:true,selection:{include:['homeassistant'],exclude:[],file_include:[],file_exclude:[]}},draft:{include:[],exclude:[],file_include:[],file_exclude:[path]},dirty:true,scopeDirty:true,renderRoot:{querySelectorAll:()=>[]},dispatchEvent:()=>{}});n.guardDiscard=(_d,perform)=>perform();n.encryptionLoad='loaded';n.encryptionStatus={ok:true,source,policy_complete:true,active:'key',keys:{key:'recipient'},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:true}]};n.treeBranches=new Map([['homeassistant',{items:[{path,kind:'file',eligible:true,encrypted:true,intended_encrypt:false,encryption_pending:true}]}]]);return n;};
+ const status={ok:true,source,policy_complete:true,active:'key',keys:{key:'recipient'},selection_reset:true,plaintext_acknowledged:false,files:[{path,encrypted:true,intended_encrypt:true,encryption_pending:false}]};
  let n=make(),posts=0;assert(n.canRevertSelection());n.encryptionRequest=async(route,options)=>{if(route.endsWith('/reset')){posts++;assert.deepEqual(JSON.parse(options.body),{expected_source:source});return {response:{ok:true,status:200},value:{ok:true,reset:true,source}};}return {response:{ok:true},value:status};};
  await n.revertSelectionChanges();assert.equal(posts,1);assert.deepEqual(n.draft,n.config.selection);assert(!n.dirty && !n.scopeDirty);assert.equal(n.selectionResetState,'done');assert(n.selectionStatus().includes('Git and Home Assistant files are unchanged'));assert.equal(n.treeBranches.get('homeassistant').items[0].intended_encrypt,true);assert.equal(n.encryptionStatus.active,'key');
  n=make();n.encryptionRequest=async()=>({response:{ok:false,status:409},value:{ok:false,message:'Another operation requires recovery'}});const draft=n.draft;await n.revertSelectionChanges();assert.equal(n.draft,draft);assert(n.dirty);assert.equal(n.selectionResetState,'error');assert(n.selectionStatus().includes('requires recovery'));assert(n.encryptionStatus.files[0].encryption_pending);
@@ -2461,7 +2463,7 @@ def test_intention_notice_uses_actual_preview_evidence_and_footer_has_single_act
   await n.encryptionAction('intention',{path:'homeassistant/a.yaml',enabled:true,confirmed:false});
   assert.equal(n.encryptionNotice,preview?'Previous Preview was cleared. Run a new Preview.':'');assert(n.selectionStatus().includes('Encryption changes are pending'));
   const footer=allTemplates(n.structureTemplate(false));const actions=footer.filter(t=>t.strings.some(part=>part.includes('class="selection-actions"')));assert.equal(actions.length,1);
-  const literal=footer.map(t=>t.strings.join('')).join('');assert(literal.includes('</vaadin-grid>\n      <div class="tree-selection-footer"'));
+  const literal=footer.map(t=>t.strings.join('')).join('');assert(literal.includes('<div class="tree-selection-footer"'));assert(footer.some(t=>t.strings.some(part=>part.includes('data-testid="source-readiness"'))));
   for(const label of ['Apply Selected Encryption','Revert Selection Changes','Confirm Selection Changes'])assert(literal.includes(label));
   assert(!literal.includes('Cancel Pending Encryption'));
  }
@@ -2471,7 +2473,7 @@ def test_intention_notice_uses_actual_preview_evidence_and_footer_has_single_act
 def test_reset_projection_requires_confirmed_selection_consistent_encrypt_state():
     _diff_row_js(r"""
  const n=new HaOpsNativePreview(),source='a'.repeat(40),path='homeassistant/a.yaml';n.config={source,confirmed:true,selection:{include:['homeassistant'],exclude:[]}};n.selectionResetSource=source;n.draft={include:[],exclude:[]};n.dirty=true;n.selectionResetState='uncertain';n.dispatchEvent=()=>{};global.CustomEvent=class{};
- const status={ok:true,source,selection_reset:true,plaintext_acknowledged:false,keys:{},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:false}]};
+ const status={ok:true,source,policy_complete:true,selection_reset:true,plaintext_acknowledged:false,keys:{},files:[{path,encrypted:true,intended_encrypt:false,encryption_pending:false}]};
  assert(!n.resetStatusConfirmed(status));assert(!n.finishSelectionReset(status));assert(n.dirty);assert.equal(n.selectionResetState,'uncertain');
  assert(!n.finishSelectionReset({...status,files:[{path,encrypted:false,intended_encrypt:true,encryption_pending:false}]}));assert(n.dirty);
  n.config.selection={include:['homeassistant'],exclude:[],file_include:[],file_exclude:[path]};
@@ -2479,13 +2481,74 @@ def test_reset_projection_requires_confirmed_selection_consistent_encrypt_state(
  """)
 
 
+def test_source_readiness_preparation_epoch_blocks_interaction_and_ignores_late_success():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',isConnected:true,config:{source:'old',source_ready:false,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});
+ let finish,calls=0,refreshes=0;n.runCommand=()=>{calls++;return new Promise(resolve=>finish=resolve);};
+ n.encryptionAction=async()=>{n.encryptionLoad='loaded';n.observeLocalSelection({source:n.config.source,active:null,key_generation:0,policy_complete:true,files:[],keys:{}});};
+ n.refreshTree=async()=>{refreshes++;n.treeBranches=new Map([['',{items:[],pages:1,size:0}]]);};
+ const first=n.prepareSelectionSource();assert.equal(n.sourcePreparation,'preparing');assert(n.selectionHardBlocked());
+ n.toggleFolder('homeassistant',false,true);assert.deepEqual(n.draft,{include:[],exclude:[]});
+ await n.prepareSelectionSource();assert.equal(calls,1);
+ n.invalidateSelectionSource('failed','Newer failure');finish({native_result:{source:'stale',source_ready:true}});await first;
+ assert.equal(n.sourcePreparation,'failed');assert.equal(n.sourcePreparationError,'Newer failure');assert(!n.selectionSourceReady());assert.equal(refreshes,0);
+ n.runCommand=async()=>{calls++;n.config={...n.config,source:'fresh',source_ready:true};return{native_result:{source:'fresh',source_ready:true,confirmed:true,prepared:true,selection:n.config.selection}};};
+ await n.prepareSelectionSource();assert(n.selectionSourceReady());assert.equal(n.localSelectionBaseline.source,'fresh');assert.equal(calls,2);assert.equal(refreshes,1);
+ n.updated(new Map());n.updated(new Map());assert.equal(calls,2);
+ n.config={...n.config,save_operation:{phase:'recovery_required'}};await n.prepareSelectionSource();assert.equal(calls,2);
+ """)
+
+
+def test_source_readiness_cancelled_discard_stays_gated_without_auto_retry():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'s',source_ready:true},sourcePreparation:'idle'});let decisions=0,commands=0;
+ n.guardVoluntaryAction=()=>{decisions++;return false;};n.runCommand=()=>commands++;
+ await n.prepareSelectionSource();assert.equal(decisions,1);assert.equal(commands,0);assert.equal(n.sourcePreparation,'waiting');assert(!n.selectionSourceReady());
+ for(let i=0;i<3;i++)n.updated(new Map());assert.equal(decisions,1);assert.equal(commands,0);
+ """)
+
+
+def test_source_readiness_same_source_warning_and_unrelated_edit_keep_pending_intents():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const path='homeassistant/a.yaml',other='homeassistant/other.yaml';
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',config:{source:'s',source_ready:true,selection_proposal:true,exact_file_selection:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();
+ const status={ok:true,source:'s',active:'key',key_generation:0,policy_complete:true,keys:{key:'recipient'},files:[{path,encrypted:true,key_id:'key',encryption_eligible:true}]};n.observeLocalSelection(status);n.setLocalEncryption(path,false,true);assert(!n.localSelectionError);assert(n.localPlaintext.has(path));
+ n.runCommand=async()=>({native_result:{...n.config,source_ready:true}});n.encryptionAction=async()=>{n.observeLocalSelection(status);n.encryptionLoad='loaded';};n.refreshTree=async()=>{};
+ await n.prepareSelectionSource();assert(n.selectionSourceReady());assert(!n.localPlaintext.size);assert.match(n.localSelectionError,/WARNING/);assert(n.dirty);assert(!n.saveReady());
+ n.setLocalEncryption(path,true);n.localEncryption.set(path,{path,encrypted:true,key_id:'missing'});n.config={...n.config,selection:{version:1,include:[],exclude:[]}};n.observeLocalSelection({...status,active:'fresh',key_generation:1,policy_complete:true,keys:{fresh:'recipient'},files:[]});assert(n.localEncryption.has(path));assert.match(n.localSelectionError,/Track/);
+ assert.equal(n.localEncryptionLabel({path}),'Encrypt selected; Track not selected');n.toggleTrackingFile(other,true);assert(n.localEncryption.has(path));assert.match(n.localSelectionError,/Track/);assert(n.dirty);
+ // Explicitly choosing Track off for that path is the user's correction.
+ n.toggleTrackingFile(path,false);assert(!n.localEncryption.has(path));
+ """)
+
+
+def test_source_readiness_rebases_only_explicit_offpage_deltas_and_clears_approvals():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'old',connection:'http',config:{source:'old',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});
+ n.guardVoluntaryAction=(_d,action)=>action();
+ const a='homeassistant/a.yaml',b='homeassistant/b.yaml',c='homeassistant/c.yaml',off='addon_configs/demo/offpage.yaml';
+ n.observeLocalSelection({source:'old',active:'k1',key_generation:0,policy_complete:true,keys:{k1:'recipient'},files:[{path:a,encrypted:true,key_id:'k1'},{path:b,encrypted:true,key_id:'k1'}]});
+ n.toggleTrackingFile(off,true);n.setLocalEncryption(a,false,true);assert(n.localPlaintext.has(a));
+ n.saveReview={review_id:'old-review'};n.parentsAck=true;
+ n.config={...n.config,source:'fresh',selection:{version:1,include:['homeassistant'],exclude:['homeassistant/server-new']}};
+ n.observeLocalSelection({source:'fresh',active:'k2',key_generation:1,policy_complete:true,keys:{k1:'old',k2:'new'},files:[{path:a,encrypted:true,key_id:'k1'},{path:b,encrypted:true,key_id:'k2'},{path:c,encrypted:true,key_id:'k2'}]});
+ assert.equal(n.localEncryption.get(a).encrypted,false);assert.equal(n.localEncryption.get(b).key_id,'k2');assert.equal(n.localEncryption.get(c).key_id,'k2');
+ assert(n.fileSelected(off));assert(n.draft.exclude.includes('homeassistant/server-new'));assert.equal(n.localPlaintext.size,0);assert.equal(n.saveReview,null);assert.equal(n.parentsAck,false);assert.match(n.localSelectionError,/fresh plaintext WARNING/);
+ const proposal=n.localSelectionProposal();assert.deepEqual(proposal.encryption.map(row=>row.path),[a,b,c]);assert.deepEqual(proposal.plaintext,[]);
+ // A server-side already satisfied choice becomes clean rather than recreating the old policy.
+ n.config={...n.config,source:'satisfied'};n.observeLocalSelection({source:'satisfied',active:'k2',key_generation:1,policy_complete:true,keys:{k2:'new'},files:[{path:b,encrypted:true,key_id:'k2'},{path:c,encrypted:true,key_id:'k2'}]});
+ assert(!n.localSelectionError);assert.equal(n.localEncryption.get(b).key_id,'k2');assert.equal(n.localEncryption.get(a).encrypted,false);
+ """)
+
+
 def test_local_selection_draft_has_no_per_click_requests_and_freezes_complete_proposal():
     _diff_row_js(r"""
- const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={source:'source-a',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}};
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.sourcePreparation='ready';n.sourcePreparedSource='source-a';n.config={source:'source-a',source_ready:true,prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}};
  n.requestUpdate=()=>{};n.dispatchEvent=()=>{};n.invalidateResult=()=>{n.saveReview=null;n.cancelSaveConfirmation();};n.guardVoluntaryAction=(_d,action)=>action();
  const calls=[];n.runCommand=async(command,payload)=>{calls.push({command,payload});return {native_result:{purpose:'selection',source:'source-a',review_id:'r1',files:[],exclusions:[],parent_changes:[]}};};n.encryptionRequest=()=>{throw Error('Per-click network request');};n.openSaveConfirmation=()=>{};
  const outside='homeassistant/outside.yaml',path='homeassistant/new.yaml',other='homeassistant/other.yaml';
- const status={source:'source-a',active:'key',key_generation:7,files:[{path:outside,encrypted:true,key_id:'old-key',intended_encrypt:false,encryption_pending:true}],keys:{}};
+ const status={source:'source-a',active:'key',key_generation:7,policy_complete:true,files:[{path:outside,encrypted:true,key_id:'old-key',intended_encrypt:false,encryption_pending:true}],keys:{key:'recipient','old-key':'old-recipient'}};
  n.observeLocalSelection(status);assert.equal(n.dirty,false);assert.equal(n.localEncrypted(outside),false);
  n.treeBranches=new Map([['',{items:[{path,kind:'file'},{path:other,kind:'file'}],size:2,pages:1}]]);const items=n.visibleTreeRows(),row=items[1];
  n.toggleTrackingFile(path,true);assert.equal(n.dirty,true);assert.equal(n.confirmedTrack(path),true);assert.equal(n.pending,false);
@@ -2496,16 +2559,16 @@ def test_local_selection_draft_has_no_per_click_requests_and_freezes_complete_pr
  await n.reviewLocalSelection();assert.equal(calls.length,1);assert.equal(calls[0].command,'native_review_save');assert.deepEqual(calls[0].payload.proposal,proposal);
  n.toggleTrackingFile(path,false);assert.equal(n.localEncrypted(path),false);assert.equal(n.saveReview,null);assert.equal(n.dirty,false);
  n.toggleTrackingFile(other,true);await n.revertLocalSelection();assert.equal(calls.length,1);assert.equal(n.dirty,false);assert.equal(n.fileSelected(other),false);
- // Source/key drift preserves working draft and blocks Apply until explicit local Revert.
- n.toggleTrackingFile(path,true);n.config={...n.config,source:'source-b'};n.observeLocalSelection({...status,source:'source-b',active:'next',key_generation:8});assert(n.localSelectionError);assert.equal(n.fileSelected(path),true);
- await n.reviewLocalSelection();assert.equal(calls.length,1);await n.revertLocalSelection();assert.equal(n.localSelectionError,'');assert.equal(n.localSelectionBaseline.source,'source-b');assert.equal(n.fileSelected(path),false);
+ // Source drift preserves explicit tracking while the source gate blocks Apply.
+ n.toggleTrackingFile(path,true);n.config={...n.config,source:'source-b'};n.observeLocalSelection({...status,source:'source-b',active:'next',key_generation:8});assert.equal(n.fileSelected(path),true);assert(!n.selectionSourceReady());
+ await n.reviewLocalSelection();assert.equal(calls.length,1);n.sourcePreparedSource='source-b';await n.revertLocalSelection();assert.equal(n.localSelectionError,'');assert.equal(n.localSelectionBaseline.source,'source-b');assert.equal(n.fileSelected(path),false);
  """)
 
 
 def test_local_selection_warning_subset_and_definite_policy_refusals():
     _diff_row_js(r"""
- const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.config={source:'s',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{include:['homeassistant'],exclude:[]}};n.requestUpdate=()=>{};n.dispatchEvent=()=>{};n.invalidateResult=()=>{};n.guardVoluntaryAction=(_d,action)=>action();
- const path='homeassistant/published.yaml';n.observeLocalSelection({source:'s',active:'key',key_generation:1,files:[{path,encrypted:true,key_id:'old',encryption_pending:true,intended_encrypt:false}]});
+ const n=new HaOpsNativePreview();n.connection='http';n.mode='structure';n.sourcePreparation='ready';n.sourcePreparedSource='s';n.config={source:'s',source_ready:true,prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{include:['homeassistant'],exclude:[]}};n.requestUpdate=()=>{};n.dispatchEvent=()=>{};n.invalidateResult=()=>{};n.guardVoluntaryAction=(_d,action)=>action();
+ const path='homeassistant/published.yaml';n.observeLocalSelection({source:'s',active:'key',key_generation:1,policy_complete:true,files:[{path,encrypted:true,key_id:'old',encryption_pending:true,intended_encrypt:false}]});
  assert.equal(n.localEncrypted(path),true);assert.equal(n.dirty,false);assert.equal(n.localSelectionProposal().encryption[0].key_id,'old');
  const ignored={path:'homeassistant/ignored.yaml',eligible:true,tracking_refused:true,encryption_code:'ignored'};
  const protectedRow={path:'homeassistant/.storage/auth',eligible:false,tracking_refused:true,encryption_code:'unsafe'};
@@ -2518,7 +2581,7 @@ def test_local_selection_warning_subset_and_definite_policy_refusals():
 
 def test_local_selection_review_cancel_error_and_known_final_acceptance_keep_baselines_separate():
     _diff_row_js(r"""
- const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'s',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'s',active:null,key_generation:0,files:[]});return n;};
+ const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'s',connection:'http',blocked:false,pending:false,config:{source:'s',source_ready:true,prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.prepareSelectionSource=async()=>{await n.encryptionAction('status');n.sourcePreparedSource=n.config.source;n.sourcePreparation='ready';await n.refreshTree();};n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'s',active:null,key_generation:0,policy_complete:true,files:[]});return n;};
  const path='homeassistant/new.yaml';let n=make(),requests=[];n.toggleTrackingFile(path,true);
  global.columnBodyRenderer=()=>null;const rendered=allTemplates(n.structureTemplate(false)).map(t=>t.strings.join(' ')).join(' ');assert(rendered.includes('Apply Selection Changes'));assert(rendered.includes('Revert Selection Changes'));assert(!rendered.includes('Apply Selected Encryption'));assert(!rendered.includes('Confirm Selection Changes'));assert(!rendered.includes('Confirm Tracking Selection'));
  n.runCommand=async(command,payload)=>{requests.push(command);return {native_result:{purpose:'selection',source:'s',review_id:'r1',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}};};
@@ -2527,16 +2590,16 @@ def test_local_selection_review_cancel_error_and_known_final_acceptance_keep_bas
  n.runCommand=async()=>{throw Error('Rejected complete proposal');};await n.reviewLocalSelection();assert.equal(n.fileSelected(path),true);assert.equal(n.dirty,true);assert.equal(n.error,'Rejected complete proposal');
  n.runCommand=async(command,payload)=>command==='native_review_save'?{native_result:{purpose:'selection',source:'s',review_id:'r2',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}}:{native_result:{published:true,commit:'next',message:'Selection changes applied to Git'}};
  await n.reviewLocalSelection();const context=n.saveConfirmation;let refreshed=0;
- n.encryptionAction=async()=>{n.config={...n.config,source:'next',selection:n.canonicalSelection()};n.publishEncryptionStatus({source:'next',active:null,key_generation:0,files:[]});};n.refreshTree=async()=>refreshed++;
- await n.confirmSave(context,{type:'confirm'});assert.equal(n.dirty,false);assert.equal(n.localSelectionBaseline.source,'next');assert.equal(n.fileSelected(path),true);assert.equal(refreshed,1);assert.equal(n.encryptionFeedback.phase,'published');
+ n.encryptionAction=async()=>{n.config={...n.config,source:'next',selection:n.canonicalSelection()};n.publishEncryptionStatus({policy_complete:true,source:'next',active:null,key_generation:0,policy_complete:true,files:[]});};n.refreshTree=async()=>refreshed++;
+ await n.confirmSave(context,{type:'confirm'});n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));assert.equal(n.dirty,false);assert.equal(n.localSelectionBaseline.source,'next');assert.equal(n.fileSelected(path),true);assert.equal(refreshed,1);assert.equal(n.encryptionFeedback.phase,'published');
  // Unknown outcomes never adopt the working draft or turn an absent result into success.
  n.toggleTrackingFile(path,false);n.runCommand=async()=>({native_result:{purpose:'selection',source:'next',review_id:'r3',branch:'main',subject:n.saveSubject,files:[],exclusions:[path],parent_changes:[],scope_changed:true}});
  await n.reviewLocalSelection();const unknown=n.saveConfirmation;n.runCommand=async()=>{throw Error('Response lost');};n.encryptionAction=async()=>{};await n.confirmSave(unknown,{type:'confirm'});assert(n.dirty);assert.equal(n.localSelectionBaseline.source,'next');assert.equal(n.localSelectionBaseline.selection.file_include[0],path);assert.equal(n.encryptionFeedback.phase,'unknown');
  // A known success refreshes index facts even when status adoption finishes later.
- n=make();n.toggleTrackingFile(path,true);n.runCommand=async()=>({native_result:{purpose:'selection',source:'s',review_id:'late',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}});await n.reviewLocalSelection();const late=n.saveConfirmation;n.runCommand=async()=>({native_result:{published:true,commit:'late-source'}});n.encryptionAction=async()=>{};refreshed=0;n.refreshTree=async()=>refreshed++;await n.confirmSave(late,{type:'confirm'});assert.equal(refreshed,1);assert(n.dirty);assert.equal(n.localAcceptedCommit,'late-source');
- n.config={...n.config,source:'late-source',selection:n.canonicalSelection()};n.observeLocalSelection({source:'late-source',active:null,key_generation:0,files:[]});assert.equal(n.dirty,false);
+ n=make();n.toggleTrackingFile(path,true);n.runCommand=async()=>({native_result:{purpose:'selection',source:'s',review_id:'late',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}});await n.reviewLocalSelection();const late=n.saveConfirmation;n.runCommand=async()=>({native_result:{published:true,commit:'late-source'}});n.encryptionAction=async()=>{};refreshed=0;n.refreshTree=async()=>refreshed++;await n.confirmSave(late,{type:'confirm'});n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));assert.equal(refreshed,1);assert(!n.dirty);assert.equal(n.localSelectionBaseline.source,'late-source');assert.equal(n.localAcceptedCommit,'late-source');
+ n.config={...n.config,source:'late-source',selection:n.canonicalSelection()};n.observeLocalSelection({source:'late-source',active:null,key_generation:0,policy_complete:true,files:[]});assert.equal(n.dirty,false);
  // Accepted warning-only finalization is known success even without a new Git commit.
- const core='homeassistant/.storage/core.config_entries';n.toggleTrackingFile(core,true);n.setLocalEncryption(core,false,true);n.runCommand=async()=>({native_result:{purpose:'selection',source:'late-source',review_id:'ack',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}});await n.reviewLocalSelection();const ack=n.saveConfirmation;n.runCommand=async()=>({native_result:{published:false,selection_applied:true,commit:'late-source',message:'Selection accepted; Git unchanged'}});n.encryptionAction=async()=>{n.config={...n.config,selection:n.canonicalSelection()};n.observeLocalSelection({source:'late-source',active:null,key_generation:0,files:[]});};await n.confirmSave(ack,{type:'confirm'});assert.equal(n.dirty,false);assert.equal(n.encryptionFeedback.phase,'published');
+ const core='homeassistant/.storage/core.config_entries';n.toggleTrackingFile(core,true);n.setLocalEncryption(core,false,true);n.runCommand=async()=>({native_result:{purpose:'selection',source:'late-source',review_id:'ack',branch:'main',subject:n.saveSubject,files:[],exclusions:[],parent_changes:[],scope_changed:true}});await n.reviewLocalSelection();const ack=n.saveConfirmation;n.runCommand=async()=>({native_result:{published:false,selection_applied:true,commit:'late-source',message:'Selection accepted; Git unchanged'}});n.encryptionAction=async()=>{n.config={...n.config,selection:n.canonicalSelection()};n.observeLocalSelection({source:'late-source',active:null,key_generation:0,policy_complete:true,files:[]});};await n.confirmSave(ack,{type:'confirm'});n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));assert.equal(n.dirty,false);assert.equal(n.encryptionFeedback.phase,'published');
  """)
 
 
@@ -2544,19 +2607,19 @@ def test_local_selection_inspect_releases_owned_pending_before_real_status_and_t
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.dispatchEvent=()=>{};
  const path='homeassistant/new.yaml';
- const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'before',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]},save_operation:{operation_id:'owned',inspect_available:true}},dispatchEvent:()=>{},requestUpdate:()=>{},encryptionLoad:'empty'});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'before',active:null,key_generation:0,files:[]});n.toggleTrackingFile(path,true);return n;};
+ const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'before',connection:'http',blocked:false,pending:false,config:{source:'before',source_ready:true,prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]},save_operation:{operation_id:'owned',inspect_available:true}},dispatchEvent:()=>{},requestUpdate:()=>{},encryptionLoad:'empty'});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'before',active:null,key_generation:0,policy_complete:true,files:[]});n.toggleTrackingFile(path,true);return n;};
  for(const noCommit of [false,true]){
   const n=make();let finish,inspections=0,statuses=0,trees=0;
-  n.runCommand=async(command,payload)=>{assert.equal(command,'native_inspect_save');assert.deepEqual(payload,{operation_id:'owned'});inspections++;assert(n.pending);return new Promise(resolve=>finish=resolve);};
+  n.runCommand=async(command,payload)=>{if(command==='native_prepare')return {native_result:{...n.config,source_ready:true}};assert.equal(command,'native_inspect_save');assert.deepEqual(payload,{operation_id:'owned'});inspections++;assert(n.pending);return new Promise(resolve=>finish=resolve);};
   // Use the production encryptionAction method, including its pending guard,
   // owner, request fence, complete status projection and baseline adoption.
-  n.encryptionRequest=async(route)=>{statuses++;assert.equal(route,'encryption/status');assert.equal(n.pending,false);assert(n.encryptionOwner);return {response:{ok:true},value:{ok:true,source:noCommit?'before':'after',active:null,key_generation:0,keys:{},files:[]}};};
+  n.encryptionRequest=async(route)=>{statuses++;assert.equal(route,'encryption/status');assert.equal(n.pending,false);assert(n.encryptionOwner);return {response:{ok:true},value:{ok:true,source:noCommit?'before':'after',active:null,key_generation:0,policy_complete:true,keys:{},files:[]}};};
   n.refreshTree=async()=>{trees++;assert.equal(statuses,1);assert.equal(n.dirty,false);assert.equal(n.localSelectionBaseline.source,noCommit?'before':'after');};
   const inspection=n.inspectSave();assert(n.pending);assert.equal(n.canRevertSelection(),false);await n.inspectSave();assert.equal(inspections,1);assert.equal(statuses,0);assert(n.dirty);
-  n.config={...n.config,source:noCommit?'before':'after',selection:n.canonicalSelection(),save_operation:null};finish({ok:true,native_result:noCommit?{published:false,selection_applied:true,commit:'before'}:{published:true,commit:'after'}});await inspection;
+  n.config={...n.config,source:noCommit?'before':'after',selection:n.canonicalSelection(),save_operation:null};finish({ok:true,native_result:noCommit?{published:false,selection_applied:true,commit:'before'}:{published:true,commit:'after'}});await inspection;n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));
   assert.equal(n.pending,false);assert.equal(statuses,1);assert.equal(trees,1);assert.equal(n.localAcceptedCommit,null);assert.equal(n.dirty,false);assert.equal(n.fileSelected(path),true);assert.equal(n.encryptionOwner,null);
  }
- for(const outcome of ['failed','unknown','rejected','disconnected','detached','new-operation','new-source','new-draft']){
+ for(const outcome of ['failed','unknown','rejected','disconnected','detached','new-operation','new-source']){
   const n=make();let finish,statuses=0,trees=0;
   n.runCommand=()=>new Promise((resolve,reject)=>finish=value=>outcome==='rejected'?reject(Error('Inspection unavailable')):resolve(value));
   n.encryptionRequest=async()=>{statuses++;throw Error('No status for failed, unknown, or obsolete inspection');};n.refreshTree=async()=>trees++;
@@ -2566,18 +2629,18 @@ def test_local_selection_inspect_releases_owned_pending_before_real_status_and_t
   if(outcome==='new-operation')n.config={...n.config,save_operation:{operation_id:'another',inspect_available:true}};
   if(outcome==='new-source')n.config={...n.config,source:'foreign'};
   if(outcome==='new-draft'){n.draft={...n.draft,file_include:[path,'homeassistant/later.yaml']};n.localSelectionRevision++;}
-  finish(outcome==='failed'?{ok:false,native_result:{published:true,commit:'after'}}:outcome==='unknown'?{ok:true,native_result:{published:false,message:'Inspection is still uncertain'}}:{ok:true,native_result:{published:true,commit:'after'}});await inspection;
+  finish(outcome==='failed'?{ok:false,native_result:{published:true,commit:'after'}}:outcome==='unknown'?{ok:true,native_result:{published:false,message:'Inspection is still uncertain'}}:{ok:true,native_result:{published:true,commit:'after'}});await inspection;n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));
   assert.equal(n.pending,false);assert.equal(statuses,0,outcome);assert.equal(trees,0,outcome);assert.equal(JSON.stringify(n.localSelectionBaseline),baseline,outcome);assert(n.dirty,outcome);assert.equal(n.localAcceptedCommit,null,outcome);
  }
  for(const outcome of ['status-failure','late-status-draft','late-status-source']){
-  const n=make();let finish,finishStatus,statuses=0,trees=0;n.runCommand=()=>new Promise(resolve=>finish=resolve);
-  n.encryptionRequest=()=>{statuses++;return new Promise((resolve,reject)=>finishStatus=()=>outcome==='status-failure'?reject(Error('Status unavailable')):resolve({response:{ok:true},value:{ok:true,source:'after',active:null,key_generation:0,keys:{},files:[]}}));};n.refreshTree=async()=>trees++;
+  const n=make();let finish,finishStatus,statuses=0,trees=0;n.runCommand=(command)=>command==='native_prepare'?Promise.resolve({native_result:{...n.config,source_ready:true}}):new Promise(resolve=>finish=resolve);
+  n.encryptionRequest=()=>{statuses++;return new Promise((resolve,reject)=>finishStatus=()=>outcome==='status-failure'?reject(Error('Status unavailable')):resolve({response:{ok:true},value:{ok:true,source:'after',active:null,key_generation:0,policy_complete:true,keys:{},files:[]}}));};n.refreshTree=async()=>trees++;
   const inspection=n.inspectSave(),baseline=JSON.stringify(n.localSelectionBaseline);
-  n.config={...n.config,source:'after',selection:n.canonicalSelection(),save_operation:null};finish({ok:true,native_result:{published:true,commit:'after'}});await new Promise(resolve=>setImmediate(resolve));assert.equal(statuses,1);assert.equal(n.pending,false);assert(n.encryptionOwner);
+  n.config={...n.config,source:'after',selection:n.canonicalSelection(),save_operation:null};finish({ok:true,native_result:{published:true,commit:'after'}});await inspection;n.updated(new Map());await new Promise(resolve=>setImmediate(resolve));assert.equal(statuses,1);assert.equal(n.pending,false);assert(n.encryptionOwner);
   if(outcome==='late-status-draft'){n.draft={...n.draft,file_include:[path,'homeassistant/later.yaml']};n.localSelectionChanged();}
   if(outcome==='late-status-source')n.config={...n.config,source:'foreign'};
-  finishStatus();await inspection;assert(n.dirty,outcome);assert.equal(JSON.stringify(n.localSelectionBaseline),baseline,outcome);assert.equal(n.encryptionOwner,null);assert.equal(trees,outcome==='late-status-source'?0:1);
-  if(outcome==='late-status-draft'){assert(n.fileSelected('homeassistant/later.yaml'));assert(n.localSelectionError);assert.equal(n.localAcceptedCommit,null);}
+  finishStatus();await new Promise(resolve=>setImmediate(resolve));assert(n.dirty,outcome);if(outcome==='late-status-draft'){assert.equal(n.localSelectionBaseline.source,'after');assert.deepEqual(n.localSelectionBaseline.selection.file_include,[path]);}else assert.equal(JSON.stringify(n.localSelectionBaseline),baseline,outcome);assert.equal(n.encryptionOwner,null);assert.equal(trees,outcome==='late-status-draft'?1:0);
+  if(outcome==='late-status-draft'){assert(n.fileSelected('homeassistant/later.yaml'));assert(!n.localSelectionError);assert.equal(n.localAcceptedCommit,null);}
  }
  """)
 
@@ -2586,7 +2649,7 @@ def test_selection_diagnostic_review_keeps_safe_feedback_draft_and_admission_dis
     _diff_row_js(r"""
  global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};global.columnBodyRenderer=()=>null;
  for(const phase of ['pre_effect','local_effect','unknown','published_recovery_required']){
-  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',blocked:false,pending:false,config:{source:'s',prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'s',active:null,key_generation:0,files:[]});const path='homeassistant/new.yaml';n.toggleTrackingFile(path,true);
+  const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'s',connection:'http',blocked:false,pending:false,config:{source:'s',source_ready:true,prepared:true,confirmed:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();n.observeLocalSelection({source:'s',active:null,key_generation:0,policy_complete:true,files:[]});const path='homeassistant/new.yaml';n.toggleTrackingFile(path,true);
   const row={path,kind:'file',eligible:true,tracking_eligible:true,encryption_eligible:true};n.treeBranches=new Map([['homeassistant',{items:[row]}]]);
   const feedback={schema:1,phase,code:'policy_changed',eligibility:false,path,reason:'Policy changed',action:'Reload the App, then reselect pending choices.',stage:'proposal_validation',command_id:'ref',context:{error_type:'RuntimeError'},message:'The confirmed baseline changed. Reload the App, then reselect pending choices. Code: policy_changed. Stage: proposal_validation. Reference: ref.'};
   n.runCommand=async()=>{const error=Error(feedback.message);error.encryptionFeedback=feedback;throw error;};const draft=JSON.stringify(n.draft);await n.reviewLocalSelection();
@@ -2634,3 +2697,142 @@ const reload=new HaOpsLog();reload.lines=['Previous component failure detail'];r
 """
     result=subprocess.run(['node','--input-type=commonjs','-'],input=script,capture_output=True,text=True,timeout=5)
     assert result.returncode==0,result.stderr
+
+
+def test_satisfied_tracking_choice_does_not_resurrect_on_next_source():
+ _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),path='homeassistant/a.yaml';Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s1',config:{source:'s1',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();
+ const status=source=>({source,active:null,key_generation:0,policy_complete:true,keys:{},files:[]});n.observeLocalSelection(status('s1'));n.toggleTrackingFile(path,true);assert(n.dirty);
+ n.config={...n.config,source:'s2',selection:{version:2,include:[],exclude:[],file_include:[path],file_exclude:[]}};n.observeLocalSelection(status('s2'));assert.equal(n.dirty,false,'the first refreshed baseline satisfies intention');
+ n.config={...n.config,source:'s3',selection:{version:1,include:[],exclude:[]}};n.observeLocalSelection(status('s3'));
+ assert.equal(n.localSelectionError,'','clean satisfied intention must not revive on a later source');assert.equal(n.dirty,false);
+ """)
+
+def test_old_preparation_response_cannot_override_new_source_snapshot():
+ _diff_row_js(r"""
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',source:'old',config:{source:'old',source_ready:false,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});
+ let finish,treeReads=0;n.runCommand=()=>new Promise(resolve=>finish=resolve);n.encryptionAction=async()=>{n.encryptionLoad='empty';n.encryptionStatus={source:'new',active:null,key_generation:0,policy_complete:true,keys:{},files:[]};};n.refreshTree=async()=>{treeReads++;};
+ const pending=n.prepareSelectionSource(true);assert.equal(n.sourcePreparation,'preparing');const old=n.config;n.config={...n.config,source:'new',source_ready:false};n.updated(new Map([['config',old]]));
+ finish({native_result:{source:'old',source_ready:true,selection:{version:1,include:[],exclude:[]}}});await pending;
+ assert(!n.selectionSourceReady(),JSON.stringify({source:n.config.source,source_ready:n.config.source_ready,preparation:n.sourcePreparation,treeReads}));assert.equal(n.config.source,'new','old preparation must not overwrite newer current source');assert.equal(treeReads,0);
+ """)
+
+
+def test_unready_key_catalog_does_not_replace_complete_encryption_baseline():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),a='homeassistant/a.yaml';Object.assign(n,{mode:'structure',sourcePreparation:'ready',sourcePreparedSource:'old',connection:'http',config:{source:'old',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,action)=>action();
+ const status={source:'old',active:'k',key_generation:0,policy_complete:true,keys:{k:'recipient'},files:[{path:a,encrypted:true,key_id:'k',encryption_eligible:true}]};
+ n.observeLocalSelection(status);n.setLocalEncryption(a,false,true);assert.equal(n.localEncryption.get(a).encrypted,false);
+ n.config={...n.config,source_ready:false};n.invalidateSelectionSource('failed','Source changed');
+ // This is the actual encryption/status shape while source_ready is false.
+ n.observeLocalSelection({...status,policy_complete:false,files:[]});assert.equal(n.localEncryption.get(a).encrypted,false);assert.equal(n.localSelectionBaseline.encryption.length,1);
+ n.config={...n.config,source:'fresh',source_ready:true};
+ n.observeLocalSelection({...status,source:'fresh'});
+ assert.equal(n.localEncryption.get(a).encrypted,false);
+ assert.match(n.localSelectionError,/WARNING/);assert.equal(n.dirty,true);
+""")
+
+
+def test_settled_prepare_failure_loads_independent_catalog_without_complete_policy():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',config:{source:'old',source_ready:false},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();n.runCommand=async()=>{throw Error('Fixture Git fetch unavailable');};
+ let reads=0,creates=0;n.encryptionRequest=async(route)=>{if(route==='encryption/create')creates++;else reads++;return {response:{ok:true},value:{ok:true,policy_complete:false,source:'old',key_generation:0,keys:{},active:null,files:[]}};};
+ await n.prepareSelectionSource();assert.equal(n.sourcePreparation,'failed');assert(!n.selectionSourceReady());assert.equal(n.sourcePreparationOwner,null);assert.equal(n.encryptionLoad,'empty');assert.equal(reads,1);
+ await n.encryptionAction('create',{});assert.equal(creates,1);assert.equal(reads,2);assert(!n.selectionSourceReady());assert(!n.localSelectionBaseline);
+ """)
+
+
+def test_known_selection_acceptance_defers_one_prepare_until_parent_block_releases():
+    _diff_row_js(r"""
+ global.CustomEvent=class{constructor(type,options={}){this.type=type;Object.assign(this,options);}};
+ for(const outcome of ['published','newer-published','noop','inspect','newer-inspect','unknown']){
+ const n=new HaOpsNativePreview(),path='homeassistant/a.yaml';Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:[],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();n.observeLocalSelection({source:'s',policy_complete:true,key_generation:0,files:[],active:null,keys:{}});n.toggleTrackingFile(path,true);
+ const issuedRevision=n.localSelectionRevision;let preparations=0;n.prepareSelectionSource=async()=>{preparations++;n.sourcePreparation='preparing';};n.encryptionAction=async()=>{};
+ if(outcome.includes('inspect')){
+ n.config={...n.config,save_operation:{operation_id:'owned',inspect_available:true}};n.runCommand=async()=>{n.blocked=true;if(outcome.startsWith('newer')){n.draft={...n.draft,file_include:[path,'homeassistant/later.yaml']};n.localSelectionRevision++;}n.config={...n.config,source:'next',source_ready:false,save_operation:null};return {ok:true,native_result:{published:true,commit:'next'}};};await n.inspectSave();
+ }else{
+ n.runCommand=async()=>({native_result:{purpose:'selection',source:'s',review_id:'r',files:[],exclusions:[],parent_changes:[],scope_changed:true}});await n.reviewLocalSelection();const context=n.saveConfirmation;
+ n.runCommand=async()=>{n.blocked=true;if(outcome.startsWith('newer')){n.draft={...n.draft,file_include:[path,'homeassistant/later.yaml']};n.localSelectionRevision++;}if(outcome==='unknown')throw Error('Response lost');n.config={...n.config,source:outcome==='noop'?'s':'next',source_ready:false};return {native_result:{published:outcome.endsWith('published'),selection_applied:true,commit:n.config.source}};};await n.confirmSave(context,{type:'confirm'});
+ }
+ assert.equal(preparations,0);n.updated(new Map());assert.equal(preparations,0);
+ n.blocked=false;n.updated(new Map([['blocked',true]]));assert.equal(preparations,outcome==='unknown'?0:1);n.updated(new Map());assert.equal(preparations,outcome==='unknown'?0:1);
+ if(outcome!=='unknown'){assert.equal(n.localAcceptedCommit,outcome==='noop'?'s':'next');assert.equal(n.localAcceptedRevision,issuedRevision);if(outcome.startsWith('newer'))assert(n.fileSelected('homeassistant/later.yaml'));}
+ }
+ """)
+
+
+def test_known_own_publication_retires_consumed_intent_before_later_source():
+ _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),path='homeassistant/a.yaml';Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{},encryptionLoad:'loaded'});n.guardVoluntaryAction=(_d,a)=>a();
+ const status=source=>({source,policy_complete:true,active:'key',key_generation:0,keys:{key:'recipient'},files:[]});n.observeLocalSelection(status('s'));n.encryptionLoad='loaded';n.setLocalEncryption(path,true);assert(n.dirty);
+ n.runCommand=async()=>({native_result:{purpose:'selection',source:'s',review_id:'r',files:[],exclusions:[],parent_changes:[],scope_changed:false}});await n.reviewLocalSelection();const confirmation=n.saveConfirmation;assert(confirmation);
+ n.runCommand=async()=>{n.config={...n.config,source:'own',source_ready:false};return{native_result:{published:true,commit:'own'}};};n.encryptionAction=async()=>{};await n.confirmSave(confirmation,{type:'confirm'});assert.equal(n.localAcceptedCommit,'own');
+ // The later remote commit has independently removed encryption from A.
+ // No local edit occurs after the confirmed own publication.
+ n.config={...n.config,source:'later',source_ready:true};n.observeLocalSelection(status('later'));
+ assert.equal(n.dirty,false,JSON.stringify({error:n.localSelectionError,proposal:n.localSelectionProposal(),accepted:n.localAcceptedCommit}));assert.equal(n.localEncrypted(path),false);
+ """)
+
+
+def test_issued_selection_consumption_uses_reviewed_effects_and_only_newer_choices():
+    _diff_row_js(r"""
+ const A='homeassistant/a.yaml',B='homeassistant/outside.yaml',C='homeassistant/c.yaml';
+ for(const newer of ['none','revision-only','B','A','untrack','satisfied']){
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',selectionRoute:'route',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:2,include:[],exclude:[],file_include:[A],file_exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();
+ const status=(source,files)=>({source,policy_complete:true,active:'k',key_generation:0,keys:{k:'recipient'},files});n.observeLocalSelection(status('s',[{path:B,encrypted:true,key_id:'k'}]));n.encryptionLoad='loaded';n.setLocalEncryption(A,true);
+ const review={purpose:'selection',source:'s',scope_document:JSON.stringify(n.canonicalSelection()),files:[{path:A}],exclusions:[]};const issue=n.captureSelectionIssue({original:review});n.localSelectionIssue=issue;issue.operationId='actual-operation';
+ if(newer==='B'){n.toggleTrackingFile(C,true);n.setLocalEncryption(C,true);}
+ if(newer==='A' || newer==='satisfied')n.setLocalEncryption(A,false,true);
+ if(newer==='untrack')n.toggleTrackingFile(A,false);
+ if(newer==='revision-only')n.localSelectionRevision++;
+ assert(n.consumeSelectionIssue(issue,{published:true,commit:'own'}));assert(issue.consumed);assert(n.localSelectionBaseline.encryption.some(row=>row.path===B),'Unselected published B is preserved despite proposal B=false');assert(!n.localPlaintext.size);
+ if(newer==='A' || newer==='satisfied')assert.match(n.localSelectionError,/WARNING/);
+ if(newer==='untrack'){assert(!n.fileSelected(A));assert(!n.localSelectionError);}
+ const selection=n.localSelectionBaseline.selection;n.config={...n.config,source:'later',selection};n.observeLocalSelection(status('later',[{path:B,encrypted:true,key_id:'k'},...(newer==='A'?[{path:A,encrypted:true,key_id:'k'}]:[])]));
+ assert.equal(n.localEncrypted(A),false);assert.equal(n.dirty,['B','A','untrack'].includes(newer),newer);
+ if(newer==='B'){assert(n.localEncrypted(C));assert(!n.localEncrypted(A));}
+ if(newer==='A')assert.match(n.localSelectionError,/WARNING/);
+ n.toggleTrackingFile('homeassistant/post-success.yaml',true);const before=JSON.stringify(n.localSelectionProposal());assert(!n.consumeSelectionIssue(issue,{published:true,commit:'own'}));assert.equal(JSON.stringify(n.localSelectionProposal()),before);
+ }
+ """)
+
+
+def test_issue_unknown_stale_owner_route_and_matching_inspect_are_not_inferred():
+    _diff_row_js(r"""
+ const path='homeassistant/a.yaml';
+ const make=()=>{const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',selectionRoute:'route',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();n.observeLocalSelection({source:'s',policy_complete:true,active:'k',key_generation:0,keys:{k:'recipient'},files:[]});n.setLocalEncryption(path,true);return n;};
+ for(const refusal of ['unknown','not-published','stale-route','stale-owner','disconnected']){const n=make(),issue=n.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path}],exclusions:[]}});n.localSelectionIssue=issue;const before=JSON.stringify(n.localSelectionProposal());if(refusal==='stale-route')n.selectionRoute='other';if(refusal==='stale-owner')n.localSelectionIssue={};if(refusal==='disconnected')n.selectionClientEpoch=1;assert(!n.consumeSelectionIssue(issue,refusal==='unknown'?{}:refusal==='not-published'?{published:false,commit:'s'}:{published:true,commit:'own'}));assert.equal(JSON.stringify(n.localSelectionProposal()),before);assert(!issue.consumed);}
+ for(const bound of [false,true]){const n=make(),issue=n.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path}],exclusions:[]}});n.localSelectionIssue=issue;issue.operationId=bound?'op':'other';n.config={...n.config,save_operation:{operation_id:'op',inspect_available:true}};n.runCommand=async()=>({ok:true,native_result:{published:true,commit:'own'}});await n.inspectSave();assert.equal(issue.consumed,bound);assert.equal(n.dirty,!bound);}
+ const n=make(),issue=n.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path}],exclusions:[]}});n.localSelectionIssue=issue;assert(n.consumeSelectionIssue(issue,{selection_applied:true,published:false,commit:'s'}));assert(!n.dirty);
+ const excluded=make();excluded.localSelectionBaseline.encryption=[{path:'homeassistant/outside.yaml',encrypted:true,key_id:'k'}];excluded.localEncryption.set('homeassistant/outside.yaml',{path:'homeassistant/outside.yaml',encrypted:true,key_id:'k'});const removal=excluded.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path}],exclusions:['homeassistant/outside.yaml']}});excluded.localSelectionIssue=removal;assert(excluded.consumeSelectionIssue(removal,{published:true,commit:'own'}));assert(!excluded.localSelectionBaseline.encryption.some(row=>row.path==='homeassistant/outside.yaml'));
+ """)
+
+
+def test_supported_folder_rule_count_does_not_disable_known_issue_consumption():
+ _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),path='homeassistant/chosen/a.yaml';Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant/chosen',...Array.from({length:2000},(_,i)=>'homeassistant/folder-'+i)],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{},encryptionLoad:'loaded'});n.guardVoluntaryAction=(_d,a)=>a();
+ const status=source=>({source,policy_complete:true,active:'key',key_generation:0,keys:{key:'recipient'},files:[]});n.observeLocalSelection(status('s'));n.encryptionLoad='loaded';n.setLocalEncryption(path,true);assert(n.dirty);
+ n.runCommand=async()=>({native_result:{purpose:'selection',source:'s',review_id:'r',scope_document:JSON.stringify(n.canonicalSelection()),files:[{path}],exclusions:[],parent_changes:[],scope_changed:false}});await n.reviewLocalSelection();const confirmation=n.saveConfirmation;assert(confirmation);
+ n.runCommand=async()=>{n.config={...n.config,source:'own',source_ready:false};return{native_result:{published:true,commit:'own'}};};n.encryptionAction=async()=>{};await n.confirmSave(confirmation,{type:'confirm'});
+ // The later remote commit has independently removed encryption from A.
+ // No local edit occurs after the confirmed own publication.
+ n.config={...n.config,source:'later',source_ready:true};n.observeLocalSelection(status('later'));
+ assert.equal(n.dirty,false,JSON.stringify({error:n.localSelectionError,dirty:n.dirty,encrypted:n.localEncrypted(path),hasIssue:Boolean(n.localSelectionIssue),rules:n.draft.include.length}));assert.equal(n.localEncrypted(path),false);
+ """)
+
+
+def test_issue_capture_reuses_admitted_scope_exclusion_and_effective_cache_domains():
+    _diff_row_js(r"""
+ const n=new HaOpsNativePreview(),A='homeassistant/a.yaml';Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:'s',config:{source:'s',source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();n.observeLocalSelection({source:'s',policy_complete:true,active:'k',key_generation:0,keys:{k:'recipient'},files:[]});n.setLocalEncryption(A,true);
+ const folder={version:1,include:['homeassistant'],exclude:Array.from({length:2001},(_,i)=>'homeassistant/gone'+i)};
+ for(const scope of [folder,{...folder,version:2,file_include:[],file_exclude:[]}]){const issue=n.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path:A}],exclusions:[],scope_document:JSON.stringify(scope)}});assert(issue);assert.equal(issue.captured.selection.version,1);}
+ assert(!n.captureSelectionIssue({original:{purpose:'selection',files:[],exclusions:[],scope_document:JSON.stringify({...folder,version:2,file_include:[A],file_exclude:[]})}}));
+ assert(!n.captureSelectionIssue({original:{purpose:'selection',files:[],exclusions:[],scope_document:' '.repeat(1024*1024+1)}}));
+ const exact=count=>({version:2,include:['homeassistant'],exclude:[],file_include:Array.from({length:count},(_,i)=>'homeassistant/exact'+i),file_exclude:[]});assert(n.captureSelectionIssue({original:{purpose:'selection',files:[],exclusions:[],scope_document:JSON.stringify(exact(1999))}}));assert(!n.captureSelectionIssue({original:{purpose:'selection',files:[],exclusions:[],scope_document:JSON.stringify(exact(2000))}}));
+ n.observeLocalSelection({source:'s',policy_complete:true,active:'k',key_generation:0,keys:{k:'recipient'},files:[{path:'homeassistant/old0',encrypted:true,key_id:'k'}]});
+ for(let i=0;i<5000;i++)n.localEncryption.set('addon_configs/inert/'+i,{encrypted:false,key_id:null});
+ const exclusions=Array.from({length:3001},(_,i)=>'homeassistant/old'+i);const issue=n.captureSelectionIssue({original:{purpose:'selection',source:'s',files:[{path:A}],exclusions,scope_document:JSON.stringify({version:1,include:['homeassistant'],exclude:[]})}});assert(issue);assert.equal(issue.captured.exclusions.length,3001);assert.equal(issue.captured.choices.encryption.length,2);
+ n.localSelectionIssue=issue;assert(n.consumeSelectionIssue(issue,{published:true,commit:'own'}));assert(!n.dirty);assert(!n.localSelectionBaseline.encryption.some(row=>row.path==='homeassistant/old0'));
+ let sends=0;n.runCommand=async()=>sends++;const context={original:{purpose:'selection',scope_document:' '.repeat(1024*1024+1)},review:{parent_required:false}};n.currentSaveConfirmation=()=>true;const before=JSON.stringify(n.localSelectionProposal());await n.confirmSave(context,{type:'confirm'});assert.equal(sends,0);assert.equal(JSON.stringify(n.localSelectionProposal()),before);assert.match(n.error,/metadata/);
+ """)

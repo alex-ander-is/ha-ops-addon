@@ -1455,6 +1455,102 @@ def selection_proposal(w,source,selection,encryption=(),plaintext=()):
                 encryption=list(encryption),plaintext=list(plaintext),active_key=catalog['active'],key_generation=w.encryption.generation)
 
 
+@pytest.mark.parametrize('drift',['route','generation','index','prepared','auth','network','key','epoch'])
+@pytest.mark.parametrize('wait_number',[1,2])
+def test_source_readiness_rechecks_wait_authority_before_policy(save_fixture,drift,wait_number):
+    from native_scope import Selection
+    from native_encryption import EncryptionFailure
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture
+    permitted=[True]
+    def guard():
+        if not permitted[0]:raise EncryptionFailure('Fixture authority expired',diagnostic_code='authority_changed')
+    with request_scope('source-ready-wait',guard):
+        proposal=selection_proposal(w,tip(remote),Selection(include=('homeassistant',)))
+        original=w.git.remote_tip;calls=[0];before=(tip(remote),fingerprint(root),w.scope.load().encode())
+        def waited(*args,**kwargs):
+            value=original(*args,**kwargs);calls[0]+=1
+            if calls[0]!=wait_number:return value
+            if drift=='route':
+                options=ctx.load_options();ctx.load_options=lambda:{**options,'repo_branch':'other'}
+            elif drift=='generation':ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+            elif drift=='index':w.git._raw(('update-index','--force-remove','--','homeassistant/configuration.yaml'))
+            elif drift=='prepared':w.prepared_path.write_text('{}')
+            elif drift=='auth':permitted[0]=False
+            elif drift=='network':raise GitFailure('Fixture remote unavailable',diagnostic_code='source_unavailable')
+            elif drift=='key':w.encryption.generation+=1
+            elif drift=='epoch':w.encryption.session_epochs[w.encryption.session]=w.encryption.session_epochs.get(w.encryption.session,0)+1
+            return value
+        with mock.patch.object(w.git,'remote_tip',side_effect=waited),mock.patch.object(w.encryption,'policy',side_effect=AssertionError('No policy before wait guards') if wait_number==1 else w.encryption.policy):
+            result=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Reject changed wait',proposal=proposal))
+        assert not result['ok'] and 'unexpected_error' not in result['message'],result
+        assert calls[0]==wait_number
+        assert (tip(remote),fingerprint(root),w.scope.load().encode())==before
+        assert w.save.reviewed is None
+        assert not w.snapshot(ctx.load_options())['source_ready']
+
+
+def test_source_readiness_status_explicitly_distinguishes_empty_policy_from_key_only(save_fixture):
+    import encryption_web
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture
+    class Handler:
+        command='GET';path='/encryption/status'
+        def send_json(self,value,status=200):self.value=value;self.status=status
+    before=(w._index_snapshot(),fingerprint(root),w.scope.load().encode())
+    with request_scope('projection-completeness',lambda:None):
+        handler=Handler();assert encryption_web.request(handler,ctx)
+        assert handler.value['ok'] and handler.value['policy_complete'] is True and handler.value['files']==[]
+        source=handler.value['source'];catalog=handler.value['keys']
+        w.prepared_authority=None
+        with mock.patch.object(w.encryption,'management',side_effect=AssertionError('No unqualified file policy projection')):
+            handler=Handler();assert encryption_web.request(handler,ctx)
+        assert handler.value['ok'] and handler.value['policy_complete'] is False and handler.value['files']==[]
+        assert handler.value['source']==source and handler.value['keys']==catalog
+    assert (w._index_snapshot(),fingerprint(root),w.scope.load().encode())==before
+
+
+def test_source_readiness_actual_remote_review_refuses_before_transform_and_retry(save_fixture):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    ctx,w,root,remote=save_fixture
+    import http.client,threading,uuid,web
+    from http.server import ThreadingHTTPServer
+    Base=web.create_handler(ctx)
+    class Handler(Base):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            with request_scope('source-ready-remote',lambda:None):return super().do_POST()
+    def call(name,payload=None):
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        try:
+            connection=http.client.HTTPConnection(*server.server_address,timeout=10)
+            envelope=dict(command=name,command_id=str(uuid.uuid4()),generation=ctx.read_state()['operation_generation'],payload=payload or {})
+            connection.request('POST','/'+name.replace('_','-'),json.dumps(envelope),{'Content-Type':'application/json','Accept':'application/json'})
+            response=json.loads(connection.getresponse().read());connection.close();return response
+        finally:server.shutdown();server.server_close();worker.join(timeout=3)
+    with request_scope('source-ready-remote',lambda:None):
+        old=tip(remote);chosen=Selection(include=('homeassistant',),exclude=('homeassistant/gone',))
+        proposal=selection_proposal(w,old,chosen)
+        tree=git(remote,'rev-parse',old+'^{tree}').strip().decode()
+        new=git(remote,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree,'-p',old,'-m','Remote advanced before review').strip().decode()
+        git(remote,'update-ref','refs/heads/main',new,old)
+        assert w.git.remote_commit('main')==old
+        before=w._index(),fingerprint(root),w.scope.load().encode()
+        with mock.patch.object(w.encryption,'policy',side_effect=AssertionError('No transform/policy before remote qualification')):
+            refused=call('native_review_save',dict(purpose='selection',selected=[],subject='Reject stale remote',proposal=proposal))
+        assert not refused['ok'] and 'Code: source_changed.' in refused['message']
+        assert w.save.reviewed is None and not w.snapshot(ctx.load_options())['source_ready']
+        assert (w._index(),fingerprint(root),w.scope.load().encode())==before
+        ready=call('native_prepare');assert ready['ok'],ready
+        assert w._prepared()['source']==new
+        proposal=selection_proposal(w,new,chosen)
+        reviewed=call('native_review_save',dict(purpose='selection',selected=[],subject='Fresh reviewed intent',proposal=proposal));assert reviewed['ok'],reviewed
+        assert call('native_save',dict(review_id=reviewed['native_result']['review_id'],parents_ack=True,scope_ack=True))['ok']
+        assert w.scope.load()==chosen and fingerprint(root)==before[1]
+
+
 @pytest.mark.parametrize('excluded',[None,'homeassistant/zigbee_diagnostics','homeassistant/gone/nested'])
 def test_local_selection_proposal_keyless_actual_http_checkpoint(save_fixture,excluded):
     import http.client,threading
@@ -1500,6 +1596,7 @@ def test_local_selection_mixed_proposal_is_pure_and_uses_git_bytes(save_fixture,
         w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
         old='homeassistant/nested/deleted.yaml';existing='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
         w.encryption.intention(tip(remote),old,True);assert save(ctx,encryption_review(ctx,[old]))['ok']
+        assert command(ctx,'native_prepare')['ok']
         source=tip(remote);chosen=Selection(('homeassistant',),(),(),(old,))
         rows=[dict(path=old,encrypted=False,key_id=None),dict(path=existing,encrypted=True,key_id=key['key_id']),dict(path=new,encrypted=True,key_id=key['key_id'])]
         proposal=selection_proposal(w,source,chosen,rows)
@@ -1550,6 +1647,7 @@ def test_local_selection_preserves_unrelated_published_encryption_keyless(save_f
         w.encryption.store=KeyStore(w.data.parent,age);key=new_key(w.encryption.store,age,w.data.parent)
         outside='homeassistant/configuration.yaml';new='homeassistant/new.yaml'
         w.encryption.intention(tip(remote),outside,True);assert save(ctx,encryption_review(ctx,[outside]))['ok']
+        assert command(ctx,'native_prepare')['ok']
         source=tip(remote);stored=git(remote,'show',source+':'+outside);policy=git(remote,'show',source+':.ha-ops/encryption.json')
         w.scope.confirm(Selection());chosen=Selection(file_include=(new,))
         with mock.patch.object(w.encryption.store,'public',return_value=dict(active=None,keys={})),mock.patch.object(age,'encrypt',side_effect=AssertionError('Keyless tracking must not call provider')):
@@ -1592,6 +1690,7 @@ def test_local_selection_core_plaintext_warning_is_local_until_known_publication
         proposal=selection_proposal(w,source,chosen)
         response=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Track-only grants no credential warning',proposal=proposal));assert response['ok'],response
         assert not w.encryption.plaintext_allowed(source,path);assert save(ctx,response['native_result'])['ok']
+        assert command(ctx,'native_prepare')['ok']
         source=tip(remote);assert not w.encryption.plaintext_allowed(source,path)
         assert path.encode() not in git(remote,'ls-tree','-r','--name-only',source).splitlines()
         refused=command(ctx,'native_review_save',dict(selected=[path],subject='Plaintext still needs warning'));assert not refused['ok']
@@ -1848,3 +1947,25 @@ def test_selection_diagnostic_path_provider_syntax_and_settled_failure(save_fixt
         if fault=='syntax':assert feedback['context']['line']==1 and feedback['context']['column']>1 and feedback['path']==path
         if fault=='lease':
             result=ctx.read_state()['command_records'][feedback['command_id']]['result'];assert result['published'] is False and result['safe_terminal'] is True and result['lease_rejected'] is True;assert feedback['phase']=='rolled_back';assert 'No changes were published' in feedback['message']
+
+
+def test_admitted_2002_folder_rules_real_save_and_frontend_receipt_consumption(save_fixture):
+    from native_scope import Selection
+    from test_native_save import fingerprint
+    from test_native_ui import _diff_row_js
+    ctx,w,root,remote=save_fixture
+    chosen=Selection(include=('homeassistant',),exclude=tuple('homeassistant/gone-%04d'%i for i in range(2001)))
+    before=fingerprint(root)
+    with request_scope('admitted-large-scope',lambda:None):
+        proposal=selection_proposal(w,tip(remote),chosen)
+        reviewed=command(ctx,'native_review_save',dict(purpose='selection',selected=[],subject='Admitted folder scope',proposal=proposal));assert reviewed['ok'],reviewed
+        outcome=save(ctx,reviewed['native_result']);assert outcome['ok'],outcome
+    assert fingerprint(root)==before and Selection.parse(git(remote,'show',tip(remote)+':.ha-ops/selection.json'))==chosen
+    assert len(chosen.include)+len(chosen.exclude)==2002
+    body=r'''
+ const n=new HaOpsNativePreview();Object.assign(n,{mode:'structure',connection:'http',sourcePreparation:'ready',sourcePreparedSource:SOURCE,config:{source:SOURCE,source_ready:true,exact_file_selection:true,selection_proposal:true,selection:{version:1,include:['homeassistant'],exclude:[]}},dispatchEvent:()=>{},requestUpdate:()=>{}});n.guardVoluntaryAction=(_d,a)=>a();
+ const status=source=>({source,policy_complete:true,active:null,key_generation:0,keys:{},files:[]});n.observeLocalSelection(status(SOURCE));n.draft=SELECTION;n.localSelectionChanged();n.runCommand=async()=>({native_result:REVIEW});await n.reviewLocalSelection();const confirmation=n.saveConfirmation;assert(confirmation);n.runCommand=async()=>({native_result:OUTCOME});n.encryptionAction=async()=>{};await n.confirmSave(confirmation,{type:'confirm'});assert(n.localSelectionIssue?.consumed);
+ n.config={...n.config,source:'later',selection:{version:1,include:['homeassistant'],exclude:[]}};n.observeLocalSelection(status('later'));assert(!n.dirty);assert.equal(n.draft.exclude.length,0);
+'''
+    for key,value in [('SOURCE',proposal['source']),('SELECTION',json.loads(chosen.encode())),('REVIEW',reviewed['native_result']),('OUTCOME',outcome['native_result'])]:body=body.replace(key,json.dumps(value))
+    _diff_row_js(body)

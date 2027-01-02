@@ -1074,9 +1074,9 @@ class NativeHarnessWorkflow(NativeWorkflow):
                     fault["armed"] = False
                     raise RuntimeError("Fixture lost response after remote accepted Save; Inspect publication")
 
-    def prepare(self, options):
+    def prepare(self, options, **qualification):
         self.controller.wait_native("native_prepare")
-        return super().prepare(options)
+        return super().prepare(options, **qualification)
 
     def confirm(self, payload):
         self.controller.wait_native("native_confirm_selection")
@@ -1097,6 +1097,7 @@ def create_context(root=None, host="127.0.0.1", port=0, keep_root=False, seed=Tr
         Path(root).mkdir(parents=True, exist_ok=True)
     ctx = DevHarnessContext(root, host=host, port=port, seed=seed)
     ctx.native_workflow = NativeHarnessWorkflow(ctx)
+    ctx.native_workflow.source_context=lambda:(ctx.load_options(),ctx.read_state().get('operation_generation'))
     ctx.dev_harness_keep_root = bool(keep_root or explicit)
     return ctx
 
@@ -1108,6 +1109,7 @@ def create_native_entrypoint_context(root, host="127.0.0.1", port=8099, scenario
         raise ValueError("Explicit fixture scenario and nonzero listener port required")
     ctx = create_context(root, host=host, port=port, keep_root=True, seed=not resume)
     ctx.native_workflow = NativeWorkflow(ctx.data_dir/"native", ctx.dev_harness_root, ctx.dev_harness_root/"remote.git")
+    ctx.native_workflow.source_context=lambda:(ctx.load_options(),ctx.read_state().get('operation_generation'))
     home = ctx.dev_harness_root/"fixture-home"
     home.mkdir(exist_ok=True)
     ctx.startup_ssh_path = home/".ssh"

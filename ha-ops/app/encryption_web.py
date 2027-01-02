@@ -187,8 +187,9 @@ def request(handler, ctx):
         if action == 'status' and handler.command == 'GET':
             action_logging.progress('read_data')
             prepared = ctx.native_workflow._prepared()
-            rows = encryption.management(prepared['source']) if prepared else []
-            result = dict(ok=True, **encryption.store.public(), source=prepared['source'] if prepared else None, files=rows, key_generation=encryption.generation, selection_reset=bool(prepared and encryption.selection_reset_matches(prepared['source'])), plaintext_acknowledged=encryption.session in encryption.plaintext_ack, note='Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.')
+            ready=ctx.native_workflow.snapshot(ctx.load_options(),ctx.read_state().get('operation_generation')).get('source_ready',False)
+            rows = encryption.management(prepared['source']) if prepared and ready else []
+            result = dict(ok=True, **encryption.store.public(), source=prepared['source'] if prepared else None, policy_complete=bool(prepared and ready), files=rows, key_generation=encryption.generation, selection_reset=bool(prepared and encryption.selection_reset_matches(prepared['source'])), plaintext_acknowledged=encryption.session in encryption.plaintext_ack, note='Save a recovery key outside Home Assistant. Without the matching key, encrypted history cannot be recovered. Restoring an older version may require signing in again to some integrations.')
         else:
             lengths = handler.headers.get_all('Content-Length', [])
             if (handler.command != 'POST' or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,6}', lengths[0])
@@ -246,9 +247,11 @@ def request(handler, ctx):
                 handler.send_json(dict(ok=True))
                 return True
             elif action == 'reset' and set(body)=={'expected_source'}:
+                ctx.native_workflow.require_source_ready(ctx.load_options(),ctx.read_state().get('operation_generation'))
                 action_logging.progress('selection_update')
                 result=dict(ok=True,**encryption.reset_selection(body['expected_source']))
             elif action == 'intention' and set(body) == {'path', 'enabled', 'confirmed'}:
+                ctx.native_workflow.require_source_ready(ctx.load_options(),ctx.read_state().get('operation_generation'))
                 prepared = ctx.native_workflow._prepared()
                 if prepared is None:
                     raise EncryptionFailure('Refresh Git Source first', diagnostic_code='authority_changed')

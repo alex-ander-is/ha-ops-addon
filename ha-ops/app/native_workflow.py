@@ -123,13 +123,18 @@ class NativeWorkflow:
         except (ValueError, TypeError):
             raise GitFailure('Invalid native preparation state; inspect it before retrying', diagnostic_code='prepared_missing')
 
-    def snapshot(self, options=None):
+    def snapshot(self, options=None, generation=None):
         try:
             selection = self.scope.load()
         except Exception as error:
             return dict(confirmed=False, prepared=False, source=None, selection=None, error=action_logging.safe_error(error,fatal=False))
         result = dict(confirmed=(self.data / 'selection.json').is_file(),
                       selection=json.loads(selection.encode()), exact_file_selection=True, selection_proposal=True, credential_plaintext_available=False, source=None, prepared=False, error='')
+        result['source_ready']=False
+        try:
+            self.require_source_ready(options,generation)
+            result['source_ready']=True
+        except (GitFailure,OSError,ValueError):pass
         try:
             result['credential_plaintext_available']=not bool(refusal(b'homeassistant/.storage/core.config_entries'))
         except EncryptionFailure:
@@ -761,7 +766,44 @@ class NativeWorkflow:
                     skips.append(os.fsdecode(path))
         return skips
 
-    def prepare(self, options, freshness=None, allow_unprepared_index=False):
+    def require_source_ready(self, options=None, generation=None):
+        authority=getattr(self,'prepared_authority',None)
+        context=getattr(self,'source_context',None)
+        if context is not None:
+            current_options,current_generation=context()
+            if (options is not None and current_options!=options or generation is not None and generation!=current_generation):
+                self.prepared_authority=None
+                raise GitFailure('Configured source changed',diagnostic_code='source_changed')
+            options=current_options
+            generation=current_generation
+        if authority is None or generation is not None and getattr(self,'prepared_generation',None)!=generation:
+            self.prepared_authority=None
+            raise GitFailure('Refresh Git Source before editing selection', diagnostic_code='prepared_missing')
+        try:
+            self._expect_prepared_authority(authority)
+            prepared=self._prepared()
+            self._check_configuration(prepared,options)
+            return prepared
+        except (GitFailure,OSError,ValueError):
+            self.prepared_authority=None
+            raise
+
+    def prepare(self, options, freshness=None, allow_unprepared_index=False, readiness_generation=None):
+        generation=readiness_generation if readiness_generation is not None else getattr(self,'prepared_generation',None)
+        if generation is None and getattr(self,'source_context',None) is not None:
+            generation=self.source_context()[1]
+        self.prepared_authority=None
+        self.prepared_generation=generation
+        try:
+            result=self._prepare(options,freshness,allow_unprepared_index)
+            result['source_ready']=True
+            self.preparation_source=None
+            return result
+        except BaseException:
+            self.prepared_authority=None
+            raise
+
+    def _prepare(self, options, freshness=None, allow_unprepared_index=False):
         from action_logging import progress
         progress('source_validation')
         if allow_unprepared_index and freshness is None:raise GitFailure("Trusted startup freshness required", diagnostic_code='workflow_trusted_startup_freshness_required')
@@ -776,6 +818,9 @@ class NativeWorkflow:
         if is_ssh:
             validate_ssh_remote(remote)
         self.git._branch(branch)
+        provenance=getattr(self,'preparation_source',None)
+        if provenance is not None and (provenance[0]!=remote or provenance[1]!=branch or provenance[3]!=self.prepared_generation):
+            self.preparation_source=None
         progress('bind_repository')
         self.git.initialize()
         index_before=self._index_snapshot()
@@ -785,16 +830,45 @@ class NativeWorkflow:
             raise GitFailure('Prepared native source lacks its index; preserve partial state', diagnostic_code='workflow_prepared_native_source_lacks_its_index_preserve_partial_state')
         if index_before is not None:
             if prior:
-                self._verify_index(prior)
+                try:self._verify_index(prior)
+                except GitFailure as error:
+                    if error.diagnostic_code!='index_changed' or freshness is None or allow_unprepared_index:raise
+                    self._check_configuration(prior,options)
+                    tracked=self.git.remote_commit(branch)
+                    partial_index=self._index_snapshot()
+                    guard()
+                    try:self._verify_index(dict(source=tracked,skip=[]))
+                    except GitFailure as partial:
+                        if partial.diagnostic_code!='index_changed':raise
+                        self._verify_index(dict(source=tracked,skip=self._preparation_skips(self._tree(tracked))))
+                    guard()
+                    self._check_configuration(prior,options)
+                    if (self.git.remote_commit(branch)!=tracked or self._index_snapshot()!=partial_index
+                            or self._read_file(self.data,b'prepared.json',missing=True)!=prepared_before):
+                        raise GitFailure('Preparation inputs changed; preserve staging',diagnostic_code='index_changed')
                 if allow_unprepared_index and self.git.remote_commit(prior['branch'])!=prior['source']:
                     raise GitFailure('Prepared native source differs from tracking authority; preserve staging', diagnostic_code='workflow_prepared_native_source_differs_from_tracking_authority_preserve_staging')
-            elif allow_unprepared_index:
+            elif allow_unprepared_index or freshness is not None and getattr(self,'preparation_source',None) is not None:
                 # The owned directory is insufficient provenance. Only exact
                 # source-derived read-tree/skip states qualify interrupted work.
                 baseline=self.git.remote_commit(branch)
-                try:self._verify_index(dict(source=baseline,skip=[]))
-                except GitFailure:
-                    self._verify_index(dict(source=baseline,skip=self._preparation_skips(self._tree(baseline))))
+                witness=(remote,branch,baseline,self.prepared_generation)
+                if not allow_unprepared_index and (self.preparation_source[:4]!=witness or len(self.preparation_source)!=5 or self.preparation_source[4] not in {'actual-fetch','trusted-startup'}):
+                    self.preparation_source=None
+                    raise GitFailure('Interrupted preparation source authority changed',diagnostic_code='source_changed')
+                guard()
+                try:
+                    try:self._verify_index(dict(source=baseline,skip=[]))
+                    except GitFailure as error:
+                        if error.diagnostic_code!='index_changed':raise
+                        self._verify_index(dict(source=baseline,skip=self._preparation_skips(self._tree(baseline))))
+                    guard()
+                    if (self.git.remote_commit(branch)!=baseline or self._index_snapshot()!=index_before
+                            or self._read_file(self.data,b'prepared.json',missing=True)!=prepared_before):
+                        raise GitFailure('Interrupted preparation inputs changed',diagnostic_code='index_changed')
+                except BaseException:
+                    self.preparation_source=None
+                    raise
             else:
                 raise GitFailure('Unrecognized native index; inspect it before Refresh', diagnostic_code='workflow_unrecognized_native_index_inspect_it_before_refresh')
         guard()
@@ -820,6 +894,7 @@ class NativeWorkflow:
         skips = self._preparation_skips(tree)
         guard()
         inputs_unchanged(index_before)
+        self.preparation_source=(remote,branch,source,self.prepared_generation,'actual-fetch')
         progress('prepare_index')
         self.git._raw(('read-tree', source))
         guard()

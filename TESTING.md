@@ -242,6 +242,23 @@ unsafe storage, actual Git tracking controls, sourceless installed code and reco
 
 ## Tracked Structure: bounded pages and independent diagnostics
 
+Source-readiness changes select `test_native_workflow.py -k source_readiness`,
+`test_native_encryption.py -k source_readiness` and the readiness/complete-policy,
+pending-delta and known-publication cases in `test_native_ui.py`. Use the
+protected runner with fresh owned basetemps. For first-preparation interruption
+or restart, select the partial-prepare and partial-candidate cases in
+`test_native_transition.py`: these include genuinely new Python processes,
+explicit local HTTP Retry, packed refs, foreign staging and strict startup
+ownership checks. Startup qualification must remain read-only and unready.
+Rendered acceptance uses the normal App/harness and Shared MCP: verify loading,
+settled failure with independent key setup, Retry, preserved Track/Encrypt
+choices after remote drift, and one automatic preparation after known Save or
+Inspect acceptance, ending ready/clean without another publication. Incomplete
+key-only status must never replace a complete current-source policy. Issued
+selection consumption tests cover later-source races, exact reviewed effects,
+newer choices, retained Inspect identity and receipt replay. Reuse
+unchanged evidence and affected checks; these groups do not require live HA.
+
 The structure Grid uses Vaadin OSS `allRowsVisible` with an explicitly flattened
 visible row list. Each branch fetches 50 immediate entries on expansion; only its
 inline **Load more** button fetches another page. Retained/rendered rows grow with

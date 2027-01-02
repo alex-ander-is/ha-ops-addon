@@ -239,7 +239,9 @@ class NativeSave:
         if not prepared:
             raise GitFailure('Refresh Git Source first', diagnostic_code='prepared_missing')
         self._source_fresh_options(prepared, options)
+        w.require_source_ready(options,generation)
         w._verify_index(prepared)
+        self._review_remote_source(prepared,options,generation)
         source, tree = prepared['source'], w._tree(prepared['source'])
         original_scope = w._read_file(w.data, b'selection.json', missing=True)
         if purpose=='selection':
@@ -342,9 +344,35 @@ class NativeSave:
         if len(json.dumps(public).encode()) > MAX_REVIEW:
             raise GitFailure('Encryption review exceeds native budget', diagnostic_code='budget_exceeded', diagnostic_context={'resource':'review_bytes','limit':MAX_REVIEW})
         self._encryption_fresh(record)
+        self._review_remote_source(prepared,options,generation)
+        try:self._encryption_fresh(record)
+        except BaseException:
+            w.prepared_authority=None
+            raise
         self._source_fresh_options(prepared, options)
         w._verify_index(prepared)
         return record
+
+    def _review_remote_source(self, prepared, options, generation):
+        w=self.workflow
+        self._progress('source_validation')
+        binding=(w.encryption.session,w.encryption.generation,w.encryption.session_epochs.get(w.encryption.session,0))
+        try:
+            w.require_source_ready(options,generation)
+            with w.publication_transport(options) as (remote,branch,transport,identity):
+                self._bound_route(prepared,remote,branch)
+                actual=w.git.remote_tip(remote,branch,transport,identity)
+            w.require_source_ready(options,generation)
+            if w.encryption.authority is not None:w.encryption.require()
+            if binding!=(w.encryption.session,w.encryption.generation,w.encryption.session_epochs.get(w.encryption.session,0)):
+                raise GitFailure('Encryption authority changed during source validation',diagnostic_code='authority_changed')
+            self._source_fresh_options(prepared,options)
+            w._verify_index(prepared)
+            if actual!=prepared['source']:
+                raise GitFailure('Configured remote source changed',diagnostic_code='source_changed')
+        except BaseException:
+            w.prepared_authority=None
+            raise
 
     def _source_fresh_options(self, prepared, options):
         self._progress('source_validation',semantic=False)

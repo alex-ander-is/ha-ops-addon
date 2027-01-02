@@ -10,7 +10,7 @@ import shutil
 import stat
 
 from native_paths import directory_at, path_bytes
-from native_git import SourceUnavailable
+from native_git import SourceUnavailable, GitFailure
 import state as state_store
 
 MAX_SAFE = 2**53-1
@@ -302,6 +302,98 @@ class NativeTransition:
         if self.qualified_binding is not None:
             self.ctx.native_workflow._expect_prepared_authority(self.qualified_binding)
 
+    def _partial_retry_state(self):
+        value=self.ctx.read_state()
+        records=value.get('command_records')
+        if not isinstance(records,dict):raise ValueError('Unknown startup command evidence')
+        if (value.get('deleted_devices_pending_confirmation') or value.get('deleted_devices_recovery_phase') not in (None,'none')
+                or value.get('docker_build_cache_prune_fence') or value.get('save_push_retry_pending')
+                or value.get('save_intent') or value.get('apply_intent')):raise ValueError('Unresolved operation evidence')
+        def preparation_record(key,record):
+            return (isinstance(key,str) and re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',key)
+                    and record.get('command')=='native_prepare' and record.get('command_id')==key and record.get('job_id')==key
+                    and record.get('payload_sha256')=='44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a'
+                    and type(record.get('generation')) is int and record['generation']==value.get('operation_generation'))
+        operation=value.get('active_operation')
+        if operation is not None:
+            record=records.get(operation.get('command_id')) if isinstance(operation,dict) else None
+            if (not state_store.owns_command(operation,record,operation.get('command_id') if isinstance(operation,dict) else None)
+                    or not preparation_record(operation.get('command_id'),record)):raise ValueError('Unrelated startup owner')
+        for key,record in records.items():
+            if not isinstance(record,dict):raise ValueError('Unknown startup command')
+            if (record.get('status')=='terminal' and str(record.get('command','')).startswith('native_')
+                    and isinstance(record.get('result'),dict) and record['result'].get('ok') is True):
+                raise ValueError('Previously used native source is not an initial partial preparation')
+            if record.get('status')!='terminal':
+                if (not preparation_record(key,record) or record.get('status') not in {'accepted','running','failed_unknown'}):raise ValueError('Unsettled startup command')
+        return value
+
+    def _partial_retry_candidate(self):
+        # Optional read-only qualification never downgrades strict transition authority.
+        self._authority()
+        candidate=None
+        try:
+            w=self.ctx.native_workflow
+            if self.record['source_status']!='setup_needed':raise ValueError('No initial source setup')
+            if w._read_file(w.data,b'prepared.json',missing=True) is not None:raise ValueError('Existing prepared metadata')
+            if set(os.listdir(w.data))!={'repository.git'}:raise ValueError('Unknown native resource')
+            state=self._partial_retry_state()
+            self._git_settled()
+            if w.git._raw(('for-each-ref','--format=%(refname)','refs/heads','refs/ha-ops')).strip():raise ValueError('Private Git work')
+            remote=w.local_remote or self.options.get('repo_url','');branch=str(self.options.get('repo_branch') or 'main')
+            w.git._branch(branch)
+            if not remote:raise ValueError('Missing configured source')
+            source=w.git.remote_commit(branch);index=w._index_snapshot()
+            if index is None:raise ValueError('Missing source index')
+            try:w._verify_index(dict(source=source,skip=[]))
+            except GitFailure as error:
+                if error.diagnostic_code!='index_changed':raise
+                w._verify_index(dict(source=source,skip=w._preparation_skips(w._tree(source))))
+            self._git_settled()
+            if w.git.remote_commit(branch)!=source or self._partial_retry_state()!=state:raise ValueError('Partial retry source or state changed')
+            if w.git._raw(('for-each-ref','--format=%(refname)','refs/heads','refs/ha-ops')).strip():raise ValueError('Private Git work changed')
+            w._expect_prepared_authority((index,None))
+            if set(os.listdir(w.data))!={'repository.git'}:raise ValueError('Native resources changed')
+            candidate=dict(remote=remote,branch=branch,source=source,index=index,state=state)
+        except (TransitionFailure,GitFailure,OSError,ValueError,TypeError):pass
+        self._authority()
+        return candidate
+
+    def transfer_partial_retry(self):
+        prior=getattr(self,'partial_retry_candidate',None)
+        if prior is None:return
+        self._authority()
+        current=self._partial_retry_candidate()
+        self._authority()
+        if current is None:return
+        if any(current[key]!=prior[key] for key in ('remote','branch','source','index')):return
+        old,new=prior['state'],current['state'];generation=new.get('operation_generation')
+        readiness=self.ctx.operation_store.readiness_snapshot()
+        if readiness['status']!=state_store.READINESS_REPAIRED or generation!=old.get('operation_generation',0)+1 or readiness['generation']!=generation or new.get('active_operation'):return
+        mutable={'operation_generation','state_revision','active_operation','command_records','last_status','last_message',
+                 'apply_backup_refusal','preview_backup_refusal','preview_backup_check','deleted_devices_backup_refusal'}
+        if {k:v for k,v in old.items() if k not in mutable}!={k:v for k,v in new.items() if k not in mutable}:return
+        if new.get('state_revision')!=old.get('state_revision',0)+2+int(old.get('active_operation') is not None):return
+        for field in ('apply_backup_refusal','preview_backup_refusal','preview_backup_check','deleted_devices_backup_refusal'):
+            if new.get(field) is not None:return
+        interrupted=old.get('active_operation') is not None and old.get('last_status')=='running' and old.get('last_action')=='native_prepare'
+        if new.get('last_status')!=('interrupted' if interrupted else old.get('last_status')):return
+        if new.get('last_message')!=('Interrupted state-only command; refresh and retry.' if interrupted else old.get('last_message')):return
+        before,after=old['command_records'],new['command_records']
+        if set(before)!=set(after):return
+        for key,record in before.items():
+            result=after[key]
+            if record.get('status')=='terminal':
+                if result!=record:return
+            elif (result.get('status')!='terminal' or {k:v for k,v in record.items() if k not in {'status','result','updated_at'}}!={k:v for k,v in result.items() if k not in {'status','result','updated_at'}}):return
+        w=self.ctx.native_workflow
+        qualified=True
+        try:w._expect_prepared_authority((current['index'],None))
+        except (GitFailure,OSError,ValueError):qualified=False
+        self._authority()
+        if not qualified:return
+        w.preparation_source=(current['remote'],current['branch'],current['source'],generation,'trusted-startup')
+
     def _save(self,phase=None):
         self._guard()
         if phase:self.record['phase']=phase
@@ -313,7 +405,7 @@ class NativeTransition:
         if self.ctx.state_path!=self.data/'state.json' or self.ctx.options_path!=self.data/'options.json' or self.ctx.native_workflow.data!=self.data/'native' or self.ctx.native_workflow.git.git_dir!=self.data/'native/repository.git':raise TransitionFailure('Unsupported private storage mapping')
         _read(self.ctx.options_path,missing=True)
         if _info(self.data/'direct-auth') is not None:_identity(self.data/'direct-auth')
-        self.version=self.ctx.addon_version();self.options=self.ctx.load_options();self.binding=_identity(self.data);self.record=None;self.qualified_binding=None
+        self.version=self.ctx.addon_version();self.options=self.ctx.load_options();self.binding=_identity(self.data);self.record=None;self.qualified_binding=None;self.partial_retry_candidate=None
         self.auth_full=_auth_state(self.ctx);self.auth_keys=_auth_state(self.ctx,False)
         self.local_remote=self.ctx.native_workflow.local_remote
         self.bindings=[(str(p),_identity(p)) for p in (self.ctx.data_dir,self.ctx.native_workflow.git.root,self.ctx.config_dir,self.ctx.addon_configs_dir)]
@@ -337,7 +429,9 @@ class NativeTransition:
         self._validate()
         if record['phase']=='complete':
             self._guard()
-            if self.ctx.native_workflow._prepared() is None:self.ctx.native_workflow.setup_error='Git source is not prepared; configure source/key and explicitly Refresh'
+            if self.ctx.native_workflow._prepared() is None:
+                self.ctx.native_workflow.setup_error='Git source is not prepared; configure source/key and explicitly Refresh'
+                self.partial_retry_candidate=self._partial_retry_candidate()
             return
         if record['phase']=='planned':
             for root in record['roots']:
@@ -382,7 +476,7 @@ class NativeTransition:
             auth=self.ctx.native_workflow.auth
             missing=not remote or (not self.ctx.native_workflow.local_remote and not str(remote).startswith('https://') and (auth is None or auth.mode(self.options)=='none'))
             if missing:return self._setup_needed()
-            try:self.ctx.native_workflow.prepare(self.options,freshness=self._guard,allow_unprepared_index=True)
+            try:self.ctx.native_workflow.prepare(self.options,freshness=self._guard,allow_unprepared_index=True,readiness_generation=record['generation'])
             except SourceUnavailable:return self._setup_needed()
             self.qualified_binding=self.ctx.native_workflow.prepared_authority
             self._guard();record['source_status']='prepared';self._save('source_prepared')
@@ -458,7 +552,7 @@ def startup(ctx):
                 ctx.log('Persistent SSH bootstrap: '+auth['trust'])
                 getattr(ctx,'startup_checkpoint',lambda phase:None)('auth_preserved')
                 if isinstance(version,str) and re.fullmatch(r'3\.[0-9]+\.[0-9]+',version):
-                    NativeTransition(ctx).run()
+                    transition=NativeTransition(ctx);transition.run()
                     ctx.operation_store=state_store.OperationStore(ctx.state_path)
                     generation=_json(ctx.state_path).get('operation_generation')
                     if type(generation) is not int or not 0<=generation<MAX_SAFE-1:raise TransitionFailure('Native operation generation is exhausted or invalid')
@@ -466,6 +560,7 @@ def startup(ctx):
                     # Generic AppContext repair may restore registries/services and is not safe here.
                     ctx._reconcile_legacy_prewrite_failure()
                     ctx.operation_store.begin_repair();ctx.operation_store.reconcile_startup_fence();ctx.operation_store.mark_repaired()
+                    transition.transfer_partial_retry()
                     ctx.native_workflow.save.clear_review();ctx.native_workflow.apply.clear_review()
                     return True
                 if not isinstance(version,str) or not re.fullmatch(r'2\.[0-9]+\.[0-9]+',version):raise TransitionFailure('Unsupported startup version')

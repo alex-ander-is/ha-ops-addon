@@ -26,7 +26,7 @@ def save_fixture(workflow,tmp_path):
     ctx.get_installed_addons=lambda:[]
     ctx.list_releases=lambda:[]
     ctx.repair_startup_state()
-    w.prepare(ctx.load_options())
+    w.prepare(ctx.load_options(),readiness_generation=ctx.read_state()['operation_generation'])
     w.confirm({'include':['homeassistant'],'exclude':[]})
     return ctx,w,root,remote
 

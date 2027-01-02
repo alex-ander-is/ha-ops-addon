@@ -654,7 +654,7 @@ def native_snapshot(ctx, options):
                     error="Native Save is fenced. Inspect publication; do not Refresh." if operation.get("phase") == "recovery_required" else "",
                     save_operation=dict(operation_id=operation.get("command_id"), phase=operation.get("phase"),
                                         publication_phase=evidence.get("phase"), commit=evidence.get("commit"), inspect_available=inspect_available))
-    snapshot = ctx.native_workflow.snapshot(options)
+    snapshot = ctx.native_workflow.snapshot(options,ctx.read_state().get('operation_generation'))
     saves = [record for record in (ctx.read_state().get("command_records") or {}).values()
              if record.get("command") == "native_save" and record.get("status") == "terminal"]
     applies=[record for record in (ctx.read_state().get('command_records') or {}).values() if record.get('command')=='native_apply' and record.get('status')=='terminal']
@@ -837,6 +837,8 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
             return command_result(False, "Another command is active or requires recovery", status=409)
         try:
             workflow = ctx.native_workflow
+            if command in {'native_tree','native_folders'}:
+                workflow.require_source_ready(ctx.load_options(),ctx.read_state().get('operation_generation'))
             action_logging.progress('read_data')
             if command == "native_tree":
                 deadline = time.monotonic() + 7
@@ -1072,6 +1074,7 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
                 action_logging.progress('inspect_recovery')
                 result = workflow.save.inspect(ctx, ctx.load_options(), envelope_payload["operation_id"])
             elif command == "native_confirm_selection":
+                workflow.require_source_ready(ctx.load_options(),generation)
                 result = workflow.confirm(envelope_payload)
             elif command == "native_preview" and envelope_payload:
                 if set(envelope_payload) != {"direction"}:
@@ -1082,8 +1085,17 @@ def _dispatch_command(ctx, command, body=None, start_job=None):
                 if envelope_payload:
                     raise ValueError("This native command accepts no payload options")
                 workflow.save.clear_review(); workflow.apply.clear_review()
-                result = (workflow.prepare(ctx.load_options()) if command == "native_prepare" else
-                          workflow.preview(ctx.load_options(), **({'progress': preview_diagnostics.emit} if preview_diagnostics else {})))
+                if command=='native_prepare':
+                    options=ctx.load_options()
+                    def preparation_fresh():
+                        state=ctx.read_state();owner=(state.get('command_records') or {}).get(command_id) or {}
+                        if (state.get('operation_generation')!=generation or owner.get('generation')!=generation
+                                or owner.get('command')!='native_prepare' or owner.get('status') not in {'accepted','running'}
+                                or ctx.load_options()!=options):
+                            raise GitFailure('Source preparation owner or configuration changed',diagnostic_code='source_changed')
+                    result=workflow.prepare(options,freshness=preparation_fresh,readiness_generation=generation)
+                else:
+                    result=workflow.preview(ctx.load_options(), **({'progress': preview_diagnostics.emit} if preview_diagnostics else {}))
             settled = (ctx.read_state().get("command_records") or {}).get(command_id) or {}
             if not (command == "native_apply" and settled.get("status") == "terminal"):
                 ctx.update_command(command_id, "terminal", {"ok": True, "message": "Native operation complete",

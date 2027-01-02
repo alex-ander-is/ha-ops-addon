@@ -1156,3 +1156,156 @@ def test_completed_transition_qualification_failure_never_reconciles_or_listens(
             listener.assert_not_called()
         helper.assert_not_called()
     assert ctx.state_path.read_bytes()==before
+
+
+@pytest.mark.parametrize('point',['read-tree','update-index'])
+@pytest.mark.parametrize('crash',[False,True])
+def test_first_partial_prepare_new_process_startup_qualifies_only_explicit_http_retry(transition_fixture,point,crash):
+    import sys,textwrap
+    import web
+    from test_native_workflow import envelope
+    ctx,w,root,source,remote,version=transition_fixture
+    options=ctx.load_options();options['repo_branch']='unavailable';ctx.options_path.write_text(json.dumps(options));startup(ctx)
+    assert json.loads((ctx.data_dir/'native-transition.json').read_text())['source_status']=='setup_needed'
+    options['repo_branch']='main';ctx.options_path.write_text(json.dumps(options))
+    original=w.git._raw;fired=[False]
+    def interrupted(args,*positional,**kwargs):
+        value=original(args,*positional,**kwargs)
+        if args[0]==point and not fired[0]:
+            fired[0]=True
+            if crash:raise KeyboardInterrupt('Fixture abrupt process boundary')
+            raise RuntimeError('Fixture first preparation interrupted after canonical index effect')
+        return value
+    with mock.patch.object(w.git,'_raw',side_effect=interrupted):
+        if crash:
+            with pytest.raises(KeyboardInterrupt):web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))
+        else:assert not web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    assert fired[0] and not w.prepared_path.exists()
+    before=fingerprint(root),fingerprint(ctx.auth_dir)
+    old=git(remote,'rev-parse','main').strip().decode();tree=git(remote,'rev-parse',old+'^{tree}').strip().decode()
+    new=git(remote,'-c','user.name=Fixture','-c','user.email=fixture@invalid','commit-tree',tree,'-p',old,'-m','Remote advances before explicit retry').strip().decode();git(remote,'update-ref','refs/heads/main',new,old)
+    script=r'''
+import sys,json,http.client,threading,uuid
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+from unittest import mock
+sys.path.insert(0,sys.argv[1])
+from native_workflow import NativeWorkflow
+from app_context import AppContext
+from native_transition import startup
+import web
+base,live,remote,ssh=map(Path,sys.argv[2:])
+w=NativeWorkflow(base/'native',live,remote)
+ctx=AppContext(data_dir=base,config_dir=live/'homeassistant',addon_configs_dir=live/'addon_configs',native_workflow=w,startup_ssh_path=ssh,startup_mount_inventory=lambda:[])
+ctx.addon_version=lambda:'3.0.0';ctx.log=lambda message:None;ctx.get_installed_addons=lambda:[];ctx.list_releases=lambda:[]
+with mock.patch.object(w,'prepare',side_effect=AssertionError('No startup prepare')),mock.patch.object(w.git,'fetch_branch',side_effect=AssertionError('No startup fetch')):
+ startup(ctx)
+assert not w.snapshot()['source_ready'] and not w.prepared_path.exists()
+assert w.preparation_source[4]=='trusted-startup'
+assert w.preparation_source[3]==ctx.read_state()['operation_generation']
+server=ThreadingHTTPServer(('127.0.0.1',0),web.create_handler(ctx));worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+try:
+ connection=http.client.HTTPConnection(*server.server_address,timeout=10)
+ payload=dict(command='native_prepare',command_id=str(uuid.uuid4()),generation=ctx.read_state()['operation_generation'],payload={})
+ connection.request('POST','/native-prepare',json.dumps(payload),{'Content-Type':'application/json'})
+ result=json.loads(connection.getresponse().read());connection.close()
+ assert result['ok'],result
+ assert w.snapshot()['source_ready'] and w.preparation_source is None
+ print(json.dumps(dict(source=w._prepared()['source'],ready=True)))
+finally:server.shutdown();server.server_close();worker.join(timeout=3)
+'''
+    result=subprocess.run([sys.executable,'-c',textwrap.dedent(script),str(Path(__file__).resolve().parents[1]/'app'),str(ctx.data_dir),str(root),str(remote),str(ctx.startup_ssh_path)],capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,result.stderr[-2000:]+result.stdout[-2000:]
+    assert json.loads(result.stdout.splitlines()[-1])==dict(source=new,ready=True)
+    assert (fingerprint(root),fingerprint(ctx.auth_dir))==before
+    assert git(remote,'rev-parse','main').strip().decode()==new
+
+
+@pytest.mark.parametrize('damage',['foreign','assume','packed-head','packed-recovery','lock','temp','native-temp','unknown-native','effectful','unrelated-running','malformed-prepare','prior-use','null-prepared'])
+def test_completed_setup_partial_candidate_preserves_foreign_or_unsettled_state(transition_fixture,damage):
+    import web
+    from native_workflow import NativeWorkflow
+    from test_native_workflow import envelope
+    ctx,w,root,source,remote,version=transition_fixture
+    options=ctx.load_options();options['repo_branch']='unavailable';ctx.options_path.write_text(json.dumps(options));startup(ctx)
+    options['repo_branch']='main';ctx.options_path.write_text(json.dumps(options))
+    original=w.git._raw
+    def interrupted(args,*positional,**kwargs):
+        value=original(args,*positional,**kwargs)
+        if args[0]=='read-tree':raise RuntimeError('Fixture interrupted first index')
+        return value
+    with mock.patch.object(w.git,'_raw',side_effect=interrupted):assert not web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    source=w.git.remote_commit('main')
+    if damage=='foreign':
+        oid=w._tree(source)[b'homeassistant/configuration.yaml'][1].decode();original(('update-index','--add','--cacheinfo','100644,'+oid+',homeassistant/foreign.yaml'))
+    elif damage=='assume':original(('update-index','--assume-unchanged','--','homeassistant/configuration.yaml'))
+    elif damage.startswith('packed-'):
+        name='refs/heads/keep' if damage=='packed-head' else 'refs/ha-ops/native-save/keep'
+        original(('update-ref',name,source));original(('pack-refs','--all','--prune'))
+    elif damage=='lock':(w.git.git_dir/'index.lock').write_bytes(b'preserve')
+    elif damage=='temp':(w.git.git_dir/'objects/tmp_unknown').write_bytes(b'preserve')
+    elif damage=='native-temp':(w.data/'prepared.tmp').write_bytes(b'preserve')
+    elif damage=='unknown-native':(w.data/'unknown').write_bytes(b'preserve')
+    elif damage=='null-prepared':w.prepared_path.write_text('null')
+    elif damage=='prior-use':
+        current=ctx.read_state();current['command_records']['used-source']={'command':'native_prepare','status':'terminal','result':{'ok':True}};ctx.write_state({'command_records':current['command_records']})
+    else:
+        current=ctx.read_state();command='native_save' if damage=='effectful' else 'disk_usage' if damage=='unrelated-running' else 'native_prepare'
+        current['command_records']['unqualified']={'command':command,'command_id':'unqualified','generation':current['operation_generation'],'status':'failed_unknown'};ctx.write_state({'command_records':current['command_records']})
+    before=fingerprint(root),fingerprint(w.data),git(remote,'show-ref')
+    fresh=NativeWorkflow(w.data,root,remote)
+    context=AppContext(data_dir=ctx.data_dir,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh,startup_ssh_path=ctx.startup_ssh_path,startup_mount_inventory=lambda:[])
+    context.addon_version=lambda:'3.0.0';context.log=lambda message:None
+    with mock.patch.object(fresh,'prepare',side_effect=AssertionError('No startup prepare')),mock.patch.object(fresh.git,'fetch_branch',side_effect=AssertionError('No startup fetch')):
+        if damage=='null-prepared':
+            with pytest.raises(TransitionFailure):startup(context)
+        else:assert startup(context)
+    assert getattr(fresh,'preparation_source',None) is None
+    if damage=='effectful':assert context.read_state()['active_operation']['phase']=='recovery_required'
+    assert (fingerprint(root),fingerprint(w.data),git(remote,'show-ref'))==before
+
+
+@pytest.mark.parametrize('boundary',['probe-route','probe-index','probe-ref','probe-native-temp','probe-state','repair-generation','repair-state','repair-auth','repair-journal'])
+def test_partial_startup_qualification_rechecks_authority_and_expected_repair_only(transition_fixture,boundary):
+    import web,native_transition,state as state_store
+    from native_workflow import NativeWorkflow
+    from test_native_workflow import envelope
+    ctx,w,root,source,remote,version=transition_fixture
+    options=ctx.load_options();options['repo_branch']='unavailable';ctx.options_path.write_text(json.dumps(options));startup(ctx)
+    options['repo_branch']='main';ctx.options_path.write_text(json.dumps(options))
+    original=w.git._raw
+    def interrupted(args,*positional,**kwargs):
+        value=original(args,*positional,**kwargs)
+        if args[0]=='read-tree':raise RuntimeError('Fixture interrupted first index')
+        return value
+    with mock.patch.object(w.git,'_raw',side_effect=interrupted):assert not web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    fresh=NativeWorkflow(w.data,root,remote)
+    context=AppContext(data_dir=ctx.data_dir,config_dir=ctx.config_dir,addon_configs_dir=ctx.addon_configs_dir,native_workflow=fresh,startup_ssh_path=ctx.startup_ssh_path,startup_mount_inventory=lambda:[])
+    context.addon_version=lambda:'3.0.0';context.log=lambda message:None
+    before=fingerprint(root),git(remote,'show-ref')
+    verify=fresh._verify_index;repair=state_store.OperationStore.mark_repaired;fired=[False]
+    def change():
+        if boundary.endswith('route'):context.options_path.write_text(json.dumps({**context.load_options(),'repo_branch':'different'}))
+        elif boundary.endswith('index'):fresh.git._raw(('update-index','--assume-unchanged','--','homeassistant/configuration.yaml'))
+        elif boundary.endswith('ref'):fresh.git._raw(('update-ref','refs/heads/changed',fresh.git.remote_commit('main')))
+        elif boundary.endswith('native-temp'):(fresh.data/'prepared.tmp').write_bytes(b'preserve changed preparation')
+        elif boundary.endswith('state'):context.write_state({'qualification_probe_marker':'changed'})
+        elif boundary.endswith('generation'):context.write_state({'operation_generation':context.read_state()['operation_generation']+1})
+        elif boundary.endswith('auth'):context.generated_deploy_key_path.write_bytes(context.generated_deploy_key_path.read_bytes()+b'changed')
+        else:
+            path=context.data_dir/'native-transition.json';record=json.loads(path.read_text());record['source_status']='prepared';path.write_text(json.dumps(record))
+    def probe(*args,**kwargs):
+        result=verify(*args,**kwargs)
+        if boundary.startswith('probe') and not fired[0]:fired[0]=True;change()
+        return result
+    def repaired(store):
+        result=repair(store)
+        if boundary.startswith('repair') and not fired[0]:fired[0]=True;change()
+        return result
+    with mock.patch.object(fresh,'_verify_index',side_effect=probe),mock.patch.object(state_store.OperationStore,'mark_repaired',repaired),mock.patch.object(fresh,'prepare',side_effect=AssertionError('No startup prepare')):
+        if boundary in {'probe-route','repair-auth','repair-journal'}:
+            with pytest.raises(TransitionFailure):startup(context)
+        else:assert startup(context)
+    assert fired[0] and getattr(fresh,'preparation_source',None) is None
+    assert not fresh.snapshot()['source_ready'] and not fresh.prepared_path.exists()
+    assert (fingerprint(root),git(remote,'show-ref'))==before

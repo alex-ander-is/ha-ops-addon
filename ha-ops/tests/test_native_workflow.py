@@ -80,6 +80,110 @@ def test_snapshot_optional_capability_probe_does_not_hide_unexpected_errors(work
     assert (fingerprint(root),fingerprint(adapter.data),adapter._index())==before
 
 
+def test_source_readiness_restart_failure_and_generation_are_not_persisted(workflow):
+    adapter,root,source=workflow;adapter.prepare({})
+    assert adapter.snapshot()['source_ready']
+    restarted=NativeWorkflow(adapter.data,root,source)
+    assert not restarted.snapshot()['source_ready']
+    with pytest.raises(GitFailure):restarted.require_source_ready({},1)
+    with mock.patch.object(adapter.git,'fetch_branch',side_effect=GitFailure('Fixture fetch unavailable')):
+        with pytest.raises(GitFailure):adapter.prepare({})
+    assert not adapter.snapshot()['source_ready']
+    adapter.prepare({},readiness_generation=3)
+    with pytest.raises(GitFailure):adapter.require_source_ready({},4)
+    with pytest.raises(GitFailure):adapter.require_source_ready({},3)
+    adapter.prepare({},readiness_generation=3)
+    assert adapter.require_source_ready({},3)['source']==adapter._prepared()['source']
+
+
+@pytest.mark.parametrize('point',['read-tree','update-index'])
+@pytest.mark.parametrize('foreign',[False,True])
+@pytest.mark.parametrize('initial',[False,True])
+def test_source_readiness_explicit_retry_only_adopts_exact_owned_source_index(workflow,point,foreign,initial):
+    adapter,root,source=workflow;ctx=context(adapter)
+    if not initial:assert web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    (source/'homeassistant/configuration.yaml').write_text('fresh source\n');git(source,'add','.');git(source,'commit','-m','Fresh source for interrupted preparation')
+    original=adapter.git._raw;fired=[False]
+    def interrupt(args,*positional,**kwargs):
+        value=original(args,*positional,**kwargs)
+        if args[0]==point and not fired[0]:fired[0]=True;raise RuntimeError('Fixture preparation interrupted after owned index effect')
+        return value
+    with mock.patch.object(adapter.git,'_raw',side_effect=interrupt):
+        failed=web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))
+    assert not failed['ok'] and fired[0] and not adapter.snapshot()['source_ready']
+    if foreign:
+        oid=adapter._tree(adapter.git.remote_commit('main'))[b'homeassistant/configuration.yaml'][1].decode()
+        original(('update-index','--add','--cacheinfo','100644,'+oid+',homeassistant/foreign.yaml'))
+    before=adapter._index_snapshot()
+    result=web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))
+    assert result['ok'] is (not foreign),result
+    if foreign:assert adapter._index_snapshot()==before
+    else:assert adapter.require_source_ready(ctx.load_options(),ctx.read_state()['operation_generation'])['source']==git(source,'rev-parse','HEAD').strip().decode()
+
+
+@pytest.mark.parametrize('drift',['route','generation','owner'])
+def test_source_readiness_prepare_rechecks_public_owner_after_fetch(workflow,drift):
+    adapter,root,source=workflow;ctx=context(adapter)
+    assert web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    before=(adapter._index_snapshot(),adapter.prepared_path.read_bytes(),fingerprint(root))
+    original=adapter.git.fetch_branch
+    def waited(*args,**kwargs):
+        value=original(*args,**kwargs)
+        state=ctx.read_state()
+        if drift=='route':
+            options=ctx.load_options();ctx.load_options=lambda:{**options,'repo_branch':'changed'}
+        elif drift=='generation':ctx.write_state({'operation_generation':state['operation_generation']+1})
+        else:
+            records=state['command_records']
+            for record in records.values():
+                if record.get('status')=='running':record['command']='disk_usage'
+            ctx.write_state({'command_records':records})
+        return value
+    with mock.patch.object(adapter.git,'fetch_branch',side_effect=waited):
+        result=web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))
+    assert not result['ok'] and 'Code: source_changed.' in result['message']
+    assert not adapter.snapshot()['source_ready']
+    assert (adapter._index_snapshot(),adapter.prepared_path.read_bytes(),fingerprint(root))==before
+
+
+def test_source_readiness_explicit_generation_cannot_override_current_context(workflow):
+    adapter,root,source=workflow;ctx=context(adapter)
+    assert web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    before=(adapter._index_snapshot(),adapter.prepared_path.read_bytes(),fingerprint(root))
+    with pytest.raises(GitFailure):adapter.require_source_ready(ctx.load_options(),ctx.read_state()['operation_generation']+1)
+    assert not adapter.snapshot()['source_ready']
+    assert (adapter._index_snapshot(),adapter.prepared_path.read_bytes(),fingerprint(root))==before
+
+
+@pytest.mark.parametrize('drift',['route','generation','no-witness'])
+def test_first_preparation_partial_retry_keeps_route_generation_and_process_provenance(workflow,drift):
+    adapter,root,source=workflow;ctx=context(adapter);original=adapter.git._raw
+    def interrupted(args,*positional,**kwargs):
+        value=original(args,*positional,**kwargs)
+        if args[0]=='read-tree':raise RuntimeError('Fixture first preparation interrupted after real read-tree')
+        return value
+    with mock.patch.object(adapter.git,'_raw',side_effect=interrupted):
+        assert not web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
+    assert adapter.preparation_source and not adapter.prepared_path.exists()
+    before=(adapter._index_snapshot(),fingerprint(root))
+    if drift=='route':
+        options=ctx.load_options();ctx.load_options=lambda:{**options,'repo_branch':'different'}
+    elif drift=='generation':ctx.write_state({'operation_generation':ctx.read_state()['operation_generation']+1})
+    else:adapter.preparation_source=None
+    result=web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))
+    assert not result['ok'] and not adapter.snapshot()['source_ready']
+    assert not adapter.prepared_path.exists() and adapter.preparation_source is None
+    assert (adapter._index_snapshot(),fingerprint(root))==before
+
+
+def test_source_readiness_public_tree_and_confirm_reject_persisted_unbound_state(workflow):
+    adapter,root,source=workflow;adapter.prepare({})
+    restarted=NativeWorkflow(adapter.data,root,source);ctx=context(restarted)
+    assert not web.dispatch_command(ctx,'native_tree',dict(page=0,page_size=50))['ok']
+    assert not web.dispatch_command(ctx,'native_folders',{})['ok']
+    assert not web.dispatch_command(ctx,'native_confirm_selection',envelope(ctx,'native_confirm_selection',dict(include=['homeassistant'],exclude=[])))['ok']
+
+
 def test_real_preview_union_policy_metadata_and_no_writes(workflow):
     adapter, root, _ = workflow
     before = fingerprint(root)
@@ -436,6 +540,9 @@ def test_absent_selection_deny_never_hides_unsafe_or_unreadable_live_paths(workf
 def context(adapter):
     ctx = AppContext(data_dir=adapter.data.parent, native_workflow=adapter)
     ctx.repair_startup_state()
+    if getattr(adapter,'prepared_authority',None) is not None:
+        # This trusted in-process fixture prepared before creating its context.
+        adapter.prepared_generation=ctx.read_state()['operation_generation']
     return ctx
 
 
@@ -463,10 +570,10 @@ def test_claim_replay_busy_stale_failure_release_and_legacy_isolation(workflow):
     assert not web.dispatch_command(ctx, 'native_prepare', request)['ok']
     entered, release = threading.Event(), threading.Event()
     original = adapter.prepare
-    def held(options):
+    def held(options, **qualification):
         entered.set()
         assert release.wait(5)
-        return original(options)
+        return original(options, **qualification)
     with mock.patch.object(adapter, 'prepare', held):
         thread = threading.Thread(target=web.dispatch_command, args=(ctx, 'native_prepare', envelope(ctx, 'native_prepare')))
         thread.start()
@@ -638,6 +745,7 @@ def test_folder_reads_observe_startup_fence(workflow):
     ctx.operation_store.begin_repair()
     assert not web.dispatch_command(ctx,'native_folders')['ok']
     ctx.repair_startup_state()
+    assert web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
     assert web.dispatch_command(ctx,'native_folders')['ok']
 
 
@@ -856,8 +964,7 @@ def test_tree_valid_empty_index_and_diagnostic_failures(workflow, monkeypatch):
 def test_tree_inventory_context_only_on_root_refresh_dispatch(workflow):
     adapter, root, _ = workflow
     adapter.prepare({})
-    ctx = AppContext(data_dir=adapter.data.parent, native_workflow=adapter)
-    ctx.assert_repaired_for_current_preview_read = lambda *args: None
+    ctx = context(adapter)
     calls = []
     ctx.tree_inventory = lambda deadline: calls.append(deadline) or dict(complete=True, addons={}, repositories={})
     initial = web.dispatch_command(ctx, 'native_tree', dict(page=0, page_size=50))
@@ -927,6 +1034,7 @@ def test_native_tree_http_validation_startup_busy_and_recovery(workflow):
     for query in ('?path=../outside&page=0&page_size=50', '?page=-1&page_size=50', '?page=0&page_size=101'):
         assert get(query)[0] == 409
     assert not inventory_calls
+    assert web.dispatch_command(ctx,'native_prepare',envelope(ctx,'native_prepare'))['ok']
     status, value = get('?page=0&page_size=50')
     assert status == 200 and value['items'] and value['inventory']['complete']
     assert len(inventory_calls) == 1

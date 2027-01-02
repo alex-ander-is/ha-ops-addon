@@ -15,7 +15,7 @@ import types
 # Producer-selected identifiers. Exception text is never a lookup key.
 REASONS = {'filemode_unsupported': ('New executable mode cannot be staged under core.filemode=false.', 'Qualify Git core.filemode support or choose a supported file mode before reviewing Save.'),
 
- 'source_changed': ('The reviewed Git source changed.', 'Reload the App to read the current Git baseline, then reselect and review your pending choices.'),
+ 'source_changed': ('The reviewed Git source changed.', 'Resolve any required Inspect or recovery first, then use [Refresh Git Source] and review your preserved choices again.'),
  'source_unavailable': ('The Git source is unavailable.', 'Check Git connectivity, then Refresh Git Source.'),
  'prepared_missing': ('A prepared Git source is required.', 'Refresh Git Source before reviewing selection changes.'),
  'subject_invalid': ('The Git Commit Title is not a valid single bounded line.', 'Use one line of at most 240 UTF-8 bytes for the Git Commit Title.'),
