@@ -50,6 +50,36 @@ def fingerprint(root):
             for p in Path(root).rglob('*') if p.is_file()}
 
 
+@pytest.mark.parametrize('authority',['absent','valid','expired'])
+def test_snapshot_optional_credential_availability_is_fail_closed_and_read_only(workflow,authority):
+    from contextlib import nullcontext
+    from native_encryption import EncryptionFailure,request_scope
+    adapter,root,_=workflow;adapter.prepare({})
+    adapter.confirm(dict(include=['homeassistant'],exclude=[]))
+    permitted=[True]
+    def guard():
+        if not permitted[0]:raise EncryptionFailure('Synthetic session expired')
+    before=fingerprint(root),fingerprint(adapter.data),adapter._index()
+    source=adapter._prepared()['source']
+    with request_scope('snapshot-availability',guard) if authority!='absent' else nullcontext():
+        permitted[0]=authority!='expired'
+        result=adapter.snapshot()
+        assert result['credential_plaintext_available'] is (authority=='valid')
+        assert result['confirmed'] and result['prepared'] and result['source']==source and not result['error']
+        if authority=='valid':adapter.encryption.require()
+        else:
+            with pytest.raises(EncryptionFailure):adapter.encryption.require()
+    assert (fingerprint(root),fingerprint(adapter.data),adapter._index())==before
+
+
+def test_snapshot_optional_capability_probe_does_not_hide_unexpected_errors(workflow):
+    adapter,root,_=workflow;adapter.prepare({})
+    before=fingerprint(root),fingerprint(adapter.data),adapter._index()
+    with mock.patch('native_workflow.refusal',side_effect=RuntimeError('Unexpected fixture failure')):
+        with pytest.raises(RuntimeError,match='Unexpected fixture failure'):adapter.snapshot()
+    assert (fingerprint(root),fingerprint(adapter.data),adapter._index())==before
+
+
 def test_real_preview_union_policy_metadata_and_no_writes(workflow):
     adapter, root, _ = workflow
     before = fingerprint(root)

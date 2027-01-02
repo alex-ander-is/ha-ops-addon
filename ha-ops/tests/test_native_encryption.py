@@ -393,8 +393,11 @@ def test_malformed_but_complete_decryption_opens_view_and_blocks_effect(save_fix
         workflow.prepare(ctx.load_options())
         assert workflow.encryption.read(commit, path) == malformed
         assert workflow.encryption.status(commit, path)['decrypted']
+        from test_native_save import fingerprint
+        before=fingerprint(root),workflow._index(),tip(remote)
         refused = command(ctx, 'native_review_apply', {'selected': [path]})
-        assert not refused['ok'] and 'syntax validation failed' in refused['message']
+        assert not refused['ok'] and 'Code: syntax_invalid.' in refused['message']
+        assert (fingerprint(root),workflow._index(),tip(remote))==before
 
 
 @pytest.mark.parametrize('damage', ['digest', 'duplicate', 'symlink', 'traversal', 'extra', 'binary-digest'])
@@ -465,6 +468,9 @@ def test_issued_apply_retains_only_operation_authority_after_session_loss(apply_
         assert applied['ok'], applied
         assert ctx.read_state()['active_operation'] is None
         assert (root / path).read_bytes() == desired
+        assert not workflow.snapshot(ctx.load_options())['credential_plaintext_available']
+        with pytest.raises(EncryptionFailure,match='expired'):workflow.encryption.require()
+        with pytest.raises(EncryptionFailure,match='expired'):workflow.encryption.read(tip(remote),path)
 
 
 def test_whole_file_encryption_preserves_eight_mib_with_ciphertext_overhead(save_fixture, age):
@@ -705,7 +711,7 @@ def test_validation_http_no_effects_noop_invalidation_and_exact_fields(save_fixt
         assert call('validate',{'identity':raw,'expected_key_id':None})[0]==403
         with mock.patch.object(age,'validate_identity',side_effect=ProviderUnavailable('provider interrupted')):
             status,value=call('validate',{'identity':raw})
-            assert status==503 and 'unavailable' in value['message']
+            assert status==503 and not value['ok'] and 'Code: provider_failed.' in value['message']
         status,created=call('import',{'identity':raw,'active':True})
         assert status==200 and created['selection_changed']
         assert workflow.encryption.generation==generation+1
@@ -849,7 +855,7 @@ def test_management_ordinary_save_preserves_persisted_key_and_new_pending_refuse
         (root / new).write_bytes(private)
         w.encryption.intention(commit, new, True)
         refusal = command(ctx, 'native_review_save', dict(selected=[new], subject='Ordinary cannot bypass encryption review'))
-        assert not refusal['ok'] and '[Apply Encryption]' in refusal['message']
+        assert not refusal['ok'] and 'Code: batch_incomplete.' in refusal['message']
         assert tip(remote) == commit
         assert private not in all_objects(w.git.git_dir)
         assert private not in all_objects(remote)

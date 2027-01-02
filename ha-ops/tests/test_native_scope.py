@@ -253,11 +253,50 @@ def test_diagnostic_scope_import_guard_rejects_authority_or_alias_expansion(sour
     with pytest.raises(AssertionError):assert_diagnostic_scope_exception_only(source)
 
 
+def assert_action_logging_scope_parser_only(source):
+    import ast
+    tree=ast.parse(source)
+    helpers=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='_selection_diagnostic_paths']
+    assert len(helpers)==1
+    helper_nodes=list(ast.walk(helpers[0]))
+    imports=[node for node in ast.walk(tree) if isinstance(node,ast.ImportFrom) and node.module=='native_scope']
+    assert (len(imports)==1 and imports[0] in helper_nodes and imports[0].level==0
+            and [(item.name,item.asname) for item in imports[0].names]==[('Selection',None)])
+    assert not any(isinstance(node,ast.Import) and any(item.name=='native_scope' for item in node.names) for node in ast.walk(tree))
+    assert not any(isinstance(node,ast.Name) and node.id in {'NativeScope','LiveCandidates','native_scope'} for node in ast.walk(tree))
+    references=[node for node in ast.walk(tree) if isinstance(node,ast.Name) and node.id=='Selection']
+    calls=[node for node in helper_nodes if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)
+           and isinstance(node.func.value,ast.Name) and node.func.value.id=='Selection' and node.func.attr=='parse']
+    assert len(references)==len(calls)==1 and calls[0].func.value is references[0]
+
+
+@pytest.mark.parametrize('replacement',[
+    'from native_scope import NativeScope', 'from native_scope import Selection as Alias',
+    'from native_scope import *','from .native_scope import Selection',
+    'import native_scope', 'from native_scope import Selection, NativeScope',
+])
+def test_action_logging_scope_parser_guard_rejects_authority_and_aliases(replacement):
+    source='def _selection_diagnostic_paths(value):\n    from native_scope import Selection\n    return Selection.parse(value)\n'
+    with pytest.raises(AssertionError):assert_action_logging_scope_parser_only(source.replace('from native_scope import Selection',replacement))
+
+
+@pytest.mark.parametrize('source',[
+    'from native_scope import Selection\ndef _selection_diagnostic_paths(value):\n    return Selection.parse(value)\n',
+    'def _selection_diagnostic_paths(value):\n    from native_scope import Selection\n    return Selection(value)\n',
+    'def _selection_diagnostic_paths(value):\n    from native_scope import Selection\n    return Selection.parse(value)\ndef other(value):\n    return Selection.parse(value)\n',
+])
+def test_action_logging_scope_parser_guard_rejects_new_consumers(source):
+    with pytest.raises(AssertionError):assert_action_logging_scope_parser_only(source)
+
+
 def test_module_has_no_production_caller():
     app = Path(native_scope.__file__).parent
     for file in app.rglob('*.py'):
         if file.name=='selection_diagnostics.py':
             assert_diagnostic_scope_exception_only(file.read_text())
+            continue
+        if file.name=='action_logging.py':
+            assert_action_logging_scope_parser_only(file.read_text())
             continue
         if file.name not in {'native_scope.py', 'native_workflow.py', 'native_save.py'}:
             assert 'import native_scope' not in file.read_text()

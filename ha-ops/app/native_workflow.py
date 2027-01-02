@@ -14,7 +14,7 @@ import time
 
 from native_git import NativeGit, GitFailure, PATCH_RESULT_LIMIT
 from native_auth import validate_ssh_remote
-from native_encryption import EncryptionPolicy
+from native_encryption import EncryptionFailure, EncryptionPolicy
 from native_paths import NativePaths, InvalidPath, directory_at, path_bytes, refusal
 from native_sizes import NativeSizes, SizeBudget
 from native_scope import NativeScope, Selection, LiveCandidates, CandidateIssue, SELECTION_KEY
@@ -129,7 +129,11 @@ class NativeWorkflow:
         except Exception as error:
             return dict(confirmed=False, prepared=False, source=None, selection=None, error=action_logging.safe_error(error,fatal=False))
         result = dict(confirmed=(self.data / 'selection.json').is_file(),
-                      selection=json.loads(selection.encode()), exact_file_selection=True, selection_proposal=True, credential_plaintext_available=not bool(refusal(b'homeassistant/.storage/core.config_entries')), source=None, prepared=False, error='')
+                      selection=json.loads(selection.encode()), exact_file_selection=True, selection_proposal=True, credential_plaintext_available=False, source=None, prepared=False, error='')
+        try:
+            result['credential_plaintext_available']=not bool(refusal(b'homeassistant/.storage/core.config_entries'))
+        except EncryptionFailure:
+            pass  # An expired optional capability must remain unavailable.
         try:
             prepared = self._prepared()
             if prepared:
